@@ -19,6 +19,7 @@ import { baseName } from '../workbench/paths'
 import { mayDropUnsaved } from '../lib/unsaved'
 import { currentMotion } from '../ui/motion'
 import { motionDuration } from '@shared/motion'
+import type { Doubt } from '@shared/stop'
 
 /**
  * Per-window memory that outlives the page (a crash, a reload) but not the app: sessionStorage belongs
@@ -82,6 +83,8 @@ interface AppState {
   live: Record<string, boolean>
   /** the live ones whose process was started with auto-approval: what they do now, not the setting */
   approving: Record<string, boolean>
+  /** paused consoles whose pause is only in part, or not for sure */
+  doubts: Record<string, Doubt>
   /** node shown full-window (maximize button) */
   focusedNode: string | null
   panel: PanelState | null
@@ -368,6 +371,7 @@ export const useApp = create<AppState>((set, get) => {
     statuses: {},
     live: {},
     approving: {},
+    doubts: {},
     focusedNode: null,
     panel: null,
     drawer: null,
@@ -385,6 +389,7 @@ export const useApp = create<AppState>((set, get) => {
       set({
         live: Object.fromEntries(live.map((l) => [l.id, true])),
         approving: Object.fromEntries(live.filter((l) => l.autoApproves).map((l) => [l.id, true])),
+        doubts: Object.fromEntries(live.flatMap((l) => (l.doubt ? [[l.id, l.doubt]] : []))),
         statuses: Object.fromEntries(live.map((l) => [l.id, l.status]))
       })
       // the page was reloaded (after a crash, or by hand): back to the board it showed

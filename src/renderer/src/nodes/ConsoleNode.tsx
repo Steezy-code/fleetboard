@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Copy, Pause, Play, RotateCcw } from 'lucide-react'
 import type { ConsoleData } from '@shared/types'
 import { agentById } from '@shared/agents'
+import { pauseNotes } from '@shared/stop'
 import { request, errorText, invoke } from '../lib/api'
 import { useApp } from '../state/store'
 import { agentColor, agentLabel, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
@@ -208,6 +209,7 @@ export default function ConsoleNode({ node }: NodeProps<ConsoleData>) {
 export function ConsoleHeader({ node }: NodeProps<ConsoleData>) {
   const status = useApp((s) => s.statuses[node.id]) ?? (useApp.getState().live[node.id] ? 'idle' : 'exited')
   const [editing, setEditing] = useState(false)
+  const doubt = useApp((s) => (status === 'paused' ? s.doubts[node.id] : undefined))
   // what it is doing, while it works: a CLI whose output does not say keeps the plain status
   const doing = useActivity((s) => (status === 'working' ? s.of[node.id] : undefined))
   // what its process was started with while it runs; what it would be started with otherwise
@@ -239,9 +241,9 @@ export function ConsoleHeader({ node }: NodeProps<ConsoleData>) {
       {yolo && agentById(node.data.agentId)?.yoloArgs && <span className="pill yolo">yolo</span>}
       {!yolo && node.data.acceptEdits && agentById(node.data.agentId)?.editsArgs && <span className="pill">edits</span>}
       <span className="spacer" />
-      <span className="status-pill" title={doing}>
+      <span className="status-pill" title={doubt ? pauseNotes({ failed: [], partial: [], unconfirmed: [], [doubt]: [node.id] }, () => 'Paused')[0] : doing}>
         <span className="status-dot" />
-        {doing ? <span className="status-doing">{doing}</span> : STATUS_TEXT[status]}
+        {doing ? <span className="status-doing">{doing}</span> : doubt ? (doubt === 'partial' ? 'paused in part' : 'pause not confirmed') : STATUS_TEXT[status]}
       </span>
     </div>
   )

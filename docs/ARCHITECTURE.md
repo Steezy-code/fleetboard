@@ -76,7 +76,7 @@ src/main/                Electron main process
   skills.ts              Claude Code skills: SKILL.md folders, personal and per project
   starter.ts             first goals for an empty board, read from the repo (a plan, a TODO), never generated
   activity.ts            what a console is doing, from the tool-call bullets its terminal shows
-  suspend.ts             pause on Windows: a console's process tree frozen through Windows' own suspend
+  suspend.ts             pause: a console's process tree frozen (Windows' own suspend, SIGSTOP elsewhere), and what Resume has to thaw
   stop.ts                panic stop: pauses a board's running consoles and keeps which, per board, for Resume
   usage.ts               token usage from the CLIs' own logs, read on from where the last read stopped
   profiles.ts            several sign-ins per CLI (its config dir per profile)

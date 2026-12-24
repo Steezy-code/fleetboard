@@ -152,6 +152,7 @@ export const EVENT_CHANNELS = [
   "fs:grantDropped",
   "pty:activity",
   "pty:data",
+  "pty:doubt",
   "pty:exit",
   "pty:held",
   "pty:lostSession",

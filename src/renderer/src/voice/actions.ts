@@ -4,6 +4,7 @@ import type { BoardNode, ConsoleData, Group, Role } from '@shared/types'
 import { ROLES } from '@shared/types'
 import { AGENTS, AGENT_ALIASES } from '@shared/agents'
 import { charterMessage, coerceCharter } from '@shared/charter'
+import { pauseNotes, type PauseResult } from '@shared/stop'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentLabel, isLive, killConsoles, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
 import { panicStop } from '../engine/panic'
@@ -270,6 +271,13 @@ export function currentConsole(): string | null {
 
 export const nameOf = (id: string) => consoles().find((c) => c.id === id)?.data.name ?? wsGroups().find((g) => g.id === id)?.name ?? id
 
+/** What a pause came to, in one line. */
+function pausedLine(r: PauseResult): { ok: boolean; line: string } {
+  const notes = pauseNotes(r, namesOf)
+  const sure = r.paused.filter((id) => !r.unconfirmed.includes(id))
+  return { ok: !notes.length, line: [...(sure.length ? [`Paused ${namesOf(sure)}`] : []), ...notes].join('. ') || 'No running consoles to pause.' }
+}
+
 export const namesOf = (ids: string[], max = 6) => {
   const names = ids.map(nameOf)
   return names.length > max ? `${names.slice(0, max).join(', ')} +${names.length - max}` : names.join(', ')
@@ -517,17 +525,20 @@ export async function runAction(a: Action): Promise<ActionResult> {
     case 'resume': {
       const { ids } = resolveRefs(a.targets)
       if (!ids.length) return { ok: false, line: `No console matches ${a.targets.join(', ')}.` }
-      const failed = await (a.type === 'pause' ? pauseConsoles(ids) : resumeAll(ids))
+      if (a.type === 'pause') {
+        const r = await pauseConsoles(ids)
+        touch(ids)
+        return pausedLine(r)
+      }
+      const failed = await resumeAll(ids)
       touch(ids)
-      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be ${a.type === 'pause' ? 'paused' : 'resumed'}.` }
-      return { ok: true, line: `${a.type === 'pause' ? 'Paused' : 'Resumed'} ${namesOf(ids)}` }
+      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be resumed.` }
+      return { ok: true, line: `Resumed ${namesOf(ids)}` }
     }
     case 'pauseAll': {
-      const { paused, failed } = await panicStop()
-      if (failed.length) return { ok: false, line: `Paused ${paused.length}, ${failed.length} could not be paused: ${namesOf(failed)}` }
-      if (!paused.length) return { ok: true, line: 'No running consoles to pause.' }
-      touch(paused)
-      return { ok: true, line: `Paused ${namesOf(paused)}` }
+      const r = await panicStop()
+      touch(r.paused)
+      return pausedLine(r)
     }
     case 'kill': {
       const { ids } = resolveRefs(a.targets, 'workspace')

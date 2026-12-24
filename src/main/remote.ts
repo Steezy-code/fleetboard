@@ -7,6 +7,7 @@ import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/pr
 import { approvalFor, ASK_COPY } from '@shared/approvals'
 import { closeOnly } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
+import { pauseNotes } from '@shared/stop'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { newSecret, sameSecret } from './localserver'
 import { currentProject } from './store'
@@ -245,11 +246,13 @@ export function remoteState() {
  */
 async function pauseBoard() {
   const projectId = currentProject()?.id ?? ''
-  const { paused, failed } = await stopBoard(ctx, projectId)
-  pausedAll('your phone', paused, failed)
+  const r = await stopBoard(ctx, projectId)
+  const names = consoleNames()
+  const notes = pauseNotes(r, (ids) => ids.map((id) => names.get(id)?.name ?? 'A console').join(', '))
+  pausedAll('your phone', r, notes)
   ctx.emit('remote:paused', projectId)
-  const running = ctx.ptys.list().filter((i) => ctx.ptys.status(i.id) !== 'paused' && !failed.includes(i.id))
-  return { ok: !failed.length, paused: paused.length, failed: failed.length, others: running.length }
+  const running = ctx.ptys.list().filter((i) => ctx.ptys.status(i.id) !== 'paused' && !r.failed.includes(i.id))
+  return { ok: !notes.length, paused: r.paused.length - r.unconfirmed.length, notes, others: running.length }
 }
 
 // ---------------------------------------------------------------- server

@@ -30,6 +30,8 @@ const boardB = () => project('q', [ws('w1', [consoleNode('elsewhere')])])
 /** main's consoles, and what it was asked to do to them */
 const running = new Map<string, string>()
 let refuses: string[] = []
+/** ids whose freeze is less than whole, and how */
+let doubts: Record<string, 'partial' | 'unconfirmed'> = {}
 let paused: string[] = []
 let resumed: string[] = []
 let gate: Promise<void> | null = null
@@ -43,12 +45,14 @@ const ctx = {
     list: () => [...running.keys()].map((id) => ({ id })),
     status: (id: string) => running.get(id) ?? null,
     pauseMany: async (ids: string[]) => {
-      paused.push(...ids)
-      ids.forEach((id) => setStatus(id, 'paused'))
+      const fresh = ids.filter((id) => running.get(id) !== 'paused')
+      paused.push(...fresh)
+      fresh.forEach((id) => setStatus(id, 'paused'))
       await gate
-      const bad = ids.filter((id) => refuses.includes(id))
+      const bad = fresh.filter((id) => refuses.includes(id))
       bad.forEach((id) => setStatus(id, 'working'))
-      return bad
+      ids.forEach((id) => doubts[id] && ipc.emit('pty:doubt', id, doubts[id]))
+      return ids.map((id) => (bad.includes(id) ? 'failed' : (doubts[id] ?? 'ok')))
     },
     resumeMany: async (ids: string[]) => {
       resumed.push(...ids)
@@ -63,8 +67,7 @@ const handlers = () => {
   ipc.handle('stop:resume', (id: string) => main.resumeBoard(ctx, id))
   ipc.handle('stop:state', (id: string) => main.stopState(id))
   ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false }))
-  // what index.ts does for a console's own Resume
-  ipc.handle('pty:resume', (id: string) => (setStatus(id, 'idle'), main.release(ctx, id)))
+  ipc.handle('pty:resume', (id: string) => main.resumeOne(ctx, id))
 }
 /** what main sends when a console ends */
 const ends = (id: string) => {
@@ -81,11 +84,12 @@ const settle = () => new Promise((r) => setTimeout(r, 5))
 beforeEach(async () => {
   for (const id of ['a', 'member', 'mine', 'b', 'elsewhere', 'worker', 'late']) main.release(ctx, id)
   refuses = []
+  doubts = {}
   gate = null
   handlers()
   useVoice.setState({ pending: null } as any)
   running.clear()
-  useApp.setState({ project: null, live: {}, statuses: {}, toasts: [] } as any)
+  useApp.setState({ project: null, live: {}, statuses: {}, doubts: {}, toasts: [] } as any)
   useApp.setState({ project: boardA() })
   for (const [id, s] of Object.entries({ a: 'working', member: 'needs-you', mine: 'paused', b: 'idle', elsewhere: 'working' })) setStatus(id, s)
   await settle()
@@ -98,7 +102,7 @@ const label = () => panicLabel(usePanic.getState(), useApp.getState())
 const toasts = () => ((useApp.getState() as any).toasts ?? []).map((t: any) => t.text).join(' ')
 
 test('every running console of the board is paused, in every workspace; ended, already paused and other boards’ are left alone', async () => {
-  assert.deepEqual(await panicStop(), { paused: ['a', 'member', 'b'], failed: [] })
+  assert.deepEqual(await panicStop(), { paused: ['a', 'member', 'b'], partial: [], unconfirmed: [], failed: [] })
   assert.deepEqual(paused, ['a', 'member', 'b'])
   assert.deepEqual(ipc.callsTo('pty:kill'), [], 'nothing is ended')
 })
@@ -146,15 +150,41 @@ test('while the freeze is on its way the bar says so, and only then that all are
 
 test('a console whose freeze failed is named, and a second press tries it again', async () => {
   refuses = ['member']
-  assert.deepEqual(await panicStop(), { paused: ['a', 'b'], failed: ['member'] })
+  assert.deepEqual(await panicStop(), { paused: ['a', 'b'], partial: [], unconfirmed: [], failed: ['member'] })
   assert.equal(label(), '2 of 3 paused · member could not be paused')
   refuses = []
   paused = []
-  assert.deepEqual(await panicStop(), { paused: ['member'], failed: [] })
+  assert.deepEqual(await panicStop(), { paused: ['member'], partial: [], unconfirmed: [], failed: [] })
   assert.deepEqual(paused, ['member'])
   assert.equal(label(), 'All paused')
   await resumeAfterPanic()
   assert.deepEqual(resumed, ['a', 'b', 'member'], 'the second press did not forget the first')
+})
+
+test('the bar never says "All paused" over a console paused only in part or not for sure', async () => {
+  doubts = { member: 'partial' }
+  await panicStop()
+  assert.equal(label(), '3 paused · member only in part: something it started is still running')
+  doubts = { member: 'unconfirmed' }
+  await panicStop()
+  assert.equal(label(), '2 of 3 paused · member not confirmed: it may still be running')
+  assert.ok(usePanic.getState().paused.includes('member'), 'and Resume is there for it')
+  await resumeAfterPanic()
+  assert.ok(resumed.includes('member'))
+})
+
+test('nor over one the user had paused before, when that pause was in part', async () => {
+  ipc.emit('pty:doubt', 'mine', 'partial')
+  await panicStop()
+  assert.match(label()!, /mine only in part/)
+  await resumeAfterPanic()
+  assert.ok(!resumed.includes('mine'))
+})
+
+test('"stop everything" says it in the same words', async () => {
+  doubts = { member: 'partial' }
+  await runCommand('stop everything', 'voice')
+  assert.match(useVoice.getState().reply, /member only in part: something it started is still running/)
 })
 
 test('a console started after the stop is counted as running, and a second press pauses it', async () => {
@@ -209,6 +239,7 @@ test('a stop belongs to its board: another one neither shows it nor resumes it',
 test('a console resumed on its own tile is no longer the panic stop’s, even when the user pauses it again', async () => {
   await panicStop()
   await resumeAll(['a'])
+  resumed = []
   assert.equal(label(), '2 paused · 1 still running')
   setStatus('a', 'paused')
   await resumeAfterPanic()
@@ -237,9 +268,13 @@ test('a resume that fails is said, and Resume stays there to press again', async
 test('Pause on a tile, team or workspace says which one it could not pause', async () => {
   ipc.handle('pty:pause', (id: string) => {
     if (id === 'b') throw new Error('no')
+    return 'ok'
   })
-  assert.deepEqual(await pauseConsoles(['a', 'b']), ['b'])
+  assert.deepEqual((await pauseConsoles(['a', 'b'])).failed, ['b'])
   assert.match(toasts(), /b could not be paused/)
+  ipc.handle('pty:pause', () => 'partial')
+  await pauseConsoles(['a'])
+  assert.match(toasts(), /a only in part: something it started is still running/)
 })
 
 test('after a phone stop, the window adds a console it knows and the saved board did not', async () => {

@@ -40,7 +40,7 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
       clearTimeout() {},
       fetch: async (path: string, o: any) => {
         if (o.method === 'POST') posts.push({ path, body: o.body })
-        return { status: 200, json: async () => (path === '/api/state' ? state : { ok: true, paused: 1, failed: 0, others: 2 }) }
+        return { status: 200, json: async () => (path === '/api/state' ? state : { ok: false, paused: 1, notes: ['maya only in part: something it started is still running'], others: 2 }) }
       }
     })
     await new Promise((r) => setTimeout(r, 10))
@@ -50,7 +50,7 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
   page.button.on.click()
   await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(page.posts, [{ path: '/api/pause-all', body: '{}' }])
-  assert.equal(page.toast(), 'Paused 1. 2 not on this board still running.')
+  assert.equal(page.toast(), 'Paused 1. maya only in part: something it started is still running. 2 not on this board still running.')
   assert.equal((await run('paused')).button, undefined, 'nothing left to pause')
 })
 

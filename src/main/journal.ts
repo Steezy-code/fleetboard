@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { MainContext } from './context'
 import { dirs } from './paths'
 import { logError } from './errors'
+import type { PauseResult } from '@shared/stop'
 import { dayKey } from '@shared/time'
 
 // What happened while nobody was watching.
@@ -173,8 +174,8 @@ export function register(ctx: MainContext) {
 }
 
 /** Every console of the board paused at once, from the phone. */
-export const pausedAll = (by: string, paused: string[], failed: string[]) =>
-  append({ kind: 'console.pause', text: `${by} paused ${paused.length} console${paused.length === 1 ? '' : 's'}${failed.length ? `; ${failed.length} could not be paused` : ''}`, detail: { by, paused, failed } })
+export const pausedAll = (by: string, r: PauseResult, notes: string[]) =>
+  append({ kind: 'console.pause', text: [`${by} paused ${r.paused.length} console${r.paused.length === 1 ? '' : 's'}`, ...notes].join('; '), detail: { by, ...r } })
 
 /** A prompt answered on the user's behalf: the entry that matters most for trusting the rest. */
 export const answered = (by: string, consoleId: string, what: string) =>

@@ -281,10 +281,7 @@ function registerCore() {
   ctx.ipc.on('pty:resize', (_e, id: string, cols: number, rows: number) => ptys.resize(id, cols, rows))
   ctx.ipc.handle('pty:kill', (_e, id: string) => ptys.kill(id))
   ctx.ipc.handle('pty:pause', (_e, id: string) => ptys.pause(id))
-  ctx.ipc.handle('pty:resume', async (_e, id: string) => {
-    await ptys.resume(id)
-    stop.release(ctx, id)
-  })
+  ctx.ipc.handle('pty:resume', (_e, id: string) => stop.resumeOne(ctx, id))
   ctx.ipc.handle('pty:buffer', (_e, id: string) => ptys.buffer(id))
   ctx.ipc.handle('pty:tail', (_e, id: string, chars?: number) => ptys.tail(id, chars))
   ctx.ipc.handle('pty:prompt', (_e, id: string) => ptys.screen(id)?.prompt ?? null)
