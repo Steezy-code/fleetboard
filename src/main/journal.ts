@@ -10,7 +10,7 @@ import { dayKey } from '@shared/time'
 // Loops type into consoles on a schedule or whenever one goes idle, the CI watcher spawns a fixer
 // console when a run goes red, a team merges branches and removes worktrees, and the phone Inbox can
 // answer an agent's question from anywhere. All of that reported itself through toasts, which live
-// 4200 ms — so a night of unattended work left no trace beyond its consequences. This is the trace.
+// a few seconds — so a night of unattended work left no trace beyond its consequences. This is the trace.
 //
 // One line per event, appended. The line is the point: the question this exists to answer is "what did
 // it do while I was asleep, and what did it say yes to on my behalf", and that has to be readable in

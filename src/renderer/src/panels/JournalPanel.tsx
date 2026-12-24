@@ -5,7 +5,7 @@ import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
 //
-// A toast lives 4200 ms, so the night's loops, the goal verdicts, the team's merges and every prompt
+// A toast lives a few seconds, so the night's loops, the goal verdicts, the team's merges and every prompt
 // answered on your behalf used to leave nothing behind. The thing you want at 7am is to read down the
 // list once: so one line each, the time on the left, and "what did it decide" separable from the rest.
 
