@@ -40,7 +40,7 @@ export function register(ctx: MainContext) {
   ctx.ipc.handle('cli:run', async (_e, req: CliRunRequest) => {
     // read-only is not harmless: the CLI reads whatever is under its folder without asking
     const cwd = allowedPath(req.cwd, 'cli:run')
-    if (!cwd) throw new Error(outsideMessage(req.cwd))
+    if (!cwd) throw new Error(outsideMessage(req.cwd, true))
     const settings = ctx.settings()
     // a run that names no agent is one of the planner's, which reads untrusted text: never a CLI that may write
     const agentId = req.agentId ?? readOnlyAgent(settings.plannerAgent)

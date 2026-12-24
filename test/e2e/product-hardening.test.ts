@@ -61,7 +61,7 @@ test('a console starts only in a folder Fleetboard may use', async () => {
     await app.openProject(repo)
     // the folder is the console tile's own data, so a board file can name any
     const start = (id: string, cwd: string) => app.invoke('pty:spawn', { id, agentId: 'shell', cwd, cols: 80, rows: 24 })
-    await assert.rejects(() => start('out', outside), /Outside the folders/)
+    await assert.rejects(() => start('out', outside), /Outside the folders.*open it once with "Open folder…"/)
     assert.equal((await app.invoke('pty:list')).length, 0, 'nothing started')
     assert.equal((await start('in', repo)).id, 'in')
   } finally { await app.close() }

@@ -219,7 +219,9 @@ test('a headless run starts only in a folder Fleetboard may touch', async () => 
   // the CLI may read whatever is under the folder it starts in, without asking. An agent with no
   // headless mode, so that nothing starts here either way: only which of the two errors comes back
   const run = (cwd: string) => ipcMain.invoke('cli:run', { runId: 'r1', prompt: 'hi', cwd, agentId: 'shell' })
-  await assert.rejects(() => run(outside), /Outside the folders/)
+  await assert.rejects(() => run(outside), /Outside the folders.*open it once with "Open folder…"/)
+  // opening does not allow the app's private folders, so no such advice there
+  await assert.rejects(() => run(path.join(home, 'profiles')), (e: Error) => /Outside the folders/.test(e.message) && !/Open folder/.test(e.message))
   await assert.rejects(() => run(project), /no headless mode/)
 })
 

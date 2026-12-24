@@ -264,7 +264,7 @@ function registerCore() {
   // a console's folder comes from the board file, and what runs in it reads and writes there
   ctx.ipc.handle('pty:spawn', (_e, req) => {
     const cwd = allowedPath(req.cwd, 'pty:spawn')
-    if (!cwd) throw new Error(outsideMessage(req.cwd))
+    if (!cwd) throw new Error(outsideMessage(req.cwd, true))
     return ptys.spawn({ ...req, cwd })
   })
   ctx.ipc.on('app:background', (_e, color: string) => {
