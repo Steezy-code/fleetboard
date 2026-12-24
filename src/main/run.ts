@@ -209,7 +209,9 @@ const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff
 /** The only way this app runs git. */
 export function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
   const { gitOpts = [], ...rest } = opts
-  const [sub, ...tail] = args
-  const hardened = sub !== undefined && DIFFS.has(sub) ? [sub, '--no-ext-diff', '--no-textconv', ...tail] : args
+  // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
+  let at = 0
+  while (args[at] === '-c') at += 2
+  const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
   return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env, ...rest }))
 }
