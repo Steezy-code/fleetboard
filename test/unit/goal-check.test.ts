@@ -7,6 +7,7 @@ import path from 'node:path'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-goal-'))
 process.env.SHELL = '/bin/sh'
+process.env.FLEETBOARD_HOME = path.join(dir, 'fb') // a check's receipt goes in the journal there
 // set before the login environment is read (once, and kept): what a check must not be handed
 process.env.GH_TOKEN = 'gh-value-1'
 process.env.fb_lower_secret = 'lower-value-2'
@@ -100,7 +101,7 @@ test('nor one the login shell’s profile exports again as the check starts', po
 })
 
 test('a team’s check run says what it ran without', async () => {
-  const run = await observeCheck(dir, 'node -e "process.exit(0)"')
+  const run = await observeCheck({ projectId: 'p', projectPath: dir }, dir, 'node -e "process.exit(0)"')
   assert.equal(run.code, 0, JSON.stringify(run))
   assert.ok(run.withheld?.includes('GH_TOKEN'))
 })

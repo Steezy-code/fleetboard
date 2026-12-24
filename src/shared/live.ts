@@ -162,6 +162,15 @@ export interface CheckRun {
   withheld?: string[]
 }
 
+/** It exited 0 and nothing it printed says otherwise. Whether that counts for a commit is `stable`'s to say. */
+export const succeeded = (r: CheckRun) => r.code === 0 && !r.timedOut && !r.error && !r.failing
+
+/** What a run says about the commit it ran against: nothing, when the worktree was not that commit throughout or the run was stopped. */
+export function verdictOf(r: CheckRun): 'passed' | 'failed' | 'unverified' {
+  if (!r.head || r.stable !== true || r.error === 'stopped') return 'unverified'
+  return succeeded(r) ? 'passed' : 'failed'
+}
+
 /** The charter's done-when, run in the Lead's worktree as the work lands. A progress field: the command itself stays the charter's. */
 export interface DoneWhenCheck {
   /** the charter's doneWhen, verbatim, as it was when these runs were made */

@@ -236,3 +236,19 @@ test('Ready verification is observed at the offered commit and stale cards canno
   await assert.rejects(() => app!.invoke('fleet:verifyReady', projectId, 'old'), /changed/)
   assert.equal((await fleet(projectId)).ready.evidence.run.head, ready.head)
 })
+
+test('a check leaves its receipt in the Night log: the command, the commit and how it went', async () => {
+  // a script of the repo's own: `test -f` is not a command on Windows
+  const { projectId, repo } = await launch({ lead: { tasks: [] } }, { 'check.js': 'process.exit(0)\n' })
+  await app!.invoke('fleet:startLead', { projectId, projectPath: repo, goal: 'add a.txt', charter: charter('node check.js') })
+  const run = await app!.waitFor(async () => (await fleet(projectId)).check?.runs[0], { label: 'baseline run', timeout: 20_000 })
+  assert.equal(run.code, 0)
+  await app!.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
+  const rows = await app!.waitFor(async () => {
+    const all = await app!.texts('.journal-row.check')
+    return all.length ? all : null
+  }, { label: 'the receipt in the Night log' })
+  assert.equal(rows.length, 1)
+  assert.ok(rows[0]!.includes(`Check passed · node check.js · ${run.head.slice(0, 7)} · `), rows[0])
+  assert.deepEqual(app!.rendererErrors, [])
+})
