@@ -31,13 +31,14 @@ export interface IpcContract {
   'recovery:import': { args: []; result: BoardPreview | null }
   'recovery:export': { args: []; result: string | null }
   'recovery:apply': { args: [token: string]; result: Project }
+  'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
   'fs:read': { args: [file: string]; result: string }
   'fs:write': { args: [file: string, content: string, opts?: { base?: string | null }]; result: WriteResult }
   'fs:writeBase64': { args: [file: string, base64: string]; result: void }
   'fs:exists': { args: [path: string]; result: boolean }
-  'fs:mkdir': { args: [path: string]; result: unknown }
+  /** the first folder it had to make, undefined when they were all there */
+  'fs:mkdir': { args: [path: string]; result: string | undefined }
   'fs:stat': { args: [path: string]; result: FileStat | null }
-  'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
@@ -77,7 +78,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'fleet:startLead',
   'fleet:state',
   'fleet:userMessage',
-  'fs:writeBase64',
   'git:branches',
   'git:checkout',
   'git:commit',
