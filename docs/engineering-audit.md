@@ -505,7 +505,7 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | M-7 | The fleet mirror ignores a stale project's state; the Inbox never builds from another project's team | `inbox-charter` (fails without the fix) |
 | M-8 | Handoff re-reads the store after writing the brief and stops if the project or the sources changed | `handoff-await` |
 | M-9 | A dead or silent page no longer makes the window unclosable: the main process asks natively | none (needs a crashed page; checked by reading only) |
-| M-12 | Partly (see below): Windows pause and resume calls for a console run in order | `suspend` and `windows-pause` (e2e), on real Windows processes (`fefd044`) |
+| M-12 | Windows pause and resume run in order, and a freeze that fails, is partial or is cut off is reported as such | `suspend` and `windows-pause` (e2e), on real Windows processes (`fefd044`) |
 | M-13 | The Windows tree walk skips a "child" older than its parent | `suspend`: the TS side, and since `fefd044` the PowerShell script too, on real Windows processes with only the stranger's start time faked |
 | Helm | The confirm lists every console with its exact text; multi-step routes are gated like planner output | `helm-*` still pass |
 | L-1, L-5 | README corrected; actions pinned to SHAs | none |
@@ -516,7 +516,7 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | L-7 | MCP server: header timeout, bytes decoded once, non-object bodies answered 400 | none |
 | L-8 | A member whose CLI will not start releases its slot and worktree and says why | none |
 | L-9 | Goal checks settle when spawn throws; headless runs stop after 20 minutes; `fleet_merge` aborts only a merge it left half done | `goal-check`, `cli-run` still pass |
-| L-10 | Partly (see below): an argument cmd.exe would expand is refused, as `%NAME%` and since `cc0b2e3` as `%NAME:~0, 9%` and `%NAME:a= b%` | `platform` (the pattern, and a batch file started through the real cmd.exe) |
+| L-10 | A .cmd that is not an npm or pnpm wrapper gets only plain ASCII arguments without % and !, and is not started when its own path has % or !, or anything outside ASCII other than a letter or digit | `platform` (what is refused, and batch files started through the real cmd.exe), `pty-cmd-launch` (the same through a real console) |
 | L-11 | Git hardening reaches git started by `gh` and submodules through `GIT_CONFIG_*` | `git-safety` |
 | L-12 | A cached "can write" lasts 10 minutes | none |
 | L-13 | Daily snapshot tier; Forget removes snapshots; old `.tmp` / `.corrupt` files cleared; locked `app.json` retried and reported as unreadable, not damaged; journal keeps every rotated part | `store-housekeeping`, `journal` |
@@ -536,9 +536,8 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | M-10 | The schema re-read is cached; `app.json` is rewritten only when its entry changed | Each save still pretty-prints, writes and fsyncs the board on the main thread |
 | M-11 | `App`, `TopBar` and `Wires` no longer re-render on every camera frame | The camera is still part of the persisted project (each pan still schedules a save), and `Board` and the other chrome still select the whole project |
 | M-14 | The sorted event list is memoised per cache change; the cache is written at most every five minutes | The cache still holds every event for all time (no rolling index) |
-| M-12 | Pause and resume run in order | `pty.ts` still marks a console paused or running before the PowerShell call has finished, and `suspend.ts` drops its errors, so a freeze that fails still shows as paused |
-| M-15 | 66 of 118 invoke channels are typed, all of `fs:`, `git:` and `fleet:` among them (`8b06ba7`, `b756a79`, `1c0e5d1`); a test stops the untyped list growing, and typed channels must be called through `request()` where the channel is written literally | 52 legacy channels remain untyped |
-| L-10 | The forms above are refused | A variable whose name has a space (`%MY VAR%`), and one that only forms across two arguments, still pass and would be expanded (`CMD_VARIABLE` in `platform.ts`). Only for a CLI that is a batch file with no npm script behind it |
+| M-12 | Pause and resume run in order, and what a freeze did is reported | A process whose parent has ended is not found, so it is neither frozen nor reported |
+| M-15 | 70 of 121 invoke channels are typed, all of `fs:`, `git:` and `fleet:` among them (`8b06ba7`, `b756a79`, `1c0e5d1`); a test stops the untyped list growing, and typed channels must be called through `request()` where the channel is written literally | 51 legacy channels remain untyped |
 | L-17 | New directives and the markdown class and id rules | `connect-src https:` and `img-src https:` stay wide: model downloads and remote images in READMEs need them |
 | L-18 | See above | Background engines still have no teardown, so a Vite hot reload in dev duplicates their timers |
 | L-4 | Checksums. `release.yml` attests the installer's build provenance (`00206d7`), in a job that runs no npm code (`43df4c3`). A slot for signing: with `SIGNING_ENABLED` on, an unsigned installer fails the release | The installer is still unsigned: that needs a certificate. No release has been made with this workflow yet, so no attestation has been produced or verified, and releases up to v0.2.1 have none |

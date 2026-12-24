@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
 const { applyCiStatus, fixCi, fixerFor, useCi } = await import('@/workbench/ciStore')
+const { usePanic } = await import('@/engine/panic')
 const { useUsage, DEFAULT_BUDGETS } = await import('@/continuity/usageStore')
 
 const run = (id: number, state: string) => ({
@@ -107,6 +108,22 @@ test('with auto-fix off, a failure is reported and nothing is spawned', async ()
   assert.equal(spawned(), 0)
   const toasts = (useApp.getState() as never as { toasts: { text: string }[] }).toasts.map((t) => t.text)
   assert.ok(toasts.some((t) => /CI failed/.test(t)), JSON.stringify(toasts))
+})
+
+test('while the board is stopped the failure is reported and no agent is sent; Fix it still sends one', async () => {
+  usePanic.setState({ projectId: 'p', paused: ['a'], failed: [], pausing: false })
+  try {
+    applyCiStatus(status([run(1, 'passing')]) as never)
+    applyCiStatus(status([run(2, 'failing')]) as never)
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(spawned(), 0, 'nothing spawned')
+    const toasts = (useApp.getState() as never as { toasts: { text: string }[] }).toasts.map((t) => t.text)
+    assert.ok(toasts.some((t) => /The board is paused, so no agent was sent to the CI failure on CI on main/.test(t)), JSON.stringify(toasts))
+    await fixCi({ key: 'x', label: 'CI on main', state: 'failing', rev: '1', branch: 'main', url: 'u', runIds: [2], run: run(2, 'failing') } as never)
+    assert.equal(spawned(), 1, 'the user may')
+  } finally {
+    usePanic.setState({ projectId: '', paused: [] })
+  }
 })
 
 test('past the spend ceiling the failure is still reported, and no agent is sent', async () => {

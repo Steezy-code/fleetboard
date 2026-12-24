@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { IS_WIN, defaultShell, findExecutable, normalizePathKey } from './platform'
+import { IS_WIN, defaultShell, findExecutable, normalizePathKey, withoutGuard } from './platform'
 
 const run = promisify(execFile)
 
@@ -24,7 +24,7 @@ export function loginEnv(): Promise<Record<string, string>> {
 
 async function readLoginEnv(): Promise<Record<string, string>> {
   const shell = process.env.SHELL || '/bin/bash'
-  const base = normalizePathKey({ ...process.env } as Record<string, string>)
+  const base = withoutGuard(normalizePathKey({ ...process.env } as Record<string, string>))
   if (!IS_WIN) try {
     const { stdout } = await run(shell, ['-lic', 'env -0'], { timeout: 6000, maxBuffer: 4 * 1024 * 1024 })
     for (const entry of stdout.split('\0')) {

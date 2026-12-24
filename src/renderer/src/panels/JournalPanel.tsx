@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
@@ -65,7 +65,7 @@ export default function JournalPanel() {
       width={420}
       headerRight={
         <>
-          <button className="icon-btn sm" title="Open the folder" onClick={() => void invoke('journal:dir').then((d) => invoke('shell:openPath', d))}>
+          <button className="icon-btn sm" title="Open the folder" onClick={() => void request('journal:open')}>
             <FolderOpen size={13} />
           </button>
           <button className="icon-btn sm" title="Read it again" onClick={() => void load()}>

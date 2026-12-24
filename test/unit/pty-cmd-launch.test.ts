@@ -34,7 +34,10 @@ before(async () => {
   ]
   ptys = new PtyManager(() => null, () => ({ ...DEFAULT_SETTINGS, customAgents: custom as never[] }))
 })
-after(() => ptys?.dispose())
+after(async () => {
+  await ptys?.dispose()
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+})
 
 /** The arguments the program saw when a console was started with these. */
 async function reached(...extraArgs: string[]): Promise<string[]> {

@@ -43,6 +43,18 @@ test('so do a new Makefile and a runner config, which decide what a command runs
   assert.notEqual(definitionFingerprint(dir), withMake)
 })
 
+test('so does every file a runner reads its settings from, by any of its names', () => {
+  for (const name of ['.eslintrc', '.eslintrc.json', '.eslintrc.cjs', '.eslintrc.yaml', 'vitest.workspace.ts', 'vitest.workspace.mjs', 'vitest.workspace.json', 'Taskfile.yml', 'Taskfile.yaml']) {
+    const dir = repo()
+    const before = definitionFingerprint(dir)
+    fs.writeFileSync(path.join(dir, name), 'x')
+    const there = definitionFingerprint(dir)
+    assert.notEqual(there, before, name)
+    fs.writeFileSync(path.join(dir, name), 'y')
+    assert.notEqual(definitionFingerprint(dir), there, name)
+  }
+})
+
 test('ordinary source changes leave it alone: a team can keep working under its rule', () => {
   const dir = repo()
   const before = definitionFingerprint(dir)

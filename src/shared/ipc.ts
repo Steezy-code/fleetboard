@@ -52,7 +52,7 @@ export const INVOKE_CHANNELS = [
   "git:status",
   "goal:check",
   "journal:append",
-  "journal:dir",
+  "journal:open",
   "journal:read",
   "knowledge:read",
   "pdf:fromHtml",

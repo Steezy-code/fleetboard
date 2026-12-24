@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { ArrowLeft, ArrowUpCircle, Briefcase, ChevronDown, Folder, Minus, Plus, Settings, Smartphone, Square, X } from 'lucide-react'
 import type { UpdateCheck } from '../../../main/update'
+import { PAUSE_REACH } from '@shared/stop'
 import { invoke, on, IS_WIN } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { panicLabel, resumeAfterPanic, usePanic } from '../engine/panic'
@@ -239,7 +240,7 @@ function PanicBar() {
   if (!label) return null
   return (
     <div className="resume-banner no-drag" role="status">
-      <span>{label}</span>
+      <span title={PAUSE_REACH}>{label}</span>
       {panic.paused.length > 0 && (
         <button className="btn sm primary" title="Resume what the panic stop paused. Consoles you had paused before stay paused." onClick={() => void resumeAfterPanic()}>
           Resume

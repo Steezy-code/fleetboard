@@ -32,6 +32,9 @@ export interface StopState {
   pausing: boolean
 }
 
+/** What no pause reaches, said where a board or a workspace is paused. */
+export const PAUSE_REACH = 'Pauses each agent and every process still linked to it. Something an agent started through a program that has since ended is not found and keeps running.'
+
 export const NOTHING_PAUSED: PauseResult = { paused: [], partial: [], unconfirmed: [], failed: [] }
 
 /** What the user has to know about a pause, in the same words wherever it is said: nothing when it all took. */

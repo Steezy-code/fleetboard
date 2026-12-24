@@ -14,7 +14,7 @@ This goes by name only and is not a sandbox. A credential under any other name (
 
 Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
 
-Every completion check leaves a receipt in the Night log with its command, commit, result and the names of the variables withheld from it (up to the first 30, and how many there were), never what it printed. A completion check that was stopped is recorded as unverified. A loop's goal command leaves no receipt.
+Every completion check leaves a receipt in the Night log with its command, commit, result and the names of the variables withheld from it (up to the first 30, and how many there were), never what it printed. A completion check that was stopped is recorded as unverified. One cut off by quitting Fleetboard may leave none. A loop's goal command leaves no receipt.
 
 ## Integration capabilities
 
@@ -30,7 +30,7 @@ This narrows who can pick up another member's token. It is not isolation: a proc
 
 ## Team rules
 
-A rule made with **Allow for the team** is bound to the files that define the command (`package.json`, a Makefile, runner configs) in the folder where you allowed it, and it answers only for members whose files match. Allowing again on a card that says the files differ rebinds the rule to that member's current files, so members that still have the earlier ones are asked again.
+A rule made with **Allow for the team** is bound to the files that define the command (`package.json`, a Makefile, runner configs) in the folder where you allowed it, and it answers only for members whose files match. The folder compared is the one the console started in: a command the agent runs from a subfolder uses that folder's files, which are not compared. Allowing again on a card that says the files differ rebinds the rule to that member's current files, so members that still have the earlier ones are asked again.
 
 Rules last until the window reloads or the team ends. Only the top-level files that define the command (and `.cargo/config.toml`) are compared: a script or a test that those files run can change without the rule asking again.
 
@@ -42,7 +42,7 @@ The dismissible **Your first team** guide follows goal, progress/blockers, and r
 
 `shared/ipc.ts` declares separate invoke/send/event surfaces. Both preload and the main boundary validate requests; main additionally accepts only the application's own top frame. Web tiles and child frames cannot invoke privileged handlers. The application renderer now uses Electron's sandbox.
 
-`shared/ipc-contract.ts` and renderer `request()` provide inferred argument/result types for state, process control, completion checks and recovery. The central state and console call sites use them. Legacy feature-specific channels still use `invoke<T>` and should migrate as they change; runtime checks supplement their existing handler checks. Unit tests require every registered channel to appear in the allowlist.
+`shared/ipc-contract.ts` and renderer `request()` provide inferred argument/result types for state, files, git, teams, process control, completion checks and recovery. The central state and console call sites use them. Legacy feature-specific channels still use `invoke<T>` and should migrate as they change; runtime checks supplement their existing handler checks. Unit tests require every registered channel to appear in the allowlist.
 
 ## Accessibility
 

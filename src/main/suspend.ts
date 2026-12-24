@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Freeze } from '@shared/stop'
 import { dirs } from './paths'
-import { IS_WIN } from './platform'
+import { IS_WIN, systemProgram } from './platform'
 
 /** A frozen process. On Windows with when it started: once it has ended, its number may be another's. */
 interface Held {
@@ -278,7 +278,7 @@ interface Run {
  */
 const runScript = (root: string, action: 'suspend' | 'resume' | 'end', ms = limits.runMs) =>
   new Promise<Run>((resolve) => {
-    const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ensureScript(), '-Root', root, '-Action', action], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ensureScript(), '-Root', root, '-Action', action], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     let out = ''
     let cutOff = false
     const done = (whole: boolean) => {

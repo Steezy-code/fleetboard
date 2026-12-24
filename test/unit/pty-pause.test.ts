@@ -229,6 +229,91 @@ for (const doubt of ['partial', 'unconfirmed'] as const)
       await flying
     }))
 
+/** Starts that wait where a real one does, for the login environment, and then run (or fail) as the test says. */
+async function starting(ids: string[], run: (go: (id: string, ok?: boolean) => Promise<unknown>) => Promise<void>) {
+  const p = ptys as any
+  const own = p.start
+  const gates = new Map<string, (ok: boolean) => void>()
+  for (const id of ids) p.sessions.delete(id)
+  p.start = async (req: { id: string }) => {
+    if (!(await new Promise((r) => gates.set(req.id, r)))) throw new Error('not installed')
+    put(req.id, NOBODY)
+    for (const l of p.spawnListeners) l(req)
+    return p.info(p.sessions.get(req.id))
+  }
+  const off = ptys.onSpawn((req) => stop.release(ctx, req.id)) // as stop.register does
+  const starts = new Map(ids.map((id) => [id, ptys.spawn({ id, agentId: 'shell', cwd: home, cols: 80, rows: 24 }).catch(() => null)]))
+  try {
+    await run((id, ok = true) => (gates.get(id)!(ok), starts.get(id)!))
+  } finally {
+    off()
+    p.start = own
+  }
+}
+
+test('a console still starting when the stop is pressed is paused as soon as it has started, by the same stop', () =>
+  gated((g) =>
+    starting(['late'], async (go) => {
+      fresh()
+      const pressed = stop.stopBoard(ctx, 'p', [...board, 'late'])
+      g.freezes[0]!('ok')
+      g.freezes[1]!('ok')
+      await settle()
+      assert.ok(stop.stopState('p').pausing, 'the bar does not say it is done')
+      await go('late')
+      await settle()
+      assert.equal(ptys.status('late'), 'paused')
+      g.freezes[2]!('ok')
+      assert.deepEqual(await pressed, { paused: [...board, 'late'], partial: [], unconfirmed: [], failed: [] })
+      assert.deepEqual(stop.stopState('p'), { paused: [...board, 'late'], failed: [], pausing: false }, 'and Resume brings it back')
+    })
+  ))
+
+test('one that is all there is to stop, one whose pause fails, one that never starts, and another board’s', () =>
+  gated((g) =>
+    starting(['late', 'broken', 'other'], async (go) => {
+      fresh()
+      ;(ptys as any).sessions.clear()
+      const pressed = stop.stopBoard(ctx, 'p', ['late', 'broken'])
+      await go('broken', false)
+      await go('other')
+      await go('late')
+      await settle()
+      assert.equal(g.freezes.length, 1, 'the other board’s console was not touched')
+      g.freezes[0]!('failed')
+      assert.deepEqual(await pressed, { paused: [], partial: [], unconfirmed: [], failed: ['late'] })
+      assert.deepEqual(stop.stopState('p'), { paused: [], failed: ['late'], pausing: false })
+    })
+  ))
+
+test('a Resume pressed before it has started leaves it running; another stop after that does not', () =>
+  gated((g) =>
+    starting(['late'], async (go) => {
+      fresh()
+      const first = stop.stopBoard(ctx, 'p', ['late'])
+      await stop.resumeBoard(ctx, 'p')
+      await go('late')
+      assert.deepEqual((await first).paused, [])
+      assert.notEqual(ptys.status('late'), 'paused')
+      assert.equal(g.freezes.length, 0)
+    })
+  ).then(() =>
+    gated((g) =>
+      starting(['later'], async (go) => {
+        fresh()
+        const first = stop.stopBoard(ctx, 'p', ['later'])
+        await stop.resumeBoard(ctx, 'p')
+        const second = stop.stopBoard(ctx, 'p', ['later'])
+        await go('later')
+        await settle()
+        g.freezes[0]!('ok')
+        await first
+        assert.deepEqual((await second).paused, ['later'])
+        assert.equal(ptys.status('later'), 'paused')
+      })
+    )
+  ))
+
 test('quitting ends a frozen process that its console no longer leads to', { skip: process.platform !== 'win32' }, async () => {
   const alive = (pid: number) => {
     try {

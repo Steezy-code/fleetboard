@@ -1,6 +1,6 @@
 // Windows support that can be checked anywhere: reading npm's .cmd wrappers, cmd.exe quoting, PATH
 // lookup whatever the variable's case. (Process trees and PowerShell consoles are covered by CI on Windows.)
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -9,6 +9,8 @@ import path from 'node:path'
 import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimTarget } from '../../src/main/platform'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-platform-'))
+// it holds copies of node.exe
+after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
 const windows = { skip: process.platform !== 'win32' }
 
 /** What npm's cmd-shim writes for a program, and for one it runs with node (generated with npm's own, CRLF and all). */
@@ -201,7 +203,7 @@ test('text Windows could change on the way to a .cmd is refused, whole, before a
 const PATH_REFUSED = /^Error: (.+) starts through a \.cmd file whose path has a character Windows could change on the way\. Move or reinstall \1 into a folder named with plain letters and digits to run it from here\.$/
 
 test('a .cmd in a folder named with letters of any language still starts', windows, () => {
-  const home = path.join(dir, 'Jos\u00E9 \u4F60 (x86) #1 & co')
+  const home = path.join(dir, 'Jos\u00E9 Du\u0161an \u4F60 (x86) #1 & co')
   fs.mkdirSync(home)
   const tool = path.join(home, 'tool.cmd')
   fs.copyFileSync(agent, tool)
@@ -216,8 +218,8 @@ test('a .cmd whose path has a character Windows could change is refused; a progr
     '100%', 'hi!', 'a\tb', '\x7f',
     // what a console codepage turns into a double quote, > & | or a line break, or splits a path at
     '\u201F', '\u201Cb\u201D', '\u203A', '\uFF06', '\uFF5C', '\u2223', '\u25D9', '\u0085', '\u180E',
-    // the same among what Unicode calls letters and marks: \u01C3 becomes !, the others a double quote
-    '\u01C3', '\u02B9', '\u02BA', 'u\u0308', '\u030E',
+    // the same among what Unicode calls letters and marks: \u01C3 becomes !, \u01C0 becomes |, the others a double quote
+    '\u01C3', '\u01C0', '\u02B9', '\u02BA', 'u\u0308', '\u030E',
     // and whatever else is not a letter or a digit
     '\u2019', '\u00A0', '\u{1F916}', '\uD83E',
     // a long path is checked as quickly as a short one

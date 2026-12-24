@@ -80,6 +80,8 @@ export interface IpcContract {
   /** the board's team rules, told to main whenever they change, so a card can say why it asks */
   'pty:teamRules': { args: [rules: RuleBinding[]]; result: void }
   'pty:askReason': { args: [id: string, command: string]; result: AskReason | null }
+  /** the Night log's folder, in the file manager; '' or why not */
+  'journal:open': { args: []; result: string }
   'pdf:fromHtml': { args: [html: string, outPath: string]; result: string }
 }
 
@@ -100,7 +102,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'dialog:openFolder',
   'dialog:saveFile',
   'journal:append',
-  'journal:dir',
   'journal:read',
   'knowledge:read',
   'profiles:create',

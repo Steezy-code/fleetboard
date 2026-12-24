@@ -150,6 +150,9 @@ export function grantDropped(p: string): void {
  */
 function plausibleRoot(abs: string): boolean {
   if (fold(abs) === fold(path.parse(abs).root)) return false
+  // A network path can name this PC's own disk (\\localhost\C$\…), where neither the comparison below
+  // nor privatePath would know it. A board file may not claim one; picking it in the open dialog grants it.
+  if (process.platform === 'win32' && abs.startsWith('\\\\')) return false
   // an ancestor of the home directory, or the home directory itself
   let home: string
   try {
@@ -200,19 +203,44 @@ export function absolutePath(p: unknown): string | null {
  * a test pins that; authorizing on the realpath would refuse exactly those. The residual is a symlink
  * already inside the project redirecting a write out of it — which needs write access to the project,
  * and is not reachable from a hostile board file or a hostile markdown file, which is what this is for.
+ * The app folder's private parts are the exception: they are refused on the realpath as well (privatePath).
  */
 /**
  * Inside the app's own folder, what only the main process reads or writes: sign-ins (a profile is a
  * CLI's config dir, its tokens included), the hook script every Claude console runs, the teams'
- * MCP tokens and Gemini homes, the phone link's secret, and app.json, which holds the grants
- * themselves. Allowing all of ~/.fleetboard put each of these in reach of a path out of a board
+ * MCP tokens, their Gemini homes and other members' CLI homes, the phone link's secret, the Night log
+ * and its receipts, and app.json, which holds the grants themselves. Allowing all of ~/.fleetboard put each of these in reach of a path out of a board
  * file, and a write to app.json was a way round mainOwnedGlobal after the next restart.
  */
-const PRIVATE = ['profiles', 'hooks', 'fleet', 'gemini-homes', 'projects', 'history', 'no-hooks', 'remote.json', 'app.json', 'consoles-running.json', 'usage-cache.json']
+const PRIVATE = ['profiles', 'hooks', 'fleet', 'gemini-homes', 'agent-profiles', 'journal', 'projects', 'history', 'no-hooks', 'remote.json', 'app.json', 'consoles-running.json', 'usage-cache.json']
 
-/** Inside one of the app folder's private parts (PRIVATE), whatever else would allow it. */
+/**
+ * Windows opens the same file under other names, and none of them compares equal to its plain one: a
+ * stream (`remote.json::$DATA`, `profiles::$INDEX_ALLOCATION\…`), a dot or a space at the end of a name,
+ * which it drops, and a path that starts with `\\?\` or `\\.\`. No path the app or its dialogs make looks
+ * like that, so one that does is refused, not worked out.
+ */
+const windowsAlias = (abs: string) => process.platform === 'win32' && (/^\\\\[?.]\\/.test(abs) || abs.indexOf(':', 2) >= 0 || /[. ](\\|$)/.test(abs))
+
+/** Where the path really is, through links and Windows' short names (PROFIL~1); what does not exist yet, by the folder it would be in. */
+function realPath(abs: string): string {
+  let at = abs
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(at), path.relative(at, abs))
+    } catch {
+      const up = path.dirname(at)
+      if (up === at) return abs
+      at = up
+    }
+  }
+}
+
+/** Inside one of the app folder's private parts (PRIVATE), or written so that it could be, whatever else would allow it. */
 export function privatePath(abs: string): boolean {
-  return PRIVATE.some((p) => within(abs, path.join(dirs.root, p)))
+  if (windowsAlias(abs)) return true
+  const real = realPath(abs)
+  return PRIVATE.map((p) => path.join(dirs.root, p)).some((p) => within(abs, p) || within(real, realPath(p)))
 }
 
 export function insideAllowed(p: unknown): boolean {

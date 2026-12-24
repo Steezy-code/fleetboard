@@ -3,14 +3,14 @@ import type { AgentAvailability } from '@shared/types'
 import { AGENTS } from '@shared/agents'
 import type { MainContext } from './context'
 import { loginEnv, which } from './env'
-import { IS_WIN, killTree, launch, launchOptions } from './platform'
+import { GUARDED, IS_WIN, killTree, launch, launchOptions } from './platform'
 
 let cache: AgentAvailability[] | null = null
 
 /** The first line of `<bin> --version`, or null: a CLI that fails or hangs must not hold up the agent list. */
 export async function probeVersion(bin: string, timeoutMs = 4000): Promise<string | null> {
   try {
-    const env = await loginEnv()
+    const env = { ...(await loginEnv()), ...GUARDED }
     const l = launch(bin, ['--version'], env)
     return await new Promise((resolve) => {
       // detached on POSIX (its own process group), so that giving up ends whatever it started too

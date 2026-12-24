@@ -50,7 +50,7 @@ Then install your agent CLIs in Windows as usual (Claude Code, Codex, Gemini…)
 
 What's different on Windows:
 - Shell consoles are PowerShell (PowerShell 7 when installed, else Windows PowerShell).
-- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and it is a real freeze: a paused agent is not quietly still working. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part". Closing a console ends everything it started, paused or not.
+- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect. Pause freezes the agent and every process still linked to it. Something it started through a program that has since ended is not found: it keeps running, and the tile does not say so. Closing a console has the same limit. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part".
 - The window uses the system's own minimize / maximize / close buttons, with Snap Layouts.
 - Claude Code's status hooks run through a small script (with Node when it's installed, else PowerShell).
 - Teams link dependencies into their worktrees with junctions, which need no admin rights.
@@ -180,7 +180,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |

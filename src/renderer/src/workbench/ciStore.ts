@@ -5,6 +5,7 @@ import { allConsoles, useApp } from '../state/store'
 import { sendToConsole, spawnConsoles } from '../engine/consoles'
 import { delivered } from '../engine/fleet'
 import { maySpendOn } from '../engine/guards'
+import { stopHolds } from '../engine/panic'
 import { journal } from '../lib/journal'
 import { goToItem } from '../orchestration/fleet'
 import { autoApproves, ownerOf, refreshFeedback, setBranchAgent, useFeedback } from './prFeedback'
@@ -209,6 +210,10 @@ export async function fixCi(item: CiItem, opts: { auto?: boolean } = {}): Promis
     // agents post as the user: without the mark, Fleetboard would route the comment back as the user's own
     'If you comment on the pull request, start the comment with 🤖.'
   ].join('\n\n')
+  if (opts.auto && stopHolds()) {
+    app.toast(`The board is paused, so no agent was sent to the CI failure on ${item.label}. Press Fix it in the CI drawer to send one.`, 'warn')
+    return null
+  }
   // a PR that an agent is already working on goes back to that agent
   const owner = item.pr ? ownerOf(item.pr) : null
   // Spending on its own is the most expensive thing this does: checked against the agent that would

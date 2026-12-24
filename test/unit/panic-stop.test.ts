@@ -44,6 +44,7 @@ const ctx = {
   ptys: {
     list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id] })),
     status: (id: string) => running.get(id) ?? null,
+    startingIds: () => [],
     pauseMany: async (ids: string[]) => {
       const fresh = ids.filter((id) => running.get(id) !== 'paused')
       paused.push(...fresh)

@@ -1,4 +1,5 @@
 import { LayoutGrid, Lightbulb, Map as MapIcon, Minus, Plus, Scan } from 'lucide-react'
+import { PAUSE_REACH } from '@shared/stop'
 import { useHelm } from '../voice/helm/helm'
 import { zoomToSelection } from '../board/Board'
 import { useApp, activeWs } from '../state/store'
@@ -76,7 +77,7 @@ export function BottomBar() {
         <button className="chip" onClick={() => app.openPanel('presets')}>
           Presets
         </button>
-        <button className="chip" onClick={() => pauseConsoles(consoleNodes().map((n) => n.id))} disabled={!consoleNodes().length}>
+        <button className="chip" title={PAUSE_REACH} onClick={() => pauseConsoles(consoleNodes().map((n) => n.id))} disabled={!consoleNodes().length}>
           Pause workspace
         </button>
         <button className="chip" onClick={() => resumeAll(consoleNodes().map((n) => n.id))}>

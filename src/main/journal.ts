@@ -1,3 +1,4 @@
+import { shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { MainContext } from './context'
@@ -163,7 +164,11 @@ export function read(opts: { days?: number; limit?: number } = {}): JournalEntry
 export function register(ctx: MainContext) {
   ctx.ipc.handle('journal:append', (_e, entry: Omit<JournalEntry, 'at'>) => append(entry))
   ctx.ipc.handle('journal:read', (_e, opts?: { days?: number; limit?: number }) => read(opts ?? {}))
-  ctx.ipc.handle('journal:dir', () => DIR)
+  // a channel of its own: the folder is one of the app's private parts, which shell:openPath refuses
+  ctx.ipc.handle('journal:open', () => {
+    fs.mkdirSync(DIR, { recursive: true })
+    return shell.openPath(DIR)
+  })
 
   // a console starting and ending is the frame everything else sits in
   ctx.ptys.onSpawn((req) => append({ kind: 'console.start', text: `${req.agentId} started in ${req.cwd}`, detail: { id: req.id, agentId: req.agentId, resume: !!req.resume } }))

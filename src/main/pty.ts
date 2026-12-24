@@ -581,6 +581,17 @@ export class PtyManager {
     return this.starting.has(id)
   }
 
+  /** The consoles asked to start and not running yet: `list` does not have them. */
+  startingIds(): string[] {
+    return [...this.starting.keys()]
+  }
+
+  /** Once a start in flight is over: whether the console runs. */
+  async started(id: string): Promise<boolean> {
+    await this.starting.get(id)?.catch(() => {})
+    return this.sessions.has(id)
+  }
+
   status(id: string): ConsoleStatus | null {
     return this.sessions.get(id)?.tracker.status ?? null
   }

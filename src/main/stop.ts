@@ -8,11 +8,13 @@ import { currentProject } from './store'
 
 const LISTS = ['paused', 'failed'] as const
 type Lists = Record<(typeof LISTS)[number], Set<string>>
-const stops = new Map<string, Lists & { pausing: number }>()
+/** `starting`: consoles a press found still starting, which it pauses once they run. Resume calls that off. */
+type Stop = Lists & { pausing: number; starting: Set<string> }
+const stops = new Map<string, Stop>()
 
 const of = (projectId: string) => {
   let s = stops.get(projectId)
-  if (!s) stops.set(projectId, (s = { paused: new Set(), failed: new Set(), pausing: 0 }))
+  if (!s) stops.set(projectId, (s = { paused: new Set(), failed: new Set(), pausing: 0, starting: new Set() }))
   return s
 }
 
@@ -36,15 +38,27 @@ export function boardConsoles(projectId: string): string[] {
   return p?.id === projectId ? p.workspaces.flatMap((w) => w.nodes.filter((n) => n.type === 'console').map((n) => n.id)) : []
 }
 
+/** Pause a console that was still starting, as soon as it runs. One that never does has nothing to pause. */
+async function pauseStarted(ctx: MainContext, s: Stop, id: string): Promise<Freeze> {
+  s.starting.add(id)
+  if (!(await ctx.ptys.started(id)) || !s.starting.has(id)) return 'ended'
+  // here and not before: its start takes it off every list (register)
+  take(s, id)
+  s.paused.add(id)
+  return (await ctx.ptys.pauseMany([id]))[0]!
+}
+
 /**
- * Pause what runs on this board and is not paused already; what this press paused and what it could not.
- * `known` is the board as the window has it, which can be newer than the saved one. Resolves once the
- * freezes have landed or failed.
+ * Pause what runs on this board and is not paused already, and what is just starting on it; what this
+ * press paused and what it could not. `known` is the board as the window has it, which can be newer than
+ * the saved one. Resolves once the freezes have landed or failed.
  */
 export async function stopBoard(ctx: MainContext, projectId: string, known: string[] = []): Promise<PauseResult> {
   const board = new Set([...boardConsoles(projectId), ...known])
   const there = ctx.ptys.list().filter((i) => board.has(i.id))
-  const ids = there.map((i) => i.id)
+  const starting = ctx.ptys.startingIds().filter((id) => board.has(id))
+  const running = there.map((i) => i.id)
+  const ids = [...running, ...starting]
   if (!ids.length) return { ...NOTHING_PAUSED }
   const s = of(projectId)
   // What this press answers for: the ones that run, and its own that an earlier press did not wholly
@@ -54,15 +68,12 @@ export async function stopBoard(ctx: MainContext, projectId: string, known: stri
   // remembered before it is known to have worked: a window that dies meanwhile must not lose them
   for (const id of mine) (take(s, id), s.paused.add(id))
   s.pausing++
-  const done = ctx.ptys.pauseMany(ids)
+  const frozen = ctx.ptys.pauseMany(running).catch(() => running.map((): Freeze => 'failed'))
+  const late = starting.map((id) => (mine.add(id), pauseStarted(ctx, s, id).catch((): Freeze => 'failed')))
   changed(ctx, projectId)
-  let did: Freeze[]
-  try {
-    did = await done
-  } catch {
-    did = ids.map(() => 'failed')
-  }
+  const did = [...(await frozen), ...(await Promise.all(late))]
   s.pausing--
+  if (!s.pausing) s.starting.clear()
   const r: PauseResult = { paused: [], partial: [], unconfirmed: [], failed: [] }
   ids.forEach((id, i) => {
     const how = did[i]!
@@ -87,6 +98,7 @@ export async function resumeBoard(ctx: MainContext, projectId: string): Promise<
   if (!s) return []
   const ids = [...s.paused]
   s.failed.clear()
+  s.starting.clear()
   changed(ctx, projectId)
   return thaw(ctx, ids, () => ctx.ptys.resumeMany(ids))
 }
