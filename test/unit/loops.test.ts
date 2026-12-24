@@ -158,6 +158,14 @@ test('a command goal that fails says which credentials it ran without, since tha
   assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` failed (exit 4) · Ran without: GH_TOKEN, NPM_TOKEN')
 })
 
+test('a command goal that times out names them too: waiting for a sign-in is one way to hang', async () => {
+  const l = loops.newLoop({ instruction: 'fix the PR', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, goal: true, goalKind: 'command', command: 'gh pr checks' } })
+  ipc.handle('goal:check', () => ({ code: null, tail: '', timedOut: true, withheld: ['GH_TOKEN', 'NPM_TOKEN'] }))
+  assert.deepEqual(await loops.checkGoal(l, []), { met: false, failed: true, note: '`gh pr checks` took too long and was stopped · Ran without: GH_TOKEN, NPM_TOKEN' })
+  ipc.handle('goal:check', () => ({ code: null, tail: '', timedOut: true }))
+  assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` took too long and was stopped')
+})
+
 test('a goal judged met stops the loop before it sends again', async () => {
   ipc.handle('cli:run', () => ({ code: 0, text: 'MET\nAll tests pass now.' }))
   ipc.handle('pty:tail', () => '42 passing')
