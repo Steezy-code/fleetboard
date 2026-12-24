@@ -4,7 +4,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask } from '@shared/fleet'
-import { LINKED_DIRS, emptyFleet } from '@shared/fleet'
+import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { excludedBy } from '@shared/mergeReview'
@@ -429,6 +429,12 @@ export function fleetLaunch(req: PtySpawnRequest, loginEnvFor: Record<string, st
 
 /** Whether a console belongs to a team (its launch arguments come from fleetLaunch). */
 export const isTeamConsole = (id: string) => !!memberOf(id)
+
+/** The team a console is on, by its Lead's id; null for a console that is on no team. */
+export function teamOfConsole(id: string): string | null {
+  const found = memberOf(id)
+  return found ? teamIdOf(found.m) : null
+}
 
 // ---------------------------------------------------------------- messaging
 

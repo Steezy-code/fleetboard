@@ -5,7 +5,7 @@ import { request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
 import { useFleet } from '../engine/fleet'
-import { approvalFor, commandNote, type Approval } from '@shared/approvals'
+import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
@@ -50,7 +50,7 @@ interface Base {
 
 export type InboxItem =
   | (Base & { kind: 'charter'; charter: Charter })
-  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; note: string | null; team: string | null; rules: string[] })
+  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; why: AskReason | null; note: string | null; team: string | null; rules: string[] })
   | (Base & { kind: 'ask'; ask: FleetAsk; progress: string })
   | (Base & { kind: 'ready'; ready: FleetReady; lead?: FleetMember; workers: number; review: MergeReview | null; spend: Record<string, Spent | null> })
   | (Base & { kind: 'stopped' })
@@ -156,11 +156,11 @@ async function answerPrompt(consoleId: string, a: PromptAnswer) {
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
 const byRule = new Set<string>()
-/** console + command already told that its definition files changed: said once, not on every refresh */
+/** console + command already told that its definition files differ: said once, not on every refresh */
 const redefinedSaid = new Set<string>()
 
 /** Answer a team member's prompt with the team's rule, if it has one for exactly this command. */
-async function answerByRule(id: string, ap: Approval | null) {
+export async function answerByRule(id: string, ap: Approval | null) {
   const fleet = useFleet.getState().state
   const lead = teamOf(fleet, id)
   const allow = ap?.options.find((o) => o.tone === 'allow')
@@ -171,10 +171,10 @@ async function answerByRule(id: string, ap: Approval | null) {
   try {
     const res = await request('pty:answerByRule', id, allow.answer, ap.command, name, rule.fingerprint).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
     if (!res.ok) {
-      // the card shows as usual: the question changed, the console is gone, or what the command runs did
+      // the card shows as usual: the question changed, the console is gone, or its files define the command differently
       if (res.reason === 'redefined' && !redefinedSaid.has(`${id}\0${ap.command}`)) {
         redefinedSaid.add(`${id}\0${ap.command}`)
-        useApp.getState().toast(`What \`${ap.command.split('\n')[0]!.slice(0, 40)}\` runs has changed in ${name}'s folder since you allowed it, so it asks you again`, 'warn')
+        useApp.getState().toast(`The files that define \`${ap.command.split('\n')[0]!.slice(0, 40)}\` in ${name}'s folder differ from the ones you allowed it with, so it asks you again`, 'warn')
       }
       return
     }
@@ -188,10 +188,11 @@ async function answerByRule(id: string, ap: Approval | null) {
 }
 
 /** "Allow for the team": answer this one, then everyone on the team already waiting on the same command. */
-async function allowForTeam(id: string, lead: string, ap: Approval) {
+export async function allowForTeam(id: string, lead: string, ap: Approval) {
   const allow = ap.options.find((o) => o.tone === 'allow')
   if (!ap.command || !allow) return
-  // bound to what the command means where the user said yes; without that, this is a plain Allow
+  // bound to what the command means where the user said yes, a rule there already is included; without
+  // that, this is a plain Allow
   const fingerprint = await request('pty:ruleFingerprint', id).catch(() => null)
   if (fingerprint) addRule(lead, ap.command, fingerprint)
   const fleet = useFleet.getState().state
@@ -364,7 +365,7 @@ let fronted = ''
 
 // ---------------------------------------------------------------- building the list
 
-let approvals: Record<string, { approval: Approval | null; context: string[] }> = {}
+let approvals: Record<string, { approval: Approval | null; context: string[]; why: AskReason | null }> = {}
 let refreshTimer = 0
 
 export function refreshInbox() {
@@ -421,6 +422,8 @@ function build() {
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],
+      // main's answer is up to one read old: a rule made since then is not "no rule"
+      why: ap?.why === 'no-rule' && approval?.command && rules.includes(approval.command) ? null : (ap?.why ?? null),
       note: commandNote(approval?.command ?? approval?.detail?.split('\n')[0]),
       team,
       rules,
@@ -644,6 +647,12 @@ export function useInboxWatcher() {
   const away = useAway((s) => s.summary)
   useAwayWatcher()
 
+  // main says why a card is asking, for the phone too, so it hears of every change to the rules
+  useEffect(() => {
+    const tell = () => void request('pty:teamRules', useTeamRules.getState().rules).catch(() => {})
+    tell()
+    return useTeamRules.subscribe(tell)
+  }, [])
   useEffect(() => pruneRules(fleet), [fleet])
   useEffect(refreshInbox, [projectId, blocked.join(','), sig.join('|'), fleet, ci, fb, sent, charter, rules, away])
 
@@ -659,7 +668,9 @@ export function useInboxWatcher() {
       const entries = await Promise.all(
         blocked.map(async (id) => {
           const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
-          return [id, { approval: approvalFor(p), context: contextBefore(tail, p) }] as const
+          const approval = approvalFor(p)
+          const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
+          return [id, { approval, context: contextBefore(tail, p), why }] as const
         })
       )
       if (!live) return

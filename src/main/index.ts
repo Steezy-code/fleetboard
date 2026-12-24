@@ -33,8 +33,8 @@ import { appPermission, mediaTypesOf, webPermission } from './permissions'
 import * as journal from './journal'
 import { allowed, allowedPath, outsideMessage } from './roots'
 import { endOrphans } from './orphans'
-import { definitionFingerprint } from './teamrules'
-import { teamRuleAllowed } from '@shared/approvals'
+import { definitionFingerprint, setTeamRules, whyAsked } from './teamrules'
+import { teamRuleAllowed, type RuleBinding } from '@shared/approvals'
 
 let win: BrowserWindow | null = null
 
@@ -308,6 +308,9 @@ function registerCore() {
     if (r.ok) journal.append({ kind: 'prompt.answer', text: `Fleetboard allowed \`${command.split('\n')[0]}\` for ${String(who)}, by your rule for its team`, detail: { consoleId: id, by: 'rule', command } })
     return r
   })
+  // and why a command was left to the user instead: the line under it on its card
+  ctx.ipc.handle('pty:teamRules', (_e, rules: RuleBinding[]) => setTeamRules(rules))
+  ctx.ipc.handle('pty:askReason', (_e, id: string, command: string) => whyAsked(command, fleet.teamOfConsole(id), ptys.cwdOf(id)))
   ctx.ipc.handle('pty:deliver', (_e, id: string, text: string) => ptys.deliver(id, String(text)))
   ctx.ipc.handle('pty:list', () => ptys.list())
   ctx.ipc.handle('pty:info', (_e, id: string) => ptys.infoOf(String(id)))

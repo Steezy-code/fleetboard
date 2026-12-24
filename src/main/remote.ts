@@ -4,14 +4,15 @@ import os from 'node:os'
 import path from 'node:path'
 import type { MainContext } from './context'
 import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/prompt'
-import { approvalFor } from '@shared/approvals'
+import { approvalFor, ASK_COPY } from '@shared/approvals'
 import { closeOnly } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { newSecret, sameSecret } from './localserver'
 import { currentProject } from './store'
 import { answered } from './journal'
-import { answerAsk, fleetState, mergeReady } from './fleet'
+import { answerAsk, fleetState, mergeReady, teamOfConsole } from './fleet'
+import { whyAsked } from './teamrules'
 import { PAGE_CSS, PAGE_HTML, PAGE_JS } from './remote-page'
 
 // The Inbox on a phone. Off until the user turns it on in Settings. It then serves a small page and a
@@ -221,7 +222,8 @@ export function remoteState() {
     .filter((c) => c.status === 'needs-you')
     .map((c) => {
       const a = approvalFor(ctx.ptys.screen(c.id)?.prompt ?? null)
-      return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, options: a?.options ?? [] }
+      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id)) : null
+      return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, why: why ? ASK_COPY[why] : undefined, options: a?.options ?? [] }
     })
   const fleet = p ? fleetState(p.id) : undefined
   const memberName = (id: string) => fleet?.members[id]?.name ?? 'Lead'

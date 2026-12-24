@@ -4,6 +4,7 @@ import { useMotion } from '../ui/motion'
 import { arrivedKeys, eventDuration } from '@shared/motion'
 import { request, errorText } from '../lib/api'
 import { useApp } from '../state/store'
+import { ASK_COPY } from '@shared/approvals'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
 import { verificationOf } from '@shared/mergeReview'
@@ -324,6 +325,7 @@ function Body({ item }: { item: InboxItem }) {
               <span>{ap.detail}</span>
             </div>
           )}
+          {item.why && <div className="it-note muted">{ASK_COPY[item.why]}</div>}
           {item.note && <div className="it-meta">{item.note}</div>}
           {!ap && <div className="it-meta">Its question isn't one Fleetboard can read. Open the console to answer it.</div>}
           {item.team && item.rules.length > 0 && <TeamRules lead={item.team} rules={item.rules} />}

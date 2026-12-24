@@ -586,6 +586,9 @@
   line-height: 1.5;
   color: var(--text-2);
 }
+.it-note.muted {
+  color: var(--muted);
+}
 .it-files > div {
   display: flex;
   gap: 8px;

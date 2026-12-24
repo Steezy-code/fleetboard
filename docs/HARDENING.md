@@ -26,6 +26,10 @@ Antigravity and Freebuff members still have the token in their own profile file 
 
 This narrows who can pick up another member's token. It is not isolation: a process of the same user may be able to read another process's environment, and commands an agent runs may inherit its console's.
 
+## Team rules
+
+A rule made with **Allow for the team** is bound to the files that define the command (`package.json`, a Makefile, runner configs) in the folder where you allowed it, and it answers only for members whose files match. Allowing again on a card that says the files differ rebinds the rule to that member's current files, so members that still have the earlier ones are asked again.
+
 ## First team
 
 The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places.

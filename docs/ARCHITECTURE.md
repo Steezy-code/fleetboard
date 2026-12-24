@@ -23,7 +23,8 @@ src/main/                Electron main process
                          user granted, the app's own folders minus its private parts (sign-ins, tokens,
                          board files, app.json). allowedPath() returns the path as checked: act on that one
   teamrules.ts           what a team rule is bound to besides its command: a fingerprint of the files
-                         that define commands (package.json, Makefile, runner configs) in a console's folder
+                         that define commands (package.json, Makefile, runner configs) in a console's folder;
+                         whyAsked() names the check that left a command to the user, for the card and the phone
   platform.ts            Linux/Windows differences in one place: console shell (PowerShell on Windows),
                          PATHEXT lookup, npm .cmd wrappers run as node <script>, kill a process tree,
                          junctions instead of symlinks, forward-slash paths for the renderer.
