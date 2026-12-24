@@ -57,6 +57,7 @@ The JSON line also has:
 - `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
 - `savesDuringPan`: board saves during the eight sampled seconds.
 - `saveMs` and `saveMedianMs`: p95 and median time main spends in `store:saveProject`, over at least 100 saves made one after another once everything else is measured, while the terminals still print on Windows. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. They are counted after the frames are timed, so the counting is not in the frame figures, and per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
 - `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
 
 ### Before the speed work (Windows, 2026-12-24)
