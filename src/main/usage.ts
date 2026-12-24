@@ -766,8 +766,11 @@ export const projectSlug = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-')
  * Claude Code only: it files its logs per cwd, so the attribution is exact. Codex and Gemini
  * partition by date with no cwd in the path, so there is nothing here to key on and those members
  * get null rather than a number built from somebody else's session.
+ *
+ * With `since` or `until` (ms, both included), only what was logged between them: a folder with a log
+ * and nothing in that time spent zero, which is not the null of a folder with no log.
  */
-export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null>> {
+export async function spentIn(cwds: string[], { since = -Infinity, until = Infinity }: { since?: number; until?: number } = {}): Promise<Record<string, Tot | null>> {
   await scan(false)
   // The folder Claude Code filed each log under: the first one below its projects root. Not the log's
   // own folder, which for a subagent's log is <session>/subagents, a third of what a member spends.
@@ -794,7 +797,8 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
           if (seen.has(e[7])) continue
           seen.add(e[7])
         }
-        add((tot ??= zero()), e)
+        tot ??= zero()
+        if (e[0] >= since && e[0] <= until) add(tot, e)
       }
     }
     out[cwd] = tot

@@ -20,21 +20,28 @@ const { projectSlug } = await import('../../src/main/usage')
 const { recordTeam } = await import('../../src/main/teamrecord')
 const { read } = await import('../../src/main/journal')
 const { pastTeams } = await import('../../src/shared/estimate')
-const { fleetLaunch, mergeReady, register, startLead, stopFleetTicks } = await import('../../src/main/fleet')
+const { fleetLaunch, mergeReady, register, startLead, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
 const { ipcMain } = await import('../support/electron-stub')
 
 const cwd = (n: string) => path.join(home, 'wt', n)
-const log = (name: string, id: string, usage: object) => {
+const MIN = 60_000
+const T0 = Date.now() - 120 * MIN
+/** one message a member's CLI logged, some minutes after the Lead started (the Ready card is at 22) */
+const log = (name: string, id: string, usage: object, at = 10) => {
   const file = path.join(home, '.claude', 'projects', projectSlug(cwd(name)), `${id}.jsonl`)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), requestId: 'r' + id, sessionId: id, message: { id, model: 'claude-x', usage } }) + '\n')
+  fs.writeFileSync(file, JSON.stringify({ type: 'assistant', timestamp: new Date(T0 + at * MIN).toISOString(), requestId: 'r' + id, sessionId: id, message: { id, model: 'claude-x', usage } }) + '\n')
 }
 // the scan is cached for a while, so every log is written before the first read
 log('lead', 'm1', { input_tokens: 1000, output_tokens: 200, cache_creation_input_tokens: 300, cache_read_input_tokens: 90_000 })
 log('ada', 'm2', { input_tokens: 5000, output_tokens: 0 })
 log('old', 'm3', { input_tokens: 700_000, output_tokens: 0 })
+// a Lead that worked on after its card, in a folder something else had used before it started
+log('on', 'm4', { input_tokens: 40_000, output_tokens: 0 }, -5)
+log('on', 'm5', { input_tokens: 3000, output_tokens: 0 }, 22)
+log('on', 'm6', { input_tokens: 80_000, output_tokens: 0 }, 23)
+log('late', 'm7', { input_tokens: 9000, output_tokens: 0 }, 30)
 
-const T0 = 1_000_000
 const member = (id: string, role: FleetMember['role'], more: Partial<FleetMember> = {}): FleetMember => ({ id, role, name: id, agentId: 'claude', projectId: 'p', cwd: cwd(id), status: 'reported', createdAt: T0, ...(role === 'lead' ? { plans: 1, cards: 1 } : { leadId: 'lead' }), ...more })
 const stateOf = (...crew: FleetMember[]): FleetState => {
   const all = [member('lead', 'lead'), ...crew]
@@ -84,6 +91,19 @@ test('a Claude member with no log found is unknown, not zero', async () => {
   assert.deepEqual(e.detail?.unknown, ['claude'])
 })
 
+test('only what was spent between the start and the Ready card counts, as the time does', async () => {
+  const s = stateOf()
+  s.members.lead!.cwd = cwd('on')
+  const pending = recordTeam(s, s.members.lead!)
+  s.ready = null
+  await pending
+  assert.equal(read({ kind: 'team' })[0]!.detail?.tokens, 3000)
+  // a worker with nothing logged until after the card is known to have spent nothing by then
+  const e = await record(stateOf(member('late', 'worker')))
+  assert.equal(e.detail?.tokens, 1500)
+  assert.deepEqual(e.detail?.unknown, [])
+})
+
 test('a member whose CLI could not be started spent nothing, so it does not make the total unknown', async () => {
   const e = await record(stateOf(member('ada', 'worker'), member('cy', 'worker', { agentId: 'codex', status: 'closed', neverRan: true })))
   assert.equal(e.detail?.tokens, 6500)
@@ -97,11 +117,8 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user
 let nth = 0
 const created: http.Server[] = []
 
-before(async () => {
-  fs.writeFileSync(path.join(home, '.gitconfig'), '[user]\n\tname = t\n\temail = t@t.invalid\n')
-  fs.mkdirSync(repo)
-  git(repo, 'init', '-q')
-  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+/** The fleet module, from the team files on disk: at launch, and again as after a restart. */
+async function boot() {
   const real = http.createServer
   http.createServer = ((...a: Parameters<typeof real>) => {
     const s = real(...a)
@@ -124,6 +141,14 @@ before(async () => {
     }
   } as any)
   http.createServer = real
+}
+
+before(async () => {
+  fs.writeFileSync(path.join(home, '.gitconfig'), '[user]\n\tname = t\n\temail = t@t.invalid\n')
+  fs.mkdirSync(repo)
+  git(repo, 'init', '-q')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
+  await boot()
 })
 // the app never closes its server; this process has to, or it would not end
 after(() => {
@@ -138,9 +163,10 @@ after(() => {
 async function startTeam() {
   const projectId = `team${++nth}`
   const lead = await startLead({ projectId, projectPath: repo, goal: 'add a file', agentId: 'claude' })
-  const { args, env } = fleetLaunch({ id: lead.id, agentId: 'claude', cwd: lead.cwd, cols: 80, rows: 24 })!
-  const { url } = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1]!, 'utf8')).mcpServers.fleet
   const call = async (name: string, a: object) => {
+    // asked for each time: a restart moves the server
+    const { args, env } = fleetLaunch({ id: lead.id, agentId: 'claude', cwd: lead.cwd, cols: 80, rows: 24 })!
+    const { url } = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1]!, 'utf8')).mcpServers.fleet
     const r = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.FB_MCP_TOKEN}` },
@@ -154,7 +180,7 @@ async function startTeam() {
     git(lead.cwd, 'commit', '-qm', 'work')
     assert.ok(!(await call('fleet_finish', { summary: 'done' })).isError)
   }
-  return { projectId, call, finish }
+  return { projectId, leadId: lead.id, call, finish }
 }
 const recordOf = (projectId: string) => read({ kind: 'team' }).find((e) => e.detail?.projectId === projectId)
 /** The record is not waited for by the merge: a moment later it is there. */
@@ -206,6 +232,36 @@ test('a team sent back to work after its Ready card is left out too', async () =
   assert.deepEqual([e.detail?.plans, e.detail?.cards], [1, 2])
   assert.match(e.text, /2 Ready cards/)
   assert.deepEqual(pastTeams([e]), [])
+})
+
+test('the counts survive a restart, and a team from before they were kept is counted from its plan and card', async () => {
+  const t = await startTeam()
+  await t.call('fleet_plan', { tasks: ['a'] })
+  await t.finish()
+  const file = stateFileFor(t.projectId)
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8')) as FleetState
+  const until = async (cards: number) => {
+    for (let i = 0; i < 100 && !(fs.existsSync(file) && saved().members[t.leadId]!.cards === cards); i++) await new Promise((r) => setTimeout(r, 50))
+    return saved()
+  }
+  const before = await until(1)
+  assert.deepEqual([before.members[t.leadId]!.plans, before.members[t.leadId]!.cards], [1, 1])
+  await boot()
+  await t.call('fleet_plan', { tasks: ['b'] })
+  await t.finish()
+  const after = await until(2)
+  assert.deepEqual([after.members[t.leadId]!.plans, after.members[t.leadId]!.cards], [2, 2])
+
+  // the same team as an older version saved it: a plan and a card, and no counts
+  delete before.members[t.leadId]!.plans
+  delete before.members[t.leadId]!.cards
+  fs.writeFileSync(file, JSON.stringify(before))
+  await boot()
+  await t.call('fleet_plan', { tasks: ['b'] })
+  await t.finish()
+  assert.equal((await mergeReady(t.projectId)).ok, true)
+  const e = await recorded(t.projectId)
+  assert.deepEqual([e.detail?.plans, e.detail?.cards], [2, 2])
 })
 
 test('a worker whose CLI could not be started is not among the unknown', async () => {

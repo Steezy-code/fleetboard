@@ -917,12 +917,13 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
 
   switch (name) {
     case 'fleet_plan': {
+      // (a team from before these were counted has its plan, or its card, to count from)
+      m.plans = (m.plans ?? (s.tasks.length ? 1 : 0)) + 1
       const estimates: unknown[] = Array.isArray(a.estimates) ? a.estimates : []
       s.tasks = (a.tasks ?? []).map((t: string, i: number): FleetTask => {
         const estimate = estimateOf(estimates[i])
         return { id: uid('t'), title: String(t), status: 'todo', ...(estimate ? { estimate } : {}) }
       })
-      m.plans = (m.plans ?? 0) + 1
       ctx.emit('fleet:plan', { leadId: m.id })
       changed(s)
       return text(`Plan shown on the board:\n${s.tasks.map((t, i) => `${i + 1}. ${t.title} (id ${t.id})`).join('\n')}`)
@@ -1141,6 +1142,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       return text(`Team:\n${lines.join('\n')}\n\nPlan:\n${plan.join('\n') || '(none)'}`)
     }
     case 'fleet_finish': {
+      const cards = (m.cards ?? (s.ready ? 1 : 0)) + 1
       const verified = a.verified ? String(a.verified).slice(0, 200) : undefined
       if (!m.branch) {
         s.ready = { leadId: m.id, branch: '', summary: String(a.summary), commits: 0, files: [], at: Date.now(), ...(verified ? { verified } : {}) }
@@ -1159,7 +1161,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
         s.ready.evidence = { command: s.check.command, run: { ...observed } }
       }
-      m.cards = (m.cards ?? 0) + 1
+      m.cards = cards
       m.status = 'reported'
       changed(s)
       ctx.emit('fleet:ready', s.ready)
