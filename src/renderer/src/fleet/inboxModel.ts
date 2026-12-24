@@ -295,6 +295,13 @@ async function answerLead(askId: string, text: string): Promise<boolean> {
   return ok
 }
 
+/** What the bar says once main has taken a typed answer: a Lead whose console has stopped hears it only when it is back. */
+export function sayAnswered(item: Extract<InboxItem, { kind: 'ask' }>) {
+  const app = useApp.getState()
+  if (app.live[item.ask.from]) app.toast(`Sent to ${item.who}`, 'ok')
+  else app.toast(`${item.who} has stopped. It gets your answer when you start it again.`, 'warn')
+}
+
 async function openPr(projectId: string, ready: FleetReady) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body: `Pushes ${ready.branch} to origin and opens a draft pull request with the team's summary as its description.`, confirm: 'Open draft PR' }))) return

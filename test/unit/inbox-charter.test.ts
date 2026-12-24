@@ -9,7 +9,7 @@ import { coerceCharter, type Charter } from '@shared/charter'
 const { useApp } = await import('@/state/store')
 const { clearGate, openGate, useCharter } = await import('@/fleet/charter')
 const { useFleet } = await import('@/engine/fleet')
-const { charterHead, discardTeam, fullCard, refreshInbox, runAction, useInbox } = await import('@/fleet/inboxModel')
+const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, useInbox } = await import('@/fleet/inboxModel')
 
 const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
 
@@ -335,6 +335,17 @@ describe('a message main did not take is never reported as sent', () => {
     ipc.handle('fleet:answer', () => true)
     assert.equal(await item.replyTo!.send('the second'), true)
     assert.equal(toasts.length, 2, 'the bar says it was sent, not this')
+  })
+
+  test('an answer to a Lead that has stopped is said to wait for it, not to have been sent', async () => {
+    fleet({ members: { [lead.id]: lead }, asks: [{ id: 'a1', from: lead.id, question: 'which?', options: ['x'], at: 1 }] })
+    const item = (await list()).find((i) => i.kind === 'ask')!
+    assert.ok(item.kind === 'ask')
+    useApp.setState({ live: { [lead.id]: true } })
+    sayAnswered(item)
+    useApp.setState({ live: {} })
+    sayAnswered(item)
+    assert.deepEqual(toasts, ['Sent to Rowan', 'Rowan has stopped. It gets your answer when you start it again.'])
   })
 
   test('discarding a team that is gone says nothing was discarded', async () => {
