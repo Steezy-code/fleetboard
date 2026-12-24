@@ -560,7 +560,9 @@ async function startConsole(s: FleetState, m: FleetMember) {
   await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
 }
 
-function pickName(s: FleetState, wanted?: string) {
+/** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
+export function pickName(s: FleetState, asked?: unknown) {
+  const wanted = (typeof asked === 'string' ? asked : '').replace(/\s+/g, ' ').replace(/[^A-Za-z0-9 _-]/g, '').replace(/ +/g, ' ').trim().slice(0, 40).trim()
   const used = new Set(Object.values(s.members).filter((m) => m.status !== 'closed').map((m) => m.name.toLowerCase()))
   if (wanted && !used.has(wanted.toLowerCase())) return wanted
   for (let round = 1; round < 9; round++)
