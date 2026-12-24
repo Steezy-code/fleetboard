@@ -112,6 +112,9 @@ const IDLE = 30 * 60_000
 /** how long an event is kept as it is: the week estimate looks back five weeks to find where its window opened */
 const KEEP = 35 * DAY
 
+/** the time zone old events are folded in: a sum of one zone's day says nothing of another's, so the cache is not used there */
+const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
+
 let cache = new Map<string, FileEntry>()
 let cacheLoaded = false
 let cacheDirty = false
@@ -124,8 +127,8 @@ let emit: MainContext['emit'] = () => {}
 function loadCache() {
   if (cacheLoaded) return
   cacheLoaded = true
-  const raw = readJson<{ v: number; files: Record<string, FileEntry> } | null>(CACHE_FILE, null)
-  if (raw?.v === CACHE_VERSION && raw.files) cache = new Map(Object.entries(raw.files))
+  const raw = readJson<{ v: number; zone?: string; files: Record<string, FileEntry> } | null>(CACHE_FILE, null)
+  if (raw?.v === CACHE_VERSION && raw.zone === ZONE && raw.files) cache = new Map(Object.entries(raw.files))
   generation++
 }
 
@@ -171,13 +174,14 @@ function joinRuns(runs: Run[]): Run[] {
  * more, except for three things kept next to the totals: which messages they were, when their sessions
  * were active, and (the ends of those runs) when the agent was first and last used.
  *
- * `taken`: messages that other logs have folded. A copy of one stays an event, which is skipped while
- * the other log is there and counts once it is not; inside a sum it could not be told apart.
+ * `taken`: messages that another log counts. A copy of one stays an event, which is skipped while the
+ * other log is there and counts once it is not; inside a sum it could not be told apart.
  */
 export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>): FileEntry {
   const cut = now - KEEP
-  if (!entry.events.some((e) => e[0] < cut)) return entry
+  const copied = (e: Ev) => messageId(entry.agent, e) !== null && !!taken?.has(hashOf(e))
   const own = new Set(entry.ids)
+  if (!entry.events.some((e) => e[0] < cut && !(copied(e) && !own.has(hashOf(e))))) return entry
   const daily = new Map(Object.entries(entry.daily ?? {}).map(([day, models]) => [day, new Map(Object.entries(models))]))
   const runs = new Map(Object.entries(entry.runs ?? {}).map(([session, r]) => [session, [...r]]))
   const events: Ev[] = []
@@ -189,7 +193,7 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
     if (messageId(entry.agent, e) !== null) {
       const id = hashOf(e)
       if (own.has(id)) continue
-      if (taken?.has(id)) {
+      if (copied(e)) {
         events.push(e)
         continue
       }
@@ -215,18 +219,31 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
   }
 }
 
-/** Fold every log of the cache, in its order: the first to hold a message is the one that counts it. */
+/**
+ * Whether a log was folded by a clock that ran ahead: something folded is not old after all. The windows
+ * and the last 30 days need it one by one again, so the log is read afresh.
+ */
+const foldedAhead = (f: FileEntry) => {
+  const cut = Date.now() - KEEP
+  return Object.values(f.runs ?? {}).some((runs) => runs.some(([, end]) => end >= cut))
+}
+
+/**
+ * Fold every log of the cache, in its order: the first to hold a message is the one that counts it,
+ * folded or not (two copies need not have the same time, and only the later log's may be old).
+ */
 function foldCache() {
   const taken = new Set<string>()
   for (const f of cache.values()) for (const id of f.ids ?? []) taken.add(id)
   const now = Date.now()
   for (const [file, f] of cache) {
     const folded = fold(f, now, taken)
+    for (const id of folded.ids ?? []) taken.add(id)
+    for (const e of folded.events) if (messageId(f.agent, e) !== null) taken.add(hashOf(e))
     if (folded === f) continue
     cache.set(file, folded)
-    for (const id of folded.ids ?? []) taken.add(id)
+    generation++
   }
-  generation++
 }
 
 /**
@@ -237,7 +254,8 @@ function foldCache() {
 function saveCache() {
   if (!cacheDirty) return
   const wait = savedAt + SAVE_EVERY_MS - Date.now()
-  if (wait > 0) {
+  // (longer than that: the clock was put back since)
+  if (wait > 0 && wait <= SAVE_EVERY_MS) {
     saveTimer ??= setTimeout(() => {
       saveTimer = null
       saveCache()
@@ -251,7 +269,7 @@ function saveCache() {
     foldCache()
     // not pretty-printed: every event is an array of eight numbers, and one-per-line makes this file
     // roughly ten times bigger — it is rewritten whole on every scan, on the thread pumping the PTYs
-    writeJsonAtomic(CACHE_FILE, { v: CACHE_VERSION, files: Object.fromEntries(cache) }, undefined, { pretty: false })
+    writeJsonAtomic(CACHE_FILE, { v: CACHE_VERSION, zone: ZONE, files: Object.fromEntries(cache) }, undefined, { pretty: false })
   } catch {
     /* cache is an optimization only */
   }
@@ -516,7 +534,8 @@ const PARSERS: Record<UsageAgent, (text: string, file: string, prev?: Parsed) =>
 async function scan(force = false) {
   loadCache()
   if (scanning) return scanning
-  if (!force && Date.now() - lastScan < 15_000) return
+  // (either way: a clock put back must not hold the next scan off until it has caught up)
+  if (!force && Math.abs(Date.now() - lastScan) < 15_000) return
   scanning = (async () => {
     const files: { agent: UsageAgent; file: string }[] = []
     for (const r of roots()) {
@@ -534,7 +553,7 @@ async function scan(force = false) {
       try {
         const st = await fs.promises.stat(f.file)
         const c = cache.get(f.file)
-        if (force || !c || c.mtime !== st.mtimeMs || c.size !== st.size || c.agent !== f.agent)
+        if (force || !c || foldedAhead(c) || c.mtime !== st.mtimeMs || c.size !== st.size || c.agent !== f.agent)
           todo.push({ ...f, mtime: st.mtimeMs, size: st.size })
       } catch {
         /* vanished */
@@ -545,7 +564,8 @@ async function scan(force = false) {
     let lastEmit = 0
     for (const f of todo) {
       try {
-        const entry = await readLog(f, force ? undefined : cache.get(f.file))
+        const known = cache.get(f.file)
+        const entry = await readLog(f, force || (known && foldedAhead(known)) ? undefined : known)
         cache.set(f.file, entry)
         touched()
       } catch {

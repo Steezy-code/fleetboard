@@ -205,6 +205,16 @@ test("fold files an event under the user's calendar day, on both sides of midnig
   assert.deepEqual(f.daily, { '2026-03-09': { m: [1, 2, 3, 4] }, '2026-03-10': { m: [10, 20, 30, 40] } })
 })
 
+test('fold gives back the same entry when there is nothing to move, so nothing is rebuilt for it', () => {
+  const recent = entryOf([event(NOW - DAY, 'a:1')])
+  assert.equal(fold(recent, NOW), recent)
+  const f = fold(entryOf([event(NOW - 60 * DAY, 'a:1')]), NOW)
+  assert.equal(fold(f, NOW), f)
+  const copy = fold(entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), NOW, new Set(f.ids))
+  assert.equal(copy.events.length, 1)
+  assert.equal(fold(copy, NOW, new Set([...f.ids!, ...copy.ids!])), copy)
+})
+
 test('fold in two steps adds up to the same as in one', () => {
   const t = NOW - 60 * DAY
   const events = [event(t, 'a:1', 1), event(t + 60_000, 'b:1', 10), event(t + 120_000, 'c:1', 100)]
