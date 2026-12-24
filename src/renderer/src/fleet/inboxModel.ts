@@ -160,7 +160,7 @@ const byRule = new Set<string>()
 const redefinedSaid = new Set<string>()
 
 /** Answer a team member's prompt with the team's rule, if it has one for exactly this command. */
-async function answerByRule(id: string, ap: Approval | null) {
+export async function answerByRule(id: string, ap: Approval | null) {
   const fleet = useFleet.getState().state
   const lead = teamOf(fleet, id)
   const allow = ap?.options.find((o) => o.tone === 'allow')
@@ -188,10 +188,11 @@ async function answerByRule(id: string, ap: Approval | null) {
 }
 
 /** "Allow for the team": answer this one, then everyone on the team already waiting on the same command. */
-async function allowForTeam(id: string, lead: string, ap: Approval) {
+export async function allowForTeam(id: string, lead: string, ap: Approval) {
   const allow = ap.options.find((o) => o.tone === 'allow')
   if (!ap.command || !allow) return
-  // bound to what the command means where the user said yes; without that, this is a plain Allow
+  // bound to what the command means where the user said yes, a rule there already is included; without
+  // that, this is a plain Allow
   const fingerprint = await request('pty:ruleFingerprint', id).catch(() => null)
   if (fingerprint) addRule(lead, ap.command, fingerprint)
   const fleet = useFleet.getState().state

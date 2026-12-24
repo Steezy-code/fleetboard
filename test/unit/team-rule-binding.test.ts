@@ -1,6 +1,7 @@
 // "Allow for the team" says yes to a command's text, and `npm test` is whatever package.json says. A
 // rule is also bound to the files that define such commands (main/teamrules.ts), so a worker that
 // rewrites the "test" script is asked again instead of being answered by the yes given to the old one.
+import { ipc } from '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -75,4 +76,108 @@ test('whyAsked follows the files a rule is bound to', () => {
   assert.equal(whyAsked('npm test', 'lead', dir), 'definition-changed')
   assert.equal(whyAsked('npm test', 'lead', null), null, 'no folder to look in')
   assert.equal(whyAsked('npm test', 'lead', path.join(dir, 'gone')), null, 'nor one that cannot be read')
+})
+
+// ---------------------------------------------------------------- allowing again rebinds the rule
+
+const { allowForTeam, answerByRule } = await import('@/fleet/inboxModel')
+const { addRule, useTeamRules } = await import('@/fleet/teamRules')
+const { useFleet } = await import('@/engine/fleet')
+const { useApp } = await import('@/state/store')
+const { approvalFor } = await import('../../src/shared/approvals')
+
+const card = (command: string) =>
+  approvalFor({
+    reason: 'test',
+    kind: 'menu',
+    question: 'Would you like to run the following command?',
+    lines: ['Would you like to run the following command?', `$ ${command}`, '1. Yes, proceed (y)', '2. No (esc)'],
+    options: [{ label: 'Yes, proceed (y)', selected: true }, { label: 'No (esc)', selected: false }]
+  })!
+
+/** Workers a and b in folders that define `npm test` differently, and main's side of the channels as index.ts has it. */
+function twoWorktrees() {
+  const cwds: Record<string, string> = { a: repo(), b: repo() }
+  fs.writeFileSync(path.join(cwds.b!, 'package.json'), JSON.stringify({ scripts: { test: 'node --test --experimental-x' } }))
+  const worker = (id: string) => ({ id, name: id, role: 'worker', leadId: 'lead', agentId: 'codex', projectId: 'p', cwd: cwds[id], status: 'working', createdAt: 0 })
+  useFleet.setState({ state: { projectId: 'p', projectPath: '/p', members: { a: worker('a'), b: worker('b') }, tasks: [], messages: [], asks: [], ready: null } as any })
+  useApp.setState({ project: null, statuses: {}, live: {}, toast: () => {} } as any)
+  useTeamRules.setState({ rules: [] })
+  ipc.reset()
+  ipc.handle('pty:ruleFingerprint', (id: string) => definitionFingerprint(cwds[id]!))
+  ipc.handle('pty:answer', () => ({ ok: true }))
+  const answered: boolean[] = []
+  ipc.handle('pty:answerByRule', (id: string, _answer: unknown, _command: string, _who: string, fingerprint: string) => {
+    const ok = definitionFingerprint(cwds[id]!) === fingerprint
+    answered.push(ok)
+    return ok ? { ok } : { ok, reason: 'redefined' }
+  })
+  const why = (id: string) => {
+    setTeamRules(useTeamRules.getState().rules)
+    return whyAsked('npm test', 'lead', cwds[id]!)
+  }
+  /** whether the rule answered this console's prompt */
+  const byRule = async (id: string) => {
+    const before = answered.length
+    await answerByRule(id, card('npm test'))
+    assert.equal(answered.length, before + 1, 'the rule was tried')
+    return answered.at(-1)!
+  }
+  return { cwds, why, byRule }
+}
+const rules = () => useTeamRules.getState().rules
+
+test('"Allow for the team" on a card whose files differ rebinds the one rule to that folder', async () => {
+  const { cwds, why, byRule } = twoWorktrees()
+  await allowForTeam('a', 'lead', card('npm test'))
+  assert.equal(rules()[0]!.fingerprint, definitionFingerprint(cwds.a!))
+  assert.equal(why('b'), 'definition-changed')
+
+  await allowForTeam('b', 'lead', card('npm test'))
+  assert.equal(rules().length, 1, 'still one rule')
+  assert.equal(rules()[0]!.fingerprint, definitionFingerprint(cwds.b!))
+  assert.equal(await byRule('b'), true, 'its next prompt is covered')
+  assert.equal(why('a'), 'definition-changed', 'and the folder it was bound to before asks again')
+  assert.equal(await byRule('a'), false)
+})
+
+test('allowing again from the same folder changes nothing', async () => {
+  twoWorktrees()
+  await allowForTeam('a', 'lead', card('npm test'))
+  const before = rules()
+  await allowForTeam('a', 'lead', card('npm test'))
+  assert.equal(rules(), before, 'the very same list: nothing to tell main')
+})
+
+test('only that press rebinds: a rule answering, a rule refused and the reason lookup leave it alone', async () => {
+  const { why, byRule } = twoWorktrees()
+  await allowForTeam('a', 'lead', card('npm test'))
+  const before = rules()
+  const copy = structuredClone(before)
+  await byRule('a')
+  await byRule('b')
+  why('a')
+  why('b')
+  assert.equal(rules(), before)
+  assert.deepEqual(rules(), copy)
+})
+
+test('a press that cannot rebind keeps the rule as it was, and never makes one for a command a rule may not cover', async () => {
+  twoWorktrees()
+  await allowForTeam('a', 'lead', card('npm test'))
+  const before = rules()
+  ipc.handle('pty:ruleFingerprint', () => null)
+  await allowForTeam('b', 'lead', card('npm test'))
+  assert.equal(rules(), before, 'its folder could not be read')
+  addRule('lead', 'npm install', 'fp')
+  assert.equal(rules(), before)
+})
+
+test("rebinding touches only that team's rule for that command", () => {
+  twoWorktrees()
+  addRule('lead', 'npm test', 'one')
+  addRule('lead', 'git status', 'one')
+  addRule('lead-2', 'npm test', 'one')
+  addRule('lead', 'npm test', 'two')
+  assert.deepEqual(rules().map((r) => [r.leadId, r.command, r.fingerprint]), [['lead', 'npm test', 'two'], ['lead', 'git status', 'one'], ['lead-2', 'npm test', 'one']])
 })
