@@ -122,6 +122,14 @@ test('what cmd.exe would expand on a command line is recognised, and nothing els
     [['%FOO:1', '=x%'], '%FOO:1 =x%'],
     // the first % opens nothing, so the second does
     [['100% of %PATH%'], '%PATH%'],
+    // characters cmd drops on the way to a batch file, which may expand what is left again
+    [['hi %FAKE_\rTOKEN% x'], '%FAKE_TOKEN%'],
+    [['%FAKE_TOKEN\r%'], '%FAKE_TOKEN%'],
+    [['%MY\r VAR%'], '%MY VAR%'],
+    [['%FAKE_TOKEN\r:~0,3%'], '%FAKE_TOKEN:~0,3%'],
+    [['%MY^ VAR%'], '%MY VAR%'],
+    [['%MY^\r^ VAR^%'], '%MY VAR%'],
+    [['!MY\r VAR!'], '!MY VAR!'],
     // cmd's own, which no environment lists
     [['%=C:%'], '%=C:%'],
     [['%RANDOM%'], '%RANDOM%'],
@@ -140,6 +148,7 @@ test('what cmd.exe would expand on a command line is recognised, and nothing els
   for (const no of ['100% done', '50% of it, then 20%', 'no percent', '% spaced %', '%"quoted"%', 'at 50% now: then 20%', '50%off: then 20%', '100%=all, 50%=half', '%NOT SET%', 'wow! really! yes', '!NOPE!'])
     assert.equal(cmdExpansion([no], env), null, no)
   assert.equal(cmdExpansion(['50%', '20%'], env), null, 'two arguments that name nothing between them')
+  assert.equal(cmdExpansion(['up 50%\r\n20% down'], env), null, 'percentages on two lines')
 })
 
 test('an argument cmd.exe would expand is refused end to end', { skip: process.platform !== 'win32' }, () => {
@@ -164,6 +173,8 @@ test('an argument cmd.exe would expand is refused end to end', { skip: process.p
   assert.equal(start('50%off: then 20%'), '-p "50%off: then 20%"', 'percentages that name no variable')
   assert.throws(() => start('it is %FB MY VAR%'), /would replace %FB MY VAR%/)
   assert.throws(() => start('%FB_A', 'FB_B%'), /would replace %FB_A FB_B%/)
+  assert.ok(!fs.existsSync(seen), 'nothing was started')
+  for (const prompt of ['hi %FB_\rTOKEN% x', '%FB_TOKEN\r%', '%FB\r MY VAR%', '%FB_TOKEN\r:~0,3%', '%FB^ MY VAR%']) assert.throws(() => start(prompt), /would replace %FB/, JSON.stringify(prompt))
   assert.ok(!fs.existsSync(seen), 'nothing was started')
   // Windows gives a child these even when the environment it is started with leaves them out
   assert.throws(() => launch(agent, ['%SystemRoot: x%'], {}), /would replace %SystemRoot: x%/)

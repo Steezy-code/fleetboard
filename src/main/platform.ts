@@ -136,8 +136,9 @@ export function launch(file: string, args: string[], env: Record<string, string 
 
 /**
  * Refused whatever the environment says: %WORD%, and the forms that take part of a value or replace in
- * it, %WORD:~0, 9% and %WORD:a= b%, where the word has no space, quote or colon. cmd has variables no environment lists (%CD%, %RANDOM%, %=C:%), and
- * a batch file can set its own and expand its arguments again.
+ * it, %WORD:~0, 9% and %WORD:a= b%, where the word has no space, quote or colon. cmd has variables no
+ * environment lists (%CD%, %RANDOM%, %=C:%), and a batch file can set its own and expand its arguments
+ * again.
  */
 const LOOKS_EXPANDED = /^[^\s":]+(:(~.*|[^=]*=.*)?)?$/s
 
@@ -149,25 +150,30 @@ const LOOKS_EXPANDED = /^[^\s":]+(:(~.*|[^=]*=.*)?)?$/s
  *
  * The words are looked at together, as cmd does: an expansion can start in one argument and end in the
  * next. Both as they are quoted for cmd and as plain words, which is how a batch file may pass them on.
+ *
+ * And without the carriage returns and carets, which cmd drops only after it has looked for names: a
+ * batch file is handed %NAME% whole, and one that passes its arguments on with `call` expands it then.
  */
 export function cmdExpansion(words: string[], env: Record<string, string | undefined>): string | null {
   return expansionIn(words.join(' '), env) ?? expansionIn(words.map(cmdQuote).join(' '), env)
 }
 
+const withoutDropped = (s: string) => s.replace(/[\r^]/g, '')
+
 function expansionIn(line: string, env: Record<string, string | undefined>): string | null {
-  const names = new Set(Object.keys(env).map((k) => k.toUpperCase()))
-  const find = (text: string, mark: '%' | '!') => {
+  // names lose the same characters, so that one which has them is still found
+  const names = new Set(Object.keys(env).map((k) => withoutDropped(k).toUpperCase()))
+  const text = withoutDropped(line)
+  const find = (mark: '%' | '!') => {
     // every stretch between two neighbouring marks: the one that closes a stretch may open the next
-    const parts = text.split(mark)
-    return parts.slice(1, -1).find((inner) => {
+    return text.split(mark).slice(1, -1).find((inner) => {
       const name = inner.toUpperCase()
       return names.has(name) || names.has(name.split(':')[0]!) || (mark === '%' && LOOKS_EXPANDED.test(inner))
     })
   }
-  const percent = find(line, '%')
+  const percent = find('%')
   if (percent !== undefined) return `%${percent}%`
-  // a ^ inside !…! is dropped before the name is looked up
-  const delayed = find(line.replaceAll('^', ''), '!')
+  const delayed = find('!')
   return delayed === undefined ? null : `!${delayed}!`
 }
 
