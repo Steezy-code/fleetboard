@@ -2,7 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { findTask, guessTask } from '../../src/main/plan'
-import { overlapLines, overlapNote, overlaps, planClaims, plannedOwns, type FleetMember, type FleetTask } from '../../src/shared/fleet'
+import { covers, norm } from '../../src/shared/mergeReview'
+import { coversPath, forecast, globSegments, ignoredEntries, overlapLines, overlapNote, overlaps, planClaims, plannedOwns, withinLimits, type FleetMember, type FleetTask } from '../../src/shared/fleet'
 
 const plan = (...titles: string[]): FleetTask[] => titles.map((title, i) => ({ id: `t${i + 1}x`, title, status: 'todo' }))
 
@@ -121,33 +122,100 @@ test('overlapNote: a fact and a request for the Lead, and nothing when nothing o
 })
 
 /** Generous, for a loaded machine: what it guards against took seconds to minutes. */
-const quick = (what: string, run: () => void) => {
+const quick = (what: string, run: () => void, limit = 500) => {
   const from = performance.now()
   run()
   const ms = performance.now() - from
-  assert.ok(ms < 500, `${what} took ${Math.round(ms)} ms`)
+  assert.ok(ms < limit, `${what} took ${Math.round(ms)} ms`)
 }
 
-test('overlaps: three stars in one name are compared as text, not matched slowly', () => {
-  quick('hostile three-star globs', () => {
-    const globs = Array.from({ length: 50 }, (_, i) => `*a*a*b${i}`)
-    const paths = Array.from({ length: 50 }, (_, i) => 'a'.repeat(290) + i)
-    assert.deepEqual(two(globs, paths), [])
-  })
+const of = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i))
+
+test('overlaps: globs built to be slow are not', () => {
+  const deep = (i: number) => 'a/'.repeat(100) + 'a'.repeat(95) + i
+  for (const glob of ['***z', '**a*z', '**/'.repeat(12) + 'zz', '*a*a*b']) {
+    const tasks = [0, 1, 2, 3].map((t) => ({ id: `t${t}`, files: of(50, (i) => (t % 2 ? deep(t * 50 + i) : `${glob}${t * 50 + i}`)) }))
+    quick(glob, () => assert.deepEqual(forecast(tasks, 'win32'), { found: [], partial: false }))
+  }
+})
+
+test('forecast: past the most work it will do it stops, and says so', () => {
+  const slow = [0, 1, 2, 3].map((t) => ({ id: `t${t}`, files: of(50, (i) => (t % 2 ? `${'a'.repeat(290)}${t}-${i}` : `*${'a'.repeat(145)}b${t}-${i}`)) }))
+  quick('one long name', () => assert.equal(forecast(slow, 'linux').partial, true), 2000)
+  const crowd = of(500, String).map((id) => ({ id, files: of(50, (i) => `src/${id}-${i}/**/*.ts`) }))
+  quick('500 tasks of globs', () => assert.equal(forecast(crowd, 'linux').partial, true), 2000)
+  // the same path is still found when the globs are not all compared
+  const same = [...slow, { id: 'x', files: ['x.ts'] }, { id: 'y', files: ['x.ts'] }]
+  assert.deepEqual(forecast(same, 'linux').found, [{ file: 'x.ts', tasks: ['x', 'y'] }])
+})
+
+test('overlaps: ordinary globs are matched however many wildcards they have, and however many there are', () => {
+  for (const [glob, file] of [
+    ['packages/*/src/**/*.ts', 'packages/x/src/y/z.ts'],
+    ['src/**/*.test.*', 'src/a/b.test.ts'],
+    ['**/src/**', 'p/src/a.ts'],
+    ['src/**/__tests__/**', 'src/a/__tests__/b.ts']
+  ])
+    assert.deepEqual(two([glob], [file]), both(file), glob)
+  const tasks = [1, 2, 3, 4].map((t) => ({ id: `t${t}`, files: [...of(24, (i) => `d${t}/${i}/**`), ...of(24, (i) => `e${t}/${i}.ts`)] }))
+  tasks[0].files.push('zz/**')
+  tasks[3].files.push('zz/q.ts')
+  assert.deepEqual(forecast(tasks, 'linux'), { found: [{ file: 'zz/q.ts', tasks: ['t1', 't4'] }], partial: false })
+})
+
+const matches = (glob: string, file: string) => coversPath(globSegments(glob), file.split('/'), { left: Infinity })
+
+test('the glob matcher agrees with the merge review', () => {
+  const table = ['src/**', 'src/*.ts', '*.ts', 'src/*/b.ts', '**/b.ts', 'src/**/b.ts', 'src/?.ts', '**', 'src/a*', 'a?b', '*', '*/b', 'a/*', '**/a', 'packages/*/src/**/*.ts', 'src/**/*.test.*', '**/src/**', 'src/**/__tests__/**', '***z', '**a*z', '**/'.repeat(12) + 'zz', '*a*a*b']
+  const paths = ['src', 'src/a.ts', 'src/a/b.ts', 'src/a/c/b.ts', 'b.ts', 'src/a.css', 'x/src/a.ts', 'src/ab/x', 'a', 'a/b', 'axb', 'x/axb/y', 'src/*.ts', '*.ts', 'packages/x/src/y/z.ts', 'src/a/b.test.ts', 'p/src/a.ts', 'src/a/__tests__/b.ts', 'zz', 'a/b/zz', 'xaz', 'b/az', 'a/z', 'x/aab', 'aabz']
+  for (const g of table) for (const f of paths) assert.equal(matches(g, f), covers(f, g), `${g} on ${f}`)
+  // a fixed seed: the same pairs every run
+  let seed = 38
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  const word = (chars: string) => of(1 + next(7), () => chars[next(chars.length)]).join('')
+  const plain = (p: string) => norm(p) === p && !/^\/|\/\/|^\.?$/.test(p)
+  let [ran, hits] = [0, 0]
+  while (ran < 600) {
+    const [g, f] = [word('ab/**.'), word('aabb/*.')]
+    const stars = g.replace(/[^*]/g, '').length
+    // the differences, below, are left out; so is what `covers` could be slow on
+    if (!stars || stars > 3 || /\*{3}|[^/]\*\*|\*\*[^/]/.test(g) || !plain(g) || !plain(f)) continue
+    ran++
+    const want = covers(f, g)
+    if (want) hits++
+    assert.equal(matches(g, f), want, `${g} on ${f}`)
+  }
+  assert.ok(hits > 50 && hits < 550, `both answers come up (${hits} of ${ran} match)`)
+})
+
+test('where the glob matcher means to differ from the merge review', () => {
+  // [glob, path, here, merge review]
+  for (const [g, f, here, there] of [
+    ['a**b', 'a/b', false, true], // stars inside a name stay in that name, as in .gitignore
+    ['**a', 'b/xa', true, true],
+    ['x/a**', 'x/a/b', true, true],
+    ['***/b', 'b', true, false], // a name of only stars is **, so it may match no folder at all
+    ['a/**/**', 'a', true, false] // two ** in a row are one
+  ] as const) {
+    assert.equal(matches(g, f), here, `${g} on ${f}`)
+    assert.equal(covers(f, g), there, `merge review: ${g} on ${f}`)
+  }
+})
+
+test('the Lead is told what was left out of the check', () => {
+  const files = ['x'.repeat(301), ' ', ...of(52, (i) => `f${i}.ts`)]
+  assert.equal(ignoredEntries(files), 3, 'one too long, two too many; a blank one says nothing')
+  assert.equal(ignoredEntries(['a.ts']), 0)
+  assert.equal(overlapNote([]), '')
+  assert.equal(overlapNote([], { ignored: 3 }), '\n3 file entries were left out of the overlap check (more than 50 for a task, or longer than 300 characters).')
+  assert.match(overlapNote([], { ignored: 1 }), /1 file entry was left out/)
+  assert.match(overlapNote([], { partial: true }), /too much to compare in full, so other overlaps may be missed/)
+  assert.match(overlapNote([{ file: 'a.ts', tasks: ['Ada', 'Bo'] }], { ignored: 2, partial: true }), /both own a\.ts[\s\S]*2 file entries[\s\S]*other overlaps/)
 })
 
 test('overlaps: 50 entries against 50 is quick, whatever they are', () => {
-  const of = (f: (i: number) => string) => Array.from({ length: 50 }, (_, i) => f(i))
-  quick('plain paths', () => assert.equal(two(of((i) => `src/${i}.ts`), of((i) => `src/${i}.ts`)).length, 50))
-  quick('globs', () => assert.equal(two(of((i) => `src/${i}/**/*.ts`), of((i) => `src/${i}/a/b.ts`)).length, 50))
-})
-
-test('overlaps: a glob of many wildcards is only the same as itself', () => {
-  const glob = '**/'.repeat(12) + 'zz'
-  quick('a 12-repeat glob', () => assert.deepEqual(two([glob], ['a/'.repeat(30) + 'b']), []))
-  assert.deepEqual(two([glob], [glob]), both(glob))
-  assert.deepEqual(two(['src/**/*.ts'], ['src/a/b.ts']), both('src/a/b.ts'), 'three is still a glob')
-  assert.deepEqual(two(['src/*/*/*.ts'], ['src/a/b/c.ts']), both('src/a/b/c.ts'), 'one in each folder is too')
+  quick('plain paths', () => assert.equal(two(of(50, (i) => `src/${i}.ts`), of(50, (i) => `src/${i}.ts`)).length, 50))
+  quick('globs', () => assert.equal(two(of(50, (i) => `src/${i}/**/*.ts`), of(50, (i) => `src/${i}/a/b.ts`)).length, 50))
 })
 
 test('overlaps: 50 entries a task, and none over 300 characters, wherever the list came from', () => {
@@ -163,8 +231,8 @@ test('overlaps: repeated slashes are one', () => {
   assert.deepEqual(two(['src\\\\a.ts'], ['.//src///a.ts']), both('src/a.ts'))
 })
 
-test('plannedOwns: capped like overlaps, and dropped rather than cut short', () => {
-  const got = plannedOwns([['x'.repeat(301), ' ', ...Array.from({ length: 60 }, (_, i) => `f${i}.ts`)]], 0, 2)
+test('withinLimits: entries are dropped rather than cut short', () => {
+  const got = withinLimits(['x'.repeat(301), ' ', ...of(60, (i) => `f${i}.ts`)])
   assert.equal(got.length, 50)
   assert.equal(got[0], 'f0.ts')
 })

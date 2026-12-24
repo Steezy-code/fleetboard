@@ -2,7 +2,7 @@
 
 import type { Charter } from './charter'
 import type { CheckRun, DoneWhenCheck, LiveDiff } from './live'
-import { covers, norm } from './mergeReview'
+import { norm } from './mergeReview'
 
 export type FleetRole = 'lead' | 'worker' | 'reviewer'
 
@@ -138,11 +138,20 @@ export interface Overlap {
   tasks: string[]
 }
 
+const MAX_ENTRIES = 50
+const MAX_ENTRY = 300
+/** tasks one forecast looks at, and the steps it spends matching globs (well under a second): both far beyond a real plan */
+const MAX_TASKS = 200
+const MAX_STEPS = 10_000_000
+
 /**
  * Entries come from a model and are compared in the main process and on every card, so there is a
  * limit to them. One over the length is dropped, not cut: a shortened path names a different file.
  */
-const withinLimits = (files: string[]) => files.filter((f) => f.trim() && f.length <= 300).slice(0, 50)
+export const withinLimits = (files: string[]) => files.filter((f) => f.trim() && f.length <= MAX_ENTRY).slice(0, MAX_ENTRIES)
+
+/** How many entries that name something `withinLimits` drops, for the Lead to be told. */
+export const ignoredEntries = (files: string[]) => files.filter((f) => f.trim()).length - withinLimits(files).length
 
 /** An ownership entry as a path from the repo root; the root itself (`.`, `/`) is every file. */
 const claimPath = (raw: string) => {
@@ -150,49 +159,107 @@ const claimPath = (raw: string) => {
   return p === '' || p === '.' ? '**' : p
 }
 
-/** Is this a glob that is cheap to match? `covers` backtracks, and each `*` in a name multiplies its work. */
-const cheapGlob = (p: string) => /[*?]/.test(p) && p.replace(/[^*?]/g, '').length <= 3 && !/\*[^*/]+\*[^*/]+\*/.test(p)
+/** A glob as `coversPath` takes it: a name of only stars is `**`, and one with no slash matches at any depth. */
+export function globSegments(glob: string): string[] {
+  const names = glob.split('/').map((n) => (/^\*{2,}$/.test(n) ? '**' : n.replace(/\*+/g, '*')))
+  if (names.length === 1) names.unshift('**')
+  return names.filter((n, i) => n !== '**' || names[i - 1] !== '**')
+}
 
-/** glob comparisons one call makes before it stops: far beyond a real plan, and under a second or two at worst */
-const GLOB_TRIES = 10_000
+/** One name against one name: `*` is any run of characters, `?` any one. Only the last `*` is ever retried. */
+function nameMatches(glob: string, name: string, work: { left: number }): boolean {
+  let g = 0
+  let star = -1
+  let from = 0
+  for (let n = 0; n < name.length; ) {
+    work.left--
+    if (glob[g] === '*') {
+      star = g++
+      from = n
+    } else if (g < glob.length && (glob[g] === name[n] || glob[g] === '?')) {
+      g++
+      n++
+    } else if (star >= 0) {
+      g = star + 1
+      n = ++from
+    } else return false
+  }
+  while (glob[g] === '*') g++
+  return g === glob.length
+}
+
+/**
+ * Does the glob match this path, or a folder it is in? What `covers` answers, without its regex:
+ * that one backtracks, and a glob made for it can hold the app up for minutes. The same walk as
+ * `nameMatches`, a folder at a time: only the last `**` is ever retried.
+ */
+export function coversPath(glob: string[], path: string[], work: { left: number }): boolean {
+  let p = 0
+  let star = -1
+  let from = 0
+  for (let g = 0; g < glob.length; ) {
+    work.left--
+    const name = path[p]
+    if (glob[g] === '**') {
+      star = g++
+      from = p
+    } else if (name === undefined) return false
+    else if (nameMatches(glob[g] ?? '', name, work)) {
+      g++
+      p++
+    } else if (star >= 0) {
+      g = star + 1
+      p = ++from
+    } else return false
+  }
+  return true
+}
 
 /**
  * The paths more than one task claims: the same path, or one beneath a folder (or matching a glob)
- * that another claims. An entry means here what it means to the merge review (`covers`), except that
- * case counts everywhere but Windows.
+ * that another claims. `partial` when there was too much to compare and some overlaps may be missing.
+ * An entry means here what it means to the merge review (`covers`), except that case counts
+ * everywhere but Windows, and that stars inside a name (`a**b`) stay in that name.
  *
  * ponytail: a glob is matched against the other entries as written, never against the repo's files,
  * so two globs that only partly intersect (`src/a*` and `src/*.ts`) or a bare `*.ts` against a folder
- * go unnoticed. Expand them over `git ls-files` if Leads turn out to plan in globs. A glob with more
- * than 3 wildcards, or three `*` in one name, is compared as plain text, and globs stop being matched
- * after GLOB_TRIES; a matcher that does not backtrack would lift both. An absolute path is taken as
- * one from the repo root, so `C:/repo/src/a.ts` never meets `src/a.ts`: nothing here knows the root.
+ * go unnoticed. Expand them over `git ls-files` if Leads turn out to plan in globs. An absolute path
+ * is taken as one from the repo root, so `C:/repo/src/a.ts` never meets `src/a.ts`: nothing here
+ * knows the root.
  */
-export function overlaps(tasks: { id: string; files: string[] }[], platform: string): Overlap[] {
+export function forecast(tasks: { id: string; files: string[] }[], platform: string): { found: Overlap[]; partial: boolean } {
   const key = (p: string) => (platform === 'win32' ? p.toLowerCase() : p)
   /** each path claimed, as first spelled */
   const files = new Map<string, string>()
   /** who claims exactly this path; the whole repo is '', which every path is beneath */
   const claimed = new Map<string, Set<number>>()
-  const globs: { glob: string; task: number }[] = []
-  tasks.forEach((t, task) => {
+  const globs: { glob: string[]; task: number }[] = []
+  const looked = tasks.slice(0, MAX_TASKS)
+  looked.forEach((t, task) => {
     for (const p of new Set(withinLimits(t.files).map(claimPath))) {
       const k = key(p)
       if (!files.has(k)) files.set(k, p)
       const at = p === '**' ? '' : k
       claimed.set(at, (claimed.get(at) ?? new Set()).add(task))
-      if (at && cheapGlob(k)) globs.push({ glob: k, task })
+      if (at && /[*?]/.test(k)) globs.push({ glob: globSegments(k), task })
     }
   })
-  let tries = GLOB_TRIES
-  return [...files].flatMap(([k, file]) => {
+  const work = { left: MAX_STEPS }
+  const found = [...files].flatMap(([k, file]) => {
     const on = new Set(claimed.get(''))
     // the path itself, then every folder above it
     for (let end = k.length; end > 0; end = k.lastIndexOf('/', end - 1)) for (const task of claimed.get(k.slice(0, end)) ?? []) on.add(task)
-    for (const { glob, task } of globs) if (!on.has(task) && tries-- > 0 && covers(k, glob, false)) on.add(task)
-    return on.size > 1 ? [{ file, tasks: tasks.filter((_, i) => on.has(i)).map((t) => t.id) }] : []
+    const path = k.split('/')
+    for (const { glob, task } of globs) {
+      if (work.left <= 0) break
+      if (!on.has(task) && coversPath(glob, path, work)) on.add(task)
+    }
+    return on.size > 1 ? [{ file, tasks: looked.filter((_, i) => on.has(i)).map((t) => t.id) }] : []
   })
+  return { found, partial: work.left <= 0 || looked.length < tasks.length }
 }
+
+export const overlaps = (tasks: { id: string; files: string[] }[], platform: string): Overlap[] => forecast(tasks, platform).found
 
 /** What the open tasks on the plan claim: what the worker on it was given, or what the Lead planned before there is one. */
 export function planClaims(tasks: FleetTask[], members: Record<string, FleetMember>): { id: string; files: string[] }[] {
@@ -200,16 +267,16 @@ export function planClaims(tasks: FleetTask[], members: Record<string, FleetMemb
     const w = t.owner ? members[t.owner] : undefined
     // work that has landed is in the branch the next worker starts from, so it is not in anyone's way
     if (t.status === 'done' || w?.status === 'merged') return []
-    return [{ id: `task ${i + 1}`, files: (w && w.status !== 'closed' ? w.owns : t.owns) ?? [] }]
+    return [{ id: `task ${i + 1}`, files: withinLimits((w && w.status !== 'closed' ? w.owns : t.owns) ?? []) }]
   })
 }
 
-/** The files fleet_plan names for the i-th of its `count` tasks. The argument comes from a model, so any shape may arrive. */
+/** The files fleet_plan names for the i-th of its `count` tasks, before `withinLimits`. The argument comes from a model, so any shape may arrive. */
 export function plannedOwns(owns: unknown, i: number, count: number): string[] {
   if (!Array.isArray(owns)) return []
   // one task, and a flat list: they are all its files
   const mine: unknown = count === 1 && owns.every((f) => typeof f === 'string') ? owns : owns[i]
-  return withinLimits((Array.isArray(mine) ? mine : [mine]).filter((f): f is string => typeof f === 'string'))
+  return (Array.isArray(mine) ? mine : [mine]).filter((f): f is string => typeof f === 'string')
 }
 
 /** A path as it is shown: on one line, with nothing invisible in it, and a long one without its middle. */
@@ -223,9 +290,12 @@ const bothOwn = (o: Overlap) => `${o.tasks.length === 2 ? 'both' : 'all'} own ${
 /** The plan card's lines, one per shared file. */
 export const overlapLines = (found: Overlap[]) => capped(found.map((o) => `${o.tasks.length} tasks ${bothOwn(o)}`), 3)
 
-/** The same, for the Lead: added to a tool result, or nothing when nothing overlaps. It is advice; no call is refused over it. */
-export function overlapNote(found: Overlap[]): string {
-  if (!found.length) return ''
+/** The same, for the Lead, with anything the check left out: added to a tool result, or nothing when there is nothing to say. It is advice; no call is refused over it. */
+export function overlapNote(found: Overlap[], { ignored = 0, partial = false } = {}): string {
+  const left =
+    (ignored ? `\n${ignored} file ${ignored === 1 ? 'entry was' : 'entries were'} left out of the overlap check (more than ${MAX_ENTRIES} for a task, or longer than ${MAX_ENTRY} characters).` : '') +
+    (partial ? '\nThe files listed were too much to compare in full, so other overlaps may be missed.' : '')
+  if (!found.length) return left
   const lines = found.map((o) => `${o.tasks.slice(0, -1).join(', ')} and ${o.tasks.at(-1)} ${bothOwn(o)}`)
-  return `\nOverlapping ownership, which can conflict at merge:\n${capped(lines, 10).map((l) => `- ${l}`).join('\n')}\nPlease re-split the work or run it in sequence, or say why the overlap is intended.`
+  return `\nOverlapping ownership, which can conflict at merge:\n${capped(lines, 10).map((l) => `- ${l}`).join('\n')}\nPlease re-split the work or run it in sequence, or say why the overlap is intended.${left}`
 }

@@ -73,15 +73,13 @@ const globRe = (o: string) =>
  * Does one entry cover `f` (already `norm`ed)? A plain entry is the file itself or a folder holding
  * it, from the repo root. An entry with a wildcard is a glob, matched the way .gitignore does: from
  * the root when it has a slash, at any depth when it has none (`*.lock`), and a folder it matches
- * covers what is inside. Case is ignored unless `fold` is off: on Windows and macOS `Docs` and
- * `docs` are one folder.
+ * covers what is inside. Case is ignored: on Windows and macOS `Docs` and `docs` are one folder.
  */
-export const covers = (f: string, raw: string, fold = true): boolean => {
-  const cased = (p: string) => (fold ? p.toLowerCase() : p)
+export const covers = (f: string, raw: string): boolean => {
   // a leading slash anchors at the root, as in .gitignore, which an entry is anyway
-  const o = cased(norm(norm(raw).replace(/^\/+/, '')))
+  const o = norm(norm(raw).replace(/^\/+/, '')).toLowerCase()
   if (!o) return false
-  const file = cased(f)
+  const file = f.toLowerCase()
   if (!/[*?]/.test(o)) return file === o || file.startsWith(`${o}/`)
   return new RegExp(`^${o.includes('/') ? '' : '(?:.*/)?'}${globRe(o)}(?:/.*)?$`).test(file)
 }

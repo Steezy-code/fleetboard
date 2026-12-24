@@ -4,7 +4,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask } from '@shared/fleet'
-import { LINKED_DIRS, emptyFleet, overlapNote, overlaps, planClaims, plannedOwns } from '@shared/fleet'
+import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, overlapNote, planClaims, plannedOwns, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { excludedBy } from '@shared/mergeReview'
@@ -918,15 +918,18 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
   switch (name) {
     case 'fleet_plan': {
       const estimates: unknown[] = Array.isArray(a.estimates) ? a.estimates : []
+      let ignored = 0
       s.tasks = (a.tasks ?? []).map((t: string, i: number, all: string[]): FleetTask => {
         const estimate = estimateOf(estimates[i])
-        const owns = plannedOwns(a.owns, i, all.length)
+        const named = plannedOwns(a.owns, i, all.length)
+        const owns = withinLimits(named)
+        ignored += ignoredEntries(named)
         return { id: uid('t'), title: String(t), status: 'todo', ...(estimate ? { estimate } : {}), ...(owns.length ? { owns } : {}) }
       })
       ctx.emit('fleet:plan', { leadId: m.id })
       changed(s)
-      const shared = overlapNote(overlaps(planClaims(s.tasks, s.members), process.platform))
-      return text(`Plan shown on the board:\n${s.tasks.map((t, i) => `${i + 1}. ${t.title} (id ${t.id})`).join('\n')}${shared}`)
+      const { found: shared, partial } = forecast(planClaims(s.tasks, s.members), process.platform)
+      return text(`Plan shown on the board:\n${s.tasks.map((t, i) => `${i + 1}. ${t.title} (id ${t.id})`).join('\n')}${overlapNote(shared, { ignored, partial })}`)
     }
     case 'fleet_update_task': {
       const t = findTask(s.tasks, a.task)
@@ -998,13 +1001,13 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       post(s, { from: m.id, to: id, kind: 'brief', text: briefFor(w, m, s.charter?.wontTouch) })
       // against the workers whose work has not landed, on the plan or not; tasks nobody has started were fleet_plan's to compare
       const running = team().filter((x) => x.role === 'worker' && x.status !== 'merged')
-      const shared = overlaps(running.map((x) => ({ id: x.name, files: x.owns ?? [] })), process.platform).filter((o) => o.tasks.includes(w.name))
+      const { found: shared, partial } = forecast(running.map((x) => ({ id: x.name, files: x.owns ?? [] })), process.platform)
       return text(
         `${w.name} started (${agentById(agentId)?.name}) ${branch ? `in its own worktree on branch ${branch}` : 'in your worktree'}. It has the brief.` +
           (ref ? ` On the plan: "${ref.title}".` : '') +
           (unlinked ? ` It is not linked to a plan task${a.task_ref ? ` (no task "${a.task_ref}")` : ''}: call fleet_update_task with the task id and owner ${w.name}.` : '') +
           ' Call fleet_wait to get its report.' +
-          overlapNote(shared)
+          (reviewer ? '' : overlapNote(shared.filter((o) => o.tasks.includes(w.name)), { ignored: ignoredEntries(w.owns ?? []), partial }))
       )
     }
     case 'fleet_send': {

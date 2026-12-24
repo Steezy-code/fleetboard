@@ -83,8 +83,9 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const now = useNow()
   // the job's own clock runs from the Lead's start to the Ready card, against the charter's estimate
   const job: Timed | null = lead ? { startedAt: lead.createdAt, endedAt: fleet?.ready?.leadId === lead.id ? fleet.ready.at : undefined, estimate: fleet?.charter?.estimate } : null
-  // the clock and every console's status redraw this card; only the plan and the team change the answer
-  const shared = useMemo(() => overlapLines(overlaps(planClaims(fleet?.tasks ?? [], fleet?.members ?? {}), fb.platform)), [fleet?.tasks, fleet?.members])
+  // every fleet update brings a whole new copy of the state, so what is claimed is compared by its content
+  const claims = JSON.stringify(planClaims(tasks, fleet?.members ?? {}))
+  const shared = useMemo(() => overlapLines(overlaps(JSON.parse(claims), fb.platform)), [claims])
   const ranWithout = withheldLine(fleet?.check?.runs.at(-1))
   return (
     <div className="plan-body scrollable">
