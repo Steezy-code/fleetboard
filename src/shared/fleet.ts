@@ -92,6 +92,18 @@ export interface FleetReady {
   prUrl?: string
 }
 
+/** fleet:startLead */
+export interface StartLeadRequest {
+  projectId: string
+  projectPath: string
+  goal: string
+  agentId?: string
+  /** short display name (playbooks pass one; the goal is the full brief) */
+  title?: string
+  /** what the user agreed the job is; without one the Lead is given `goal` as typed */
+  charter?: Charter
+}
+
 export interface FleetState {
   projectId: string
   projectPath: string

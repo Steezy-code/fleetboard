@@ -1,13 +1,12 @@
-import type { FleetReady } from './fleet'
+import type { FleetMember, FleetReady, FleetState, StartLeadRequest } from './fleet'
 import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { AskReason, RuleBinding } from './approvals'
 import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
-/** Typed contracts for state, process control and recovery. Legacy channels migrate here incrementally. */
+/** Typed contracts for state, process control, recovery, files, git and teams. Legacy channels migrate here incrementally. */
 export interface IpcContract {
-  'fleet:verifyReady': { args: [projectId: string, head: string]; result: NonNullable<FleetReady['evidence']> }
   'agents:detect': { args: [force?: boolean]; result: AgentAvailability[] }
   'store:settings': { args: []; result: Settings }
   'store:setSettings': { args: [patch: Partial<Settings>]; result: Settings }
@@ -55,7 +54,22 @@ export interface IpcContract {
   'git:checkout': { args: [cwd: string, branch: string, create?: boolean]; result: GitResult }
   'git:remote': { args: [cwd: string]; result: GitResult<{ remote: GitRemote }> }
   'git:prList': { args: [cwd: string]; result: GitResult<{ prs: GitPr[] }> }
+  'fleet:verifyReady': { args: [projectId: string, head: string]; result: NonNullable<FleetReady['evidence']> }
+  'fleet:state': { args: [projectId: string, projectPath?: string]; result: FleetState }
+  'fleet:startLead': { args: [request: StartLeadRequest]; result: FleetMember }
+  'fleet:isolation': { args: [folder: string]; result: 'worktrees' | 'no-commits' | 'no-repo' }
+  'fleet:ack': { args: [reqId: string, answer: { name?: string }]; result: void }
+  'fleet:userMessage': { args: [toId: string, text: string]; result: boolean }
+  'fleet:fromGitHub': { args: [toId: string, text: string]; result: boolean }
+  'fleet:answer': { args: [askId: string, answer: string]; result: boolean }
+  'fleet:checkOff': { args: [projectId: string, off: boolean]; result: boolean }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
+  'fleet:diff': { args: [projectId: string]; result: string }
+  'fleet:mergeReady': { args: [projectId: string, head?: string]; result: { ok: boolean; into?: string; error?: string; commit?: string } }
+  'fleet:revertMerge': { args: [projectId: string, commit: string]; result: { ok: boolean; error?: string } }
+  'fleet:openPr': { args: [projectId: string]; result: { ok: boolean; url?: string; error?: string } }
+  'fleet:done': { args: [projectId: string]; result: boolean }
+  'fleet:discard': { args: [projectId: string, leadId?: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
   /** the board's team rules, told to main whenever they change, so a card can say why it asks */
@@ -80,20 +94,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'dialog:openFile',
   'dialog:openFolder',
   'dialog:saveFile',
-  'fleet:ack',
-  'fleet:answer',
-  'fleet:checkOff',
-  'fleet:diff',
-  'fleet:discard',
-  'fleet:done',
-  'fleet:fromGitHub',
-  'fleet:isolation',
-  'fleet:mergeReady',
-  'fleet:openPr',
-  'fleet:revertMerge',
-  'fleet:startLead',
-  'fleet:state',
-  'fleet:userMessage',
   'journal:append',
   'journal:dir',
   'journal:read',

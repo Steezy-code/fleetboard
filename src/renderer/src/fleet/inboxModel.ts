@@ -225,7 +225,7 @@ let lastMerge: Merge | null = null
 
 async function mergeReady(projectId: string, head: string | undefined) {
   const app = useApp.getState()
-  const r = await invoke<{ ok: boolean; into?: string; error?: string; commit?: string }>('fleet:mergeReady', projectId, head)
+  const r = await request('fleet:mergeReady', projectId, head)
   if (r.ok) {
     app.toast(r.into ? `Merged into ${r.into}. The team is dismissed.` : 'Done. The team is dismissed.', 'ok')
     lastMerge = r.commit ? { projectId, commit: r.commit, into: r.into ?? '', at: Date.now() } : null
@@ -236,7 +236,7 @@ async function mergeReady(projectId: string, head: string | undefined) {
 async function undoMerge(m: Merge) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: `Undo the merge into ${m.into}?`, body: 'Adds a commit that reverses everything the team merged. Its branches and worktrees are already gone, so this cannot be re-merged with one click.', confirm: 'Undo the merge', danger: true }))) return
-  const r = await invoke<{ ok: boolean; error?: string }>('fleet:revertMerge', m.projectId, m.commit)
+  const r = await request('fleet:revertMerge', m.projectId, m.commit)
   if (r.ok) {
     app.toast(`Reverted. ${m.into} is back where it was.`, 'ok')
     lastMerge = null
@@ -275,20 +275,20 @@ function fetchSpend(key: string, cwds: string[]) {
 async function replyToLead(lead: FleetMember, text: string) {
   const confirmed = await gateCharter(coerceCharter(null, text), lead)
   if (!confirmed) return
-  await invoke('fleet:userMessage', lead.id, charterMessage(confirmed, text))
+  await request('fleet:userMessage', lead.id, charterMessage(confirmed, text))
   useApp.getState().toast(`Sent to ${lead.name}`, 'ok')
 }
 
 /** Ask a member that has gone quiet for a status, in its own console. */
 const nudge = (id: string, who: string) => {
-  invoke('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`)
+  request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`)
   useApp.getState().toast(`Asked ${who} for a status`, 'ok')
 }
 
 async function openPr(projectId: string, ready: FleetReady) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body: `Pushes ${ready.branch} to origin and opens a draft pull request with the team's summary as its description.`, confirm: 'Open draft PR' }))) return
-  const r = await invoke<{ ok: boolean; url?: string; error?: string }>('fleet:openPr', projectId)
+  const r = await request('fleet:openPr', projectId)
   if (r.ok) {
     app.toast('Draft PR opened', 'ok')
     if (r.url) invoke('shell:openExternal', r.url)
@@ -298,7 +298,7 @@ async function openPr(projectId: string, ready: FleetReady) {
 export async function discardTeam(projectId: string, leadId?: string) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Discard the team’s work?', body: 'Deletes the team’s branches and worktrees and closes its consoles.', confirm: 'Discard', danger: true }))) return
-  await invoke('fleet:discard', projectId, leadId)
+  await request('fleet:discard', projectId, leadId)
 }
 
 // ---------------------------------------------------------------- the charter nothing has started on
@@ -437,7 +437,7 @@ function build() {
     const lead = fleet?.members[a.from]
     const done = fleet?.tasks.filter((t) => t.status === 'done').length ?? 0
     const total = fleet?.tasks.length ?? 0
-    const send = (text: string) => invoke('fleet:answer', a.id, text)
+    const send = (text: string) => request('fleet:answer', a.id, text)
     items.push({
       kind: 'ask',
       key,
@@ -481,7 +481,7 @@ function build() {
     // refuses the same work on the Lead's side. Reading the diff is what is left to do.
     const blocked = !!review?.blocked
     const actions: InboxAction[] = closeOnly(ready)
-      ? [{ label: 'Done', primary: true, run: () => invoke('fleet:done', project.id) }]
+      ? [{ label: 'Done', primary: true, run: () => request('fleet:done', project.id) }]
       : blocked
         ? []
         : [{ label: 'Merge', primary: true, run: () => mergeReady(project.id, ready.head) }]
