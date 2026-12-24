@@ -7,14 +7,17 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { Tree } from '../../src/main/suspend'
 
 // suspendTree writes its script under FLEETBOARD_HOME, which paths.ts reads as it loads: not the user's
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-suspend-'))
 process.env.FLEETBOARD_HOME = home
-const { freezeTrees, thawTrees, freezePosix, thawPosix, parsePs, treeOf } = await import('../../src/main/suspend')
-const tree = (root: number) => ({ root, held: [] as number[] })
-const freeze = (t: ReturnType<typeof tree>) => freezeTrees([t])[0]!
-const thaw = (t: ReturnType<typeof tree>) => thawTrees([t])[0]!
+const { freezeTrees, thawTrees, freezePosix, thawPosix, parsePs, treeOf, wake, limits, PS_ARGS } = await import('../../src/main/suspend')
+
+const tree = (root: number): Tree => ({ root, held: [] })
+const pids = (t: Tree) => t.held.map((h) => h.pid)
+const freeze = (t: Tree) => freezeTrees([t])[0]!
+const thaw = (t: Tree) => thawTrees([t])[0]!
 
 const started: ChildProcess[] = []
 after(() => {
@@ -131,7 +134,9 @@ async function withScript(from: string, to: string, run: () => Promise<void>) {
     fs.writeFileSync(scriptFile, script)
   }
 }
-const REFUSES = (pid: number) => ['if (h == IntPtr.Zero)', `if (suspend && pid == ${pid}) return 2;\n    if (h == IntPtr.Zero)`] as const
+const REFUSES = (pid: number) => ['    // one we froze could be opened', `    if (act == "suspend" && pid == ${pid}) return 2;\n    // one we froze could be opened`] as const
+const EACH_PASS = 'foreach ($t in $left) {'
+const CUT = 'Stop-Process -Force -Id $PID'
 
 test('suspend then resume in quick succession leaves the tree running', windows, async () => {
   const t = tree(idle())
@@ -243,14 +248,14 @@ test('a tree not seen to be complete within the passes is reported as partial', 
   assert.equal(await thaw(t), true)
 })
 
-test('a run cut off partway keeps what it said: whole, in doubt, and never touched', windows, async () => {
+test('a run cut off partway keeps what it said: whole, or in doubt', windows, async () => {
   const ts = [tree(idle()), tree(idle()), tree(idle())]
   const [whole, doubtful, untouched] = ts.map((t) => t.root) as [number, number, number]
   // like the timeout: ended from outside, with the first one's verdict out and the second one's not
   await withScript('foreach ($t in $left) {', `if ($pass -eq 2) { $left = @($left[0]) }\n  foreach ($t in $left) {\n    if ($t.root -eq ${untouched}) { continue }`, async () => {
     const script = fs.readFileSync(scriptFile, 'utf8')
-    fs.writeFileSync(scriptFile, script.replace('  $now = @{}', '  if ($pass -eq 3) { Stop-Process -Force -Id $PID }\n  $now = @{}'))
-    assert.deepEqual(await Promise.all(freezeTrees(ts)), ['ok', 'unconfirmed', 'failed'])
+    fs.writeFileSync(scriptFile, script.replace('  if (-not $left.Count) { break }', () => `  if ($pass -eq 3) { ${CUT} }`))
+    assert.deepEqual(await Promise.all(freezeTrees(ts)), ['ok', 'unconfirmed', 'unconfirmed'])
   })
   assert.ok(frozen(whole) && frozen(doubtful) && running(untouched))
   // a second press tries again, and one Resume undoes both
@@ -269,7 +274,7 @@ test('one console whose last step hangs does not keep the others waiting', windo
   const stuck = tree(idle())
   const other = tree(idle())
   let open = () => {}
-  ;(stuck as { busy?: Promise<unknown> }).busy = new Promise<void>((r) => (open = r))
+  stuck.busy = new Promise<void>((r) => (open = r))
   const [late, now] = freezeTrees([stuck, other])
   assert.equal(await now, 'ok')
   assert.ok(frozen(other.root) && running(stuck.root))
@@ -279,58 +284,176 @@ test('one console whose last step hangs does not keep the others waiting', windo
   await Promise.all(thawTrees([stuck, other]))
 })
 
+test('what a run said is not lost when the time runs out while this thread is busy', windows, async () => {
+  const { pid, first: child } = await said('console.log(node(idle).pid)')
+  const t = tree(pid)
+  const flag = path.join(home, 'frozen')
+  await withScript(EACH_PASS, `if ($pass -eq 2) { [IO.File]::WriteAllText('${flag}', ''); Start-Sleep -Seconds 60 }\n  ${EACH_PASS}`, async () => {
+    const own = limits.runMs
+    limits.runMs = 1000
+    const from = Date.now()
+    const did = freeze(t)
+    // in an I/O callback, where the timers come round before the pipe is read
+    await new Promise<void>((resolve) =>
+      fs.readFile(scriptFile, () => {
+        while ((!fs.existsSync(flag) || Date.now() - from < 1500) && Date.now() - from < 30_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+        resolve()
+      })
+    )
+    assert.ok(fs.existsSync(flag), 'it was frozen while this thread was busy')
+    assert.equal(await did, 'unconfirmed')
+    limits.runMs = own
+  })
+  // the console host Windows gives them is a child as well
+  assert.ok(pids(t).includes(pid) && pids(t).includes(child))
+  assert.ok(frozen(pid) && frozen(child))
+  assert.equal(await freeze(t), 'ok', 'pressed again')
+  assert.equal(await thaw(t), true)
+  assert.ok(running(pid) && running(child), 'one Resume undoes both')
+})
+
+test('a cut-off run of which nothing at all was heard can still be resumed, after a second press too', windows, async () => {
+  const { pid, first: child } = await said('console.log(node(idle).pid)')
+  const t = tree(pid)
+  await withScript('[Console]::Out.WriteLine($line)', '', async () => {
+    const script = fs.readFileSync(scriptFile, 'utf8')
+    fs.writeFileSync(scriptFile, script.replace(EACH_PASS, () => `if ($pass -eq 2) { ${CUT} }\n  ${EACH_PASS}`))
+    assert.equal(await freeze(t), 'unconfirmed')
+    assert.equal(await freeze(t), 'unconfirmed')
+  })
+  assert.deepEqual(t.held, [])
+  assert.ok(frozen(pid) && frozen(child))
+  assert.equal(await freeze(t), 'ok')
+  assert.equal(await thaw(t), true)
+  assert.ok(running(pid) && running(child))
+})
+
+test('a Resume that is cut off keeps what it had not come to, and the next one finishes it', windows, async () => {
+  const { pid, first: child } = await said('console.log(node(idle).pid)')
+  const t = tree(pid)
+  assert.equal(await freeze(t), 'ok')
+  await withScript('Say "$root1 did $pid1" }', `Say "$root1 did $pid1"; if ($pid1 -eq ${child}) { ${CUT} } }`, async () => assert.equal(await thaw(t), false))
+  assert.ok(pids(t).includes(pid) && !pids(t).includes(child))
+  assert.ok(running(child) && frozen(pid))
+  assert.equal(await freeze(t), 'ok')
+  assert.equal(await thaw(t), true)
+  assert.ok(running(pid) && running(child))
+})
+
+test('a held pid that now belongs to another process is left alone and does not fail the Resume', windows, async () => {
+  const { pid, first: [reused, refused] } = await said('console.log(JSON.stringify([node(idle).pid, node(idle).pid]))')
+  const t = tree(pid)
+  assert.equal(await freeze(t), 'ok')
+  for (const h of t.held) assert.ok(Number(h.born) > 0)
+  t.held.find((h) => h.pid === reused)!.born = '1'
+  // another user's or the system's: it cannot be opened
+  await withScript('    // one we froze could be opened', `    if (act == "resume" && pid == ${refused}) h = IntPtr.Zero;\n    // one we froze could be opened`, async () => assert.equal(await thaw(t), true))
+  assert.deepEqual(t.held, [])
+  assert.ok(running(pid))
+  assert.ok(frozen(reused), 'not touched: it was not born when ours was')
+})
+
 // ---------------------------------------------------------------- POSIX, over a canned ps
 
-const PS = `    1     0
-  100     1
-  200   100
-  300   200
- 1000     1
+// Linux: an interactive shell (100) with a command in a group of its own
+const PS = `      1       0       1 Ss
+    100       1     100 Ss
+    200     100     200 S+
+    300     200     200 Rl+
+   1000       1    1000 Ssl
+`
+// macOS pads differently
+const MAC = `    1     0     1 Ss  
+  100     1   100 Ss  
+  200   100   200 S+  
+  300   200   200 R+  
 `
 
-test('ps output is read as pid and parent', () => {
-  assert.deepEqual(parsePs(PS), [{ pid: 1, ppid: 0 }, { pid: 100, ppid: 1 }, { pid: 200, ppid: 100 }, { pid: 300, ppid: 200 }, { pid: 1000, ppid: 1 }])
+test('ps output is read as pid, parent, group and whether it is stopped', () => {
+  assert.deepEqual(parsePs(PS).map((r) => [r.pid, r.ppid, r.pgid]), [[1, 0, 1], [100, 1, 100], [200, 100, 200], [300, 200, 200], [1000, 1, 1000]])
+  assert.deepEqual(parsePs(MAC), parsePs(PS).slice(0, 4))
+  assert.deepEqual(parsePs('  7  1  7 T\n  8  1  7 T+\n  9  1  7 t\n').map((r) => r.stopped), [true, true, false], 't is a process under a debugger')
   assert.deepEqual(parsePs('  PID  PPID\n'), [])
+  // what BSD and macOS print for "pid=,ppid=": one column under a heading
+  assert.deepEqual(parsePs(',ppid=\n    1\n  100\n'), [])
+  assert.ok(!PS_ARGS.some((a) => a.includes(',')))
 })
 
 /** a machine of canned listings, one per pass, that notes the signals it is sent */
-function machine(listings: (string | null)[], answers: Record<number, 'ended' | 'refused'> = {}) {
+function machine(listings: string[], answers: Record<number, 'ended' | 'refused'> = {}) {
   const sent: string[] = []
   let n = 0
   return {
     sent,
-    list: async () => {
-      const out = listings[Math.min(n++, listings.length - 1)]
-      return out == null ? null : parsePs(out)
-    },
+    list: async () => parsePs(listings[Math.min(n++, listings.length - 1)]!),
     signal: (pid: number, sig: string) => (sent.push(`${sig.slice(3)} ${pid}`), answers[pid] ?? 'done') as 'done' | 'ended' | 'refused'
   }
 }
 
 test('POSIX: a command in a process group of its own is stopped with its shell, and resumed before it', async () => {
-  const m = machine([PS])
+  for (const out of [PS, MAC]) {
+    const m = machine([out])
+    const t = tree(100)
+    assert.equal(await freezePosix(t, m.list, m.signal), 'ok')
+    assert.deepEqual(m.sent.splice(0), ['STOP 100', 'STOP 200', 'STOP 300'])
+    thawPosix(t, m.signal)
+    assert.deepEqual(m.sent, ['CONT 300', 'CONT 200', 'CONT 100'])
+    assert.deepEqual(t.held, [])
+  }
+})
+
+test('POSIX: a job the user had stopped with Ctrl+Z is not started by Resume, nor what we stopped held twice', async () => {
+  const job = PS + '  400   100   400 T\n  500     1   100 S\n'
+  const m = machine([job, job.replace(/ (Ss|S\+|Rl\+|S)$/gm, ' T')])
   const t = tree(100)
   assert.equal(await freezePosix(t, m.list, m.signal), 'ok')
-  assert.deepEqual(m.sent.splice(0), ['STOP 100', 'STOP -100', 'STOP 200', 'STOP 300'])
-  assert.equal(thawPosix(t, m.signal), true)
-  assert.deepEqual(m.sent, ['CONT 300', 'CONT 200', 'CONT -100', 'CONT 100'])
-  assert.deepEqual(t.held, [])
+  assert.deepEqual(pids(t), [100, 200, 300, 500], 'and one in its group that has lost its parent is')
+  assert.equal(await freezePosix(t, m.list, m.signal), 'ok')
+  assert.deepEqual(pids(t), [100, 200, 300, 500])
+  assert.ok(!m.sent.some((l) => l.endsWith(' 400')))
 })
 
 test('POSIX: one started during the freeze is stopped, one that may not be makes it partial, and an endless one too', async () => {
-  const late = machine([PS, PS + '  400   300\n'])
+  const late = machine([PS, PS + '  400   300   200 S\n'])
   assert.equal(await freezePosix(tree(100), late.list, late.signal), 'ok')
   assert.ok(late.sent.includes('STOP 400'))
 
   const refused = machine([PS], { 200: 'refused', 300: 'ended' })
   const t = tree(100)
   assert.equal(await freezePosix(t, refused.list, refused.signal), 'partial')
-  assert.deepEqual(t.held, [100, -100], 'only what was stopped is resumed')
+  assert.deepEqual(pids(t), [100], 'only what was stopped is resumed')
 
-  const endless = machine([PS, PS + '  400   300\n', PS + '  400   300\n  500   400\n', PS])
+  const endless = machine([PS, PS + '  400   300   200 S\n', PS + '  400   300   200 S\n  500   400   200 S\n'])
   assert.equal(await freezePosix(tree(100), endless.list, endless.signal), 'partial')
-  const blind = machine([null])
-  assert.equal(await freezePosix(tree(100), blind.list, blind.signal), 'partial', 'nobody could look')
+})
+
+test('POSIX: a listing without the root says nothing of its tree: the group is stopped, and it is partial', async () => {
+  for (const out of ['', ',ppid=\n  100\n', '    1     0     1 Ss\n']) {
+    const m = machine([out])
+    const t = tree(100)
+    assert.equal(await freezePosix(t, m.list, m.signal), 'partial')
+    assert.deepEqual(m.sent, ['STOP 100', 'STOP -100'])
+    assert.deepEqual(pids(t), [100, -100])
+  }
+})
+
+test('POSIX: a console closed while its freeze is on its way is stopped no further', async () => {
+  const m = machine([PS])
+  const t = tree(100)
+  let n = 0
+  const list = async () => {
+    if (n++) {
+      t.closed = true
+      thawPosix(t, m.signal)
+    }
+    return parsePs(n === 1 ? PS : PS + '  400   300   200 S\n')
+  }
+  assert.equal(await freezePosix(t, list, m.signal), 'ended')
+  assert.ok(!m.sent.includes('STOP 400'))
+  assert.deepEqual(t.held, [])
+  const early = tree(100)
+  wake(early)
+  assert.equal(await freeze(early), 'ended', 'nor started')
 })
 
 test('POSIX: a root that is gone or refuses, and a pid that means everything, freeze nothing', async () => {

@@ -217,7 +217,7 @@ export async function resumeAll(ids: string[]): Promise<string[]> {
   const live = ids.filter(isLive)
   const done = await Promise.allSettled(live.map((id) => request('pty:resume', id)))
   const failed = live.filter((_, i) => done[i]?.status === 'rejected')
-  if (failed.length) useApp.getState().toast(`${consoleNames(failed)} could not be resumed.`, 'warn')
+  if (failed.length) useApp.getState().toast(`${consoleNames(failed)} could not be fully resumed. Try Resume again.`, 'warn')
   return failed
 }
 

@@ -9,18 +9,25 @@ export type Doubt = 'partial' | 'unconfirmed'
 
 /** What a pause of several consoles came to. One that ended meanwhile is in none of these. */
 export interface PauseResult {
-  /** paused, the next two included */
+  /** paused by this, in part or not for sure included */
   paused: string[]
-  /** of those, the ones with something still running that would not freeze */
+  /** paused, by this or before it, with something still running that would not freeze */
   partial: string[]
-  /** of those, the ones whose freeze was cut off: they may still run */
+  /** paused, by this or before it, but the freeze was cut off: they may still run */
   unconfirmed: string[]
   /** still running */
   failed: string[]
 }
 
-/** A panic stop in effect on one board, as main keeps it (main/stop.ts): what its Resume brings back is `paused`. */
-export interface StopState extends PauseResult {
+/**
+ * A panic stop in effect on one board, as main keeps it (main/stop.ts). How sure each pause is, is the
+ * console's own (PtyInfo.doubt, pty:doubt): it can be paused again outside the stop.
+ */
+export interface StopState {
+  /** what it paused and its Resume brings back */
+  paused: string[]
+  /** still running */
+  failed: string[]
   /** a freeze is still on its way: on Windows it takes a second or more */
   pausing: boolean
 }

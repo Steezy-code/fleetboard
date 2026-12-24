@@ -88,6 +88,7 @@ test('a resume that fails leaves the console paused, so that Resume can be press
     g.thaws[0]!(false)
     assert.deepEqual(await r, ['real'])
     assert.equal(ptys.status('real'), 'paused')
+    assert.equal(ptys.list().find((i) => i.id === 'real')?.doubt, 'unconfirmed', 'some of it may run already')
   }))
 
 for (const doubt of ['partial', 'unconfirmed'] as const)
@@ -118,7 +119,7 @@ test('a console that ends during the freeze is reported as ended, and what was f
     const s = (ptys as any).sessions.get('brief')
     const one = ptys.pause('brief')
     ;(ptys as any).sessions.delete('brief')
-    s.tree.held.push(NOBODY)
+    s.tree.held.push({ pid: NOBODY })
     g.freezes[0]!('ok')
     assert.equal(await one, 'ended', 'not an error: it is not running')
     assert.equal(g.thaws.length, 1)
@@ -163,9 +164,13 @@ test('a tile’s Resume that fails puts the console back on the stop’s list, a
     await settle()
     assert.deepEqual(stop.stopState('p').paused, ['b'])
     g.thaws[0]!(false)
-    await assert.rejects(r, /still paused/)
+    await assert.rejects(r, /could not be fully resumed/)
     assert.deepEqual(stop.stopState('p').paused.sort(), board)
-    assert.deepEqual(stop.stopState('p').partial, ['a'])
+    // it may run already, so the next stop does not take it for paused
+    const again = stop.stopBoard(ctx, 'p', board)
+    assert.equal(g.freezes.length, 3)
+    g.freezes[2]!('ok')
+    assert.deepEqual(await again, { paused: ['a'], partial: [], unconfirmed: [], failed: [] })
   }))
 
 test('a pause by hand still on its way when the stop is pressed is judged by how it ends', () =>
@@ -195,9 +200,58 @@ test('a stop with a console in part, one not confirmed and one that ended: the f
     g.freezes[3]!('partial')
     g.freezes[4]!('ok')
     await again
-    assert.deepEqual(stop.stopState('p'), { paused: board, partial: ['a'], unconfirmed: [], failed: [], pausing: false })
+    assert.deepEqual(stop.stopState('p'), { paused: board, failed: [], pausing: false })
     const back = stop.resumeBoard(ctx, 'p')
     g.thaws.forEach((t) => t(true))
     assert.deepEqual(await back, [])
-    assert.deepEqual(stop.stopState('p').partial, [])
+    assert.deepEqual(stop.stopState('p').paused, [])
   }))
+
+for (const doubt of ['partial', 'unconfirmed'] as const)
+  test(`a console the user had paused, ${doubt}, is named by the stop but stays the user's to resume`, () =>
+    gated(async (g) => {
+      fresh()
+      const hand = ptys.pause('a')
+      g.freezes[0]!(doubt)
+      await hand
+      const pressed = stop.stopBoard(ctx, 'p', board)
+      g.freezes[1]!(doubt)
+      g.freezes[2]!('ok')
+      assert.deepEqual(await pressed, { paused: ['b'], partial: [], unconfirmed: [], failed: [], [doubt]: ['a'] })
+      assert.deepEqual(stop.stopState('p').paused, ['b'])
+      // and one whose first freeze is still on its way
+      fresh()
+      const flying = ptys.pause('a')
+      const second = stop.stopBoard(ctx, 'p', board)
+      g.freezes[3]!(doubt)
+      g.freezes[4]!('ok')
+      assert.deepEqual((await second)[doubt], ['a'])
+      await flying
+    }))
+
+test('quitting ends a frozen process that its console no longer leads to', { skip: process.platform !== 'win32' }, async () => {
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+  const idle = 'setInterval(() => {}, 1000)'
+  const deep = `const { spawn } = require('node:child_process'); const p = spawn(process.execPath, ['-e', '${idle}'], { stdio: 'ignore', detached: true, windowsHide: true }); console.log(JSON.stringify([process.pid, p.pid])); ${idle}`
+  const top = `const p = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(deep)}], { stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true }); ${idle}`
+  const root = spawn(process.execPath, ['-e', top], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const [mid, orphan] = JSON.parse(await new Promise<string>((r) => root.stdout!.once('data', (d) => r(String(d))))) as [number, number]
+  const own = new PtyManager(() => null as any, () => DEFAULT_SETTINGS)
+  try {
+    ;(own as any).sessions.set('q', { ...(ptys as any).sessions.get('a'), id: 'q', proc: { pid: root.pid }, tracker: new StatusTracker(Date.now(), false), turn: 0, frozen: undefined, doubt: undefined, tree: { root: root.pid, held: [] } })
+    assert.equal(await own.pause('q'), 'ok')
+    process.kill(mid)
+    await settle()
+    assert.ok(alive(orphan))
+    await own.dispose()
+    assert.ok(!alive(root.pid!) && !alive(orphan))
+  } finally {
+    for (const pid of [root.pid!, orphan]) if (alive(pid)) process.kill(pid)
+  }
+})

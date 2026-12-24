@@ -6,20 +6,19 @@ import { currentProject } from './store'
 // those and no others. Kept here and not in the window: a window that crashed or was reloaded comes back
 // to consoles that are still frozen, and the phone can stop a board whose window is not answering.
 
-const LISTS = ['paused', 'partial', 'unconfirmed', 'failed'] as const
+const LISTS = ['paused', 'failed'] as const
 type Lists = Record<(typeof LISTS)[number], Set<string>>
 const stops = new Map<string, Lists & { pausing: number }>()
 
 const of = (projectId: string) => {
   let s = stops.get(projectId)
-  if (!s) stops.set(projectId, (s = { paused: new Set(), partial: new Set(), unconfirmed: new Set(), failed: new Set(), pausing: 0 }))
+  if (!s) stops.set(projectId, (s = { paused: new Set(), failed: new Set(), pausing: 0 }))
   return s
 }
 
 export function stopState(projectId: string): StopState {
   const s = stops.get(projectId)
-  if (!s) return { ...NOTHING_PAUSED, pausing: false }
-  return { paused: [...s.paused], partial: [...s.partial], unconfirmed: [...s.unconfirmed], failed: [...s.failed], pausing: !!s.pausing }
+  return { paused: [...(s?.paused ?? [])], failed: [...(s?.failed ?? [])], pausing: !!s?.pausing }
 }
 
 function changed(ctx: MainContext, projectId: string) {
@@ -44,13 +43,14 @@ export function boardConsoles(projectId: string): string[] {
  */
 export async function stopBoard(ctx: MainContext, projectId: string, known: string[] = []): Promise<PauseResult> {
   const board = new Set([...boardConsoles(projectId), ...known])
-  const ids = ctx.ptys.list().map((i) => i.id).filter((id) => board.has(id))
+  const there = ctx.ptys.list().filter((i) => board.has(i.id))
+  const ids = there.map((i) => i.id)
   if (!ids.length) return { ...NOTHING_PAUSED }
   const s = of(projectId)
   // What this press answers for: the ones that run, and its own that an earlier press did not wholly
   // stop. One the user paused stays the user's to resume, but its freeze may still be on its way, so it
   // is asked for as well, and named here if it fails.
-  const mine = new Set(ids.filter((id) => ctx.ptys.status(id) !== 'paused' || s.partial.has(id) || s.unconfirmed.has(id)))
+  const mine = new Set(there.filter((i) => ctx.ptys.status(i.id) !== 'paused' || (i.doubt && s.paused.has(i.id))).map((i) => i.id))
   // remembered before it is known to have worked: a window that dies meanwhile must not lose them
   for (const id of mine) (take(s, id), s.paused.add(id))
   s.pausing++
@@ -73,11 +73,9 @@ export async function stopBoard(ctx: MainContext, projectId: string, known: stri
       if (!mine.has(id) || take(s, id).length) s.failed.add(id)
       return
     }
-    if (!mine.has(id)) return
-    r.paused.push(id)
-    if (how === 'ok') return
-    r[how].push(id)
-    if (s.paused.has(id)) s[how].add(id)
+    if (mine.has(id)) r.paused.push(id)
+    // said of one the user had paused as well: whoever paused it, it may not be stopped
+    if (how !== 'ok') r[how].push(id)
   })
   changed(ctx, projectId)
   return r
@@ -95,7 +93,7 @@ export async function resumeBoard(ctx: MainContext, projectId: string): Promise<
 
 /** Resume one console, from its own tile: from here on it is no stop's to bring back. */
 export async function resumeOne(ctx: MainContext, id: string): Promise<void> {
-  if ((await thaw(ctx, [id], () => ctx.ptys.resumeMany([id]))).length) throw new Error('The console could not be resumed. It is still paused.')
+  if ((await thaw(ctx, [id], () => ctx.ptys.resumeMany([id]))).length) throw new Error('The console could not be fully resumed. Some of it may still be paused. Try Resume again.')
 }
 
 /**

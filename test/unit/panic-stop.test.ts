@@ -42,7 +42,7 @@ const setStatus = (id: string, s: string) => {
 const ctx = {
   emit: (ch: string, ...a: unknown[]) => ipc.emit(ch, ...a),
   ptys: {
-    list: () => [...running.keys()].map((id) => ({ id })),
+    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id] })),
     status: (id: string) => running.get(id) ?? null,
     pauseMany: async (ids: string[]) => {
       const fresh = ids.filter((id) => running.get(id) !== 'paused')
@@ -51,7 +51,7 @@ const ctx = {
       await gate
       const bad = fresh.filter((id) => refuses.includes(id))
       bad.forEach((id) => setStatus(id, 'working'))
-      ids.forEach((id) => doubts[id] && ipc.emit('pty:doubt', id, doubts[id]))
+      ids.forEach((id) => ipc.emit('pty:doubt', id, doubts[id] ?? null))
       return ids.map((id) => (bad.includes(id) ? 'failed' : (doubts[id] ?? 'ok')))
     },
     resumeMany: async (ids: string[]) => {
@@ -174,7 +174,7 @@ test('the bar never says "All paused" over a console paused only in part or not 
 })
 
 test('nor over one the user had paused before, when that pause was in part', async () => {
-  ipc.emit('pty:doubt', 'mine', 'partial')
+  doubts = { mine: 'partial' }
   await panicStop()
   assert.match(label()!, /mine only in part/)
   await resumeAfterPanic()
@@ -256,7 +256,7 @@ test('a resume that fails is said, and Resume stays there to press again', async
   await panicStop()
   refuses = ['b']
   await resumeAfterPanic()
-  assert.match(toasts(), /b could not be resumed/)
+  assert.match(toasts(), /b could not be fully resumed/)
   assert.deepEqual(usePanic.getState().paused, ['b'])
   ipc.handle('stop:resume', () => {
     throw new Error('main is gone')

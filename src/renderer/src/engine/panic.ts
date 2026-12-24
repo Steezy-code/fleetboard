@@ -2,13 +2,15 @@
 // console of the open board, and Resume brings back those and no others. It asks nothing first: it ends
 // nothing, and one click undoes it. Main keeps what it paused (main/stop.ts); this is the window's view.
 import { create } from 'zustand'
-import { NOTHING_PAUSED, pauseNotes, type Doubt, type StopState } from '@shared/stop'
+import { pauseNotes, type Doubt, type StopState } from '@shared/stop'
 import { errorText, on, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { consoleNames, pauseAll } from './consoles'
 
+const NO_STOP: StopState = { paused: [], failed: [], pausing: false }
+
 /** The open board's stop: another board's is not shown over it, nor resumed from it. */
-export const usePanic = create<StopState & { projectId: string }>(() => ({ projectId: '', ...NOTHING_PAUSED, pausing: false }))
+export const usePanic = create<StopState & { projectId: string }>(() => ({ projectId: '', ...NO_STOP }))
 
 export const panicStop = pauseAll
 
@@ -17,7 +19,7 @@ export async function resumeAfterPanic() {
   const tell = (what: string) => useApp.getState().toast(what, 'warn')
   try {
     const failed = await request('stop:resume', projectId)
-    if (failed.length) tell(`${consoleNames(failed)} could not be resumed. Try Resume again.`)
+    if (failed.length) tell(`${consoleNames(failed)} could not be fully resumed. Try Resume again.`)
   } catch (e) {
     tell(`Could not resume: ${errorText(e)}`)
   }
@@ -35,11 +37,12 @@ export function panicLabel(stop: ReturnType<typeof usePanic.getState>, app: Pick
   // started since, or resumed on its own tile
   const running = board.filter((id) => runs(id) && !failed.includes(id)).length
   // one the user paused before the stop is not the stop's, but if it is not wholly paused nor is the board
-  const doubtful = (doubt: Doubt) => [...new Set([...stop[doubt], ...board.filter((id) => app.statuses[id] === 'paused' && app.doubts[id] === doubt)])]
-  const notes = pauseNotes({ failed, partial: doubtful('partial'), unconfirmed: doubtful('unconfirmed') }, consoleNames)
+  const doubtful = (doubt: Doubt) => board.filter((id) => app.statuses[id] === 'paused' && app.doubts[id] === doubt)
+  const unconfirmed = doubtful('unconfirmed')
+  const notes = pauseNotes({ failed, partial: doubtful('partial'), unconfirmed }, consoleNames)
   if (!notes.length && !running) return 'All paused'
-  const n = stop.paused.length - stop.unconfirmed.length
-  const not = failed.length + stop.unconfirmed.length
+  const n = stop.paused.filter((id) => !unconfirmed.includes(id)).length
+  const not = failed.length + stop.paused.length - n
   return [not ? `${n} of ${n + not} paused` : `${n} paused`, ...notes, ...(running ? [`${running} still running`] : [])].join(' · ')
 }
 
@@ -56,7 +59,10 @@ async function pressed() {
   try {
     const r = await panicStop()
     const { pausing, paused } = usePanic.getState()
-    if (!r.paused.length && !r.failed.length && !pausing) app.toast(paused.length ? 'Everything is already paused.' : 'No running consoles to pause.')
+    if (r.paused.length || r.failed.length || pausing) return
+    // the top bar is not there for consoles the user had paused before
+    const notes = pauseNotes(r, consoleNames)
+    app.toast(notes.length ? `Pause: ${notes.join('. ')}.` : paused.length ? 'Everything is already paused.' : 'No running consoles to pause.', notes.length ? 'warn' : undefined)
   } catch (e) {
     app.toast(`The consoles could not be paused: ${errorText(e)}`, 'error')
   }
@@ -86,7 +92,7 @@ export function wirePanic() {
   })
   // a board opened, or this page loaded again: a stop may be in effect on it
   const read = (projectId: string) => {
-    usePanic.setState({ projectId, ...NOTHING_PAUSED, pausing: false })
+    usePanic.setState({ projectId, ...NO_STOP })
     if (!projectId) return
     request('stop:state', projectId).then(
       (stop) => stop && projectId === useApp.getState().project?.id && usePanic.setState({ projectId, ...stop }),

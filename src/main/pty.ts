@@ -15,7 +15,7 @@ import type { AnswerResult, PromptAnswer } from '@shared/prompt'
 import { approvalFor, commandOf, seenOf } from '@shared/approvals'
 import { RunRecord } from './orphans'
 import { IS_WIN, killTree, killTreeSync, launch, shellArgs, shellCommandArgs } from './platform'
-import { freezeTrees, thawPosix, thawTrees, type Tree } from './suspend'
+import { freezeTrees, holds, letAllGo, thawTrees, wake, type Tree } from './suspend'
 
 /** Pause between keystrokes of an answer: TUIs read one key per input event. */
 const KEY_GAP_MS = 70
@@ -346,7 +346,7 @@ export class PtyManager {
       return
     }
     // a stopped process cannot act on a hangup until it runs again
-    if (s.tracker.paused) this.wake(s)
+    wake(s.tree)
     // like closing a terminal: the whole group hangs up
     this.signal(s, 'SIGHUP')
     // then whatever ignored that: an agent CLI's group whether or not the CLI has ended (Gemini CLI; a
@@ -369,15 +369,9 @@ export class PtyManager {
     }
   }
 
-  /** POSIX: let a paused console run again at once, so that it can take the hangup that follows. */
-  private wake(s: Session) {
-    this.signal(s, 'SIGCONT')
-    thawPosix(s.tree)
-  }
-
   /** What is still frozen of a console that has ended has no Resume any more: it runs on, as it would have. */
   private letGo(s: Session) {
-    if (s.tree.held.length && !this.disposing) this.thaw([s])
+    if (holds(s.tree) && !this.disposing) this.thaw([s])
   }
 
   // the whole tree, so a shell's children stop with it (suspend.ts)
@@ -410,18 +404,18 @@ export class PtyManager {
     return Promise.all(all.map((s) => s?.frozen ?? 'ended'))
   }
 
-  /** Resume these consoles at once; the ones that are still frozen. One that has ended is not. */
+  /** Resume these consoles at once; the ones that may still be frozen, in whole or in part. One that has ended is not. */
   async resumeMany(ids: string[]): Promise<string[]> {
     const held = ids.map((id) => this.sessions.get(id)).filter((s) => s?.tracker.paused) as Session[]
-    const was = held.map((s) => s.doubt)
     const thawed = this.thaw(held)
     const turns = held.map((s) => ++s.turn)
     for (const s of held) this.setPaused(s, false)
     const did = await Promise.all(thawed)
     const still = held.filter((s, i) => {
       if (did[i] || s.turn !== turns[i] || this.sessions.get(s.id) !== s) return false
-      s.frozen = Promise.resolve(was[i] ?? 'ok')
-      this.setPaused(s, true, was[i])
+      // not "still paused": some of it may have been thawed before it went wrong, the agent included
+      s.frozen = Promise.resolve('unconfirmed')
+      this.setPaused(s, true, 'unconfirmed')
       return true
     })
     return still.map((s) => s.id)
@@ -442,10 +436,6 @@ export class PtyManager {
     const did = this.sessions.has(id) ? (await this.pauseMany([id]))[0]! : 'failed'
     if (did === 'failed') throw new Error('The console could not be paused. It may still be running.')
     return did
-  }
-
-  async resume(id: string) {
-    if ((await this.resumeMany([id])).length) throw new Error('The console could not be resumed. It is still paused.')
   }
 
   /**
@@ -738,12 +728,11 @@ export class PtyManager {
     if (IS_WIN) {
       // the window is going: end every console's tree before it does
       for (const s of live) killTreeSync(s.proc.pid)
-      return
+      return letAllGo()
     }
-    for (const s of live) {
-      if (s.tracker.paused) this.wake(s)
-      this.signal(s, 'SIGHUP')
-    }
+    for (const s of live) wake(s.tree)
+    void letAllGo()
+    for (const s of live) this.signal(s, 'SIGHUP')
     const running = () => live.filter((s) => this.sessions.get(s.id) === s)
     const until = Date.now() + graceMs
     while (running().length && Date.now() < until) await new Promise((r) => setTimeout(r, 50))

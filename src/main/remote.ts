@@ -252,7 +252,7 @@ async function pauseBoard() {
   pausedAll('your phone', r, notes)
   ctx.emit('remote:paused', projectId)
   const running = ctx.ptys.list().filter((i) => ctx.ptys.status(i.id) !== 'paused' && !r.failed.includes(i.id))
-  return { ok: !notes.length, paused: r.paused.length - r.unconfirmed.length, notes, others: running.length }
+  return { ok: !notes.length, paused: r.paused.filter((id) => !r.unconfirmed.includes(id)).length, notes, others: running.length }
 }
 
 // ---------------------------------------------------------------- server

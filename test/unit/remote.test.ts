@@ -215,7 +215,7 @@ test('Pause all from the phone pauses the open board, needs the secret and its o
     assert.equal(status.get('a'), 'paused')
     assert.equal(status.get('b'), 'paused', 'the other workspace too')
     assert.equal(status.get('elsewhere'), 'working', 'not another project’s')
-    assert.deepEqual(events.filter(([ch]) => ch === 'stop:changed').at(-1), ['stop:changed', 'pause-all', { paused: ['a', 'b', 'half'], partial: ['half'], unconfirmed: [], failed: ['stuck'], pausing: false }], 'the board is told which, for its Resume')
+    assert.deepEqual(events.filter(([ch]) => ch === 'stop:changed').at(-1), ['stop:changed', 'pause-all', { paused: ['a', 'b', 'half'], failed: ['stuck'], pausing: false }], 'the board is told which, for its Resume')
     assert.deepEqual(events.at(-1), ['remote:paused', 'pause-all'])
     const logged = read().filter((e) => e.kind === 'console.pause')
     assert.deepEqual(logged.map((e) => e.text), ['your phone paused 3 consoles; stuck could not be paused; half only in part: something it started is still running'])

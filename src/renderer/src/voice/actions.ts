@@ -532,7 +532,7 @@ export async function runAction(a: Action): Promise<ActionResult> {
       }
       const failed = await resumeAll(ids)
       touch(ids)
-      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be resumed.` }
+      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be fully resumed.` }
       return { ok: true, line: `Resumed ${namesOf(ids)}` }
     }
     case 'pauseAll': {
