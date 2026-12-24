@@ -33,7 +33,7 @@ import { appPermission, mediaTypesOf, webPermission } from './permissions'
 import * as journal from './journal'
 import { allowed, allowedPath, outsideMessage } from './roots'
 import { endOrphans } from './orphans'
-import { definitionFingerprint, setTeamRules, whyAsked } from './teamrules'
+import { definitionFingerprint, ruleHolds, setTeamRules, whyAsked } from './teamrules'
 import { teamRuleAllowed, type RuleBinding } from '@shared/approvals'
 
 let win: BrowserWindow | null = null
@@ -302,8 +302,7 @@ function registerCore() {
     if (!teamRuleAllowed(command)) return { ok: false, reason: 'changed' }
     const cwd = ptys.cwdOf(id)
     if (!cwd) return { ok: false, reason: 'not-live' }
-    const now = definitionFingerprint(cwd)
-    if (!now || now !== fingerprint) return { ok: false, reason: 'redefined' }
+    if (!ruleHolds(cwd, fingerprint)) return { ok: false, reason: 'redefined' }
     const r = await ptys.answer(id, answer, command)
     if (r.ok) journal.append({ kind: 'prompt.answer', text: `Fleetboard allowed \`${command.split('\n')[0]}\` for ${String(who)}, by your rule for its team`, detail: { consoleId: id, by: 'rule', command } })
     return r

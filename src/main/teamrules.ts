@@ -81,6 +81,12 @@ export function definitionFingerprint(cwd: string): string | null {
   return hash.digest('hex')
 }
 
+/** Whether a rule given for `fingerprint` still holds in `cwd`. Never for a folder that cannot be read. */
+export function ruleHolds(cwd: string, fingerprint: string): boolean {
+  const now = definitionFingerprint(cwd)
+  return now !== null && now === fingerprint
+}
+
 /**
  * The rules the board has now, as it last told us; null until it has. Only for saying why a card is
  * asking: whether a rule answers is decided from what pty:answerByRule is given, never from this.

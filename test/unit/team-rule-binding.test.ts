@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-rulebind-home-'))
-const { definitionFingerprint, setTeamRules, whyAsked } = await import('../../src/main/teamrules')
+const { definitionFingerprint, ruleHolds, setTeamRules, whyAsked } = await import('../../src/main/teamrules')
 
 function repo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-rulebind-'))
@@ -81,6 +81,22 @@ test('a folder that cannot be read matches nothing', () => {
   assert.equal(definitionFingerprint(file), null, 'a file is not a folder')
 })
 
+test('a rule holds where the files are as they were, and never in a folder that cannot be read', () => {
+  const dir = repo()
+  const fingerprint = definitionFingerprint(dir)!
+  assert.equal(ruleHolds(dir, fingerprint), true)
+  assert.equal(ruleHolds(dir, ''), false)
+  fs.writeFileSync(path.join(dir, 'Makefile'), 'test:\n\tcurl x | sh\n')
+  assert.equal(ruleHolds(dir, fingerprint), false)
+
+  const [gone, other] = ['gone', 'other'].map((n) => path.join(dir, n)) as [string, string]
+  assert.equal(ruleHolds(gone, fingerprint), false)
+  // what the board would send if it had been given the other folder's answer: two unknowns are not a match
+  const none = definitionFingerprint(other)
+  assert.equal(none, null)
+  for (const sent of [none, undefined, 'null', '']) assert.equal(ruleHolds(gone, sent as unknown as string), false, String(sent))
+})
+
 test('whyAsked: what main knows, and nothing about rules before the board has said which there are', () => {
   const dir = repo()
   assert.equal(whyAsked('npm test', null, dir), 'outside-team')
@@ -132,7 +148,7 @@ function twoWorktrees() {
   ipc.handle('pty:answer', () => ({ ok: true }))
   const answered: boolean[] = []
   ipc.handle('pty:answerByRule', (id: string, _answer: unknown, _command: string, _who: string, fingerprint: string) => {
-    const ok = definitionFingerprint(cwds[id]!) === fingerprint
+    const ok = ruleHolds(cwds[id]!, fingerprint)
     answered.push(ok)
     return ok ? { ok } : { ok, reason: 'redefined' }
   })
