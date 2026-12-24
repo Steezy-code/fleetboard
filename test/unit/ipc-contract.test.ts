@@ -33,7 +33,7 @@ test('every invoke channel is typed, or one of the frozen legacy ones: a new cha
   // the channels that touch files, repositories and teams are all typed, and stay so
   assert.deepEqual(UNTYPED_CHANNELS.filter((c) => /^(fs|git|fleet):/.test(c)), [])
   // the list only shrinks
-  assert.ok(UNTYPED_CHANNELS.length <= 52, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
+  assert.ok(UNTYPED_CHANNELS.length <= 51, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
 })
 
 test('a typed channel is called through request(), not invoke()', () => {

@@ -4,6 +4,7 @@
 // break a file node on a missing path. Writes and opens say so, because quietly not writing is worse.
 import { test, before, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -45,6 +46,7 @@ before(async () => {
   const ci = await import('../../src/main/ci')
   const cli = await import('../../src/main/cli')
   const skills = await import('../../src/main/skills')
+  const journal = await import('../../src/main/journal')
   const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
   const ctx = { ipc: ipcMain as never, win: () => null, ptys: null as never, settings: () => DEFAULT_SETTINGS, emit: () => {} }
   store.register(ctx)
@@ -52,6 +54,7 @@ before(async () => {
   goal.register(ctx)
   ci.register(ctx)
   cli.register(ctx)
+  journal.register({ ...ctx, ptys: { onSpawn: () => {}, onExit: () => {} } as never })
   // the personal skills folder is the CLI's: a temporary one here
   process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-confine-claude-'))
   skills.register(ctx)
@@ -94,6 +97,70 @@ test('but not its private parts: sign-ins, tokens, the board files and app.json 
   // app.json holds the grants: writing it would be a way round mainOwnedGlobal after a restart
   await assert.rejects(() => ipcMain.invoke('fs:write', path.join(home, 'app.json'), '{}'), /Outside the folders/)
   await assert.rejects(() => ipcMain.invoke('fs:write', path.join(home, 'hooks', 'fb-hook.cjs'), 'evil'), /Outside the folders/)
+})
+
+test('nor a member’s own CLI home, which holds its token, nor the Night log', async () => {
+  const member = path.join(home, 'agent-profiles', 'freebuff', 'm1')
+  const log = path.join(home, 'journal', '2026-01-01.jsonl')
+  fs.mkdirSync(member, { recursive: true })
+  fs.mkdirSync(path.dirname(log), { recursive: true })
+  fs.writeFileSync(path.join(member, 'mcp.json'), 'Bearer x')
+  fs.writeFileSync(log, '{}\n')
+  await assert.rejects(() => ipcMain.invoke('fs:read', path.join(member, 'mcp.json')), /Outside the folders/)
+  await assert.rejects(() => ipcMain.invoke('fs:write', log, 'nothing happened\n'), /Outside the folders/)
+  assert.equal(fs.readFileSync(log, 'utf8'), '{}\n')
+  // its drawer's "Open the folder" has a channel of its own
+  const { calls } = await import('../support/electron-stub')
+  assert.equal(await ipcMain.invoke('journal:open'), '')
+  assert.deepEqual(calls.at(-1), { api: 'shell.openPath', args: [path.dirname(log)] })
+})
+
+test('a link that leads into the private parts does not open them', async () => {
+  fs.mkdirSync(path.join(home, 'profiles', 'linked'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'profiles', 'linked', 't.json'), 'token')
+  const link = path.join(project, 'innocent')
+  fs.symlinkSync(path.join(home, 'profiles'), link, IS_WIN ? 'junction' : 'dir')
+  await assert.rejects(() => ipcMain.invoke('fs:read', path.join(link, 'linked', 't.json')), /Outside the folders/)
+  await assert.rejects(() => ipcMain.invoke('fs:write', path.join(link, 'linked', 'new', 'deep.json'), 'x'), /Outside the folders/)
+  fs.unlinkSync(link)
+})
+
+test('nor does another way Windows has of writing the same path', { skip: !IS_WIN && 'Windows only' }, async () => {
+  fs.mkdirSync(path.join(home, 'profiles', 'claude'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'profiles', 'claude', 't.json'), 'a sign-in')
+  fs.writeFileSync(path.join(home, 'remote.json'), 'the phone secret')
+  const signIn = path.join(home, 'profiles', 'claude', 't.json')
+  const aliases = {
+    'the data stream by name': path.join(home, 'remote.json') + '::$DATA',
+    'the folder’s own stream': `${home}\\profiles::$INDEX_ALLOCATION\\claude\\t.json`,
+    'a stream of a file that may be read': path.join(project, 'src', 'a.ts') + ':hidden',
+    'a dot at the end of a folder': `${home}\\profiles.\\claude\\t.json`,
+    'a dot at the end of a file': path.join(home, 'remote.json') + '.',
+    'a space at the end of a file': path.join(home, 'remote.json') + ' ',
+    'dots and spaces': path.join(home, 'remote.json') + ' . .',
+    'the \\\\?\\ prefix': '\\\\?\\' + signIn,
+    'the \\\\.\\ prefix': '\\\\.\\' + signIn,
+    'the same with forward slashes': '//?/' + signIn.replace(/\\/g, '/')
+  }
+  // even with every folder above allowed
+  roots.grant(home)
+  roots.grant('\\\\?\\' + home)
+  for (const [what, p] of Object.entries(aliases)) {
+    await assert.rejects(() => ipcMain.invoke('fs:read', p), /Outside the folders/, what)
+    await assert.rejects(() => ipcMain.invoke('fs:write', p, 'x'), /Outside the folders/, what)
+    assert.equal(await ipcMain.invoke('fs:stat', p), null, what)
+  }
+  assert.equal(await ipcMain.invoke('fs:read', path.join(project, 'src', 'a.ts')), fs.readFileSync(path.join(project, 'src', 'a.ts'), 'utf8'), 'a drive letter’s own colon is fine')
+})
+
+test('nor a short 8.3 name of a private folder', { skip: !IS_WIN && 'Windows only' }, async (t) => {
+  const dir = path.join(home, 'agent-profiles')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'token.json'), 'x')
+  const short = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${dir}") do @echo %~snxI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim()
+  if (!short.includes('~')) return t.skip('this drive makes no short names')
+  await assert.rejects(() => ipcMain.invoke('fs:read', path.join(home, short, 'token.json')), /Outside the folders/)
+  await assert.rejects(() => ipcMain.invoke('fs:write', path.join(home, short, 'not-there-yet.json'), 'x'), /Outside the folders/)
 })
 
 test('a read outside the roots is refused, in the shape each caller expects', async () => {
