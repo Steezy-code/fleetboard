@@ -19,7 +19,7 @@ src/main/                Electron main process
   ipc.ts                 guardedIpc: only our window's top frame may call a handler; payloads checked by shared/ipc.ts
   env.ts                 loginEnv() (the login shell's environment, read once), which(bin)
   paths.ts               ~/.fleetboard folders (FLEETBOARD_HOME overrides), writeJsonAtomic, readRegularText
-  roots.ts               which paths the fs handlers, fbfile:// and git may touch: the project, what the
+  roots.ts               which paths IPC handlers and fbfile:// may touch: the project, what the
                          user granted, the app's own folders minus its private parts (sign-ins, tokens,
                          board files, app.json). allowedPath() returns the path as checked: act on that one
   teamrules.ts           what a team rule is bound to besides its command: a fingerprint of the files
@@ -198,7 +198,9 @@ src/renderer/src/
   modules may import `marked`; every raw-HTML site sits in a file that names a sanitizer; no secret from
   `Math.random`), `argv-safety.test.ts` (every `headless` definition in the AGENTS catalogue wraps its
   prompt in `promptArg`), `fleet-roles.test.ts` (`callTool` consults `toolDenial` before the first tool
-  runs). When you add an agent, a panel that renders HTML, or a fleet tool, these are what will fail.
+  runs), `handlers-confined.test.ts` (every IPC handler that takes a path confines it with `allowedPath`,
+  or is exempt there with a reason). When you add an agent, a panel that renders HTML, a fleet tool or an
+  IPC handler, these are what will fail.
 - Races show up under load, so CI runs the suite three files at a time (`FB_E2E_JOBS=3 npm run test:e2e`;
   the default is 1, which is what to use when reproducing a failure). That found a note opening as an
   empty editor, which one at a time never showed. `npm run test:e2e:one -- test/e2e/<file>.test.ts`

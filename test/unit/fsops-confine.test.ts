@@ -42,11 +42,19 @@ before(async () => {
   const store = await import('../../src/main/store')
   const fsops = await import('../../src/main/fsops')
   const goal = await import('../../src/main/goal')
+  const ci = await import('../../src/main/ci')
+  const cli = await import('../../src/main/cli')
+  const skills = await import('../../src/main/skills')
   const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
   const ctx = { ipc: ipcMain as never, win: () => null, ptys: null as never, settings: () => DEFAULT_SETTINGS, emit: () => {} }
   store.register(ctx)
   fsops.register(ctx)
   goal.register(ctx)
+  ci.register(ctx)
+  cli.register(ctx)
+  // the personal skills folder is the CLI's: a temporary one here
+  process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-confine-claude-'))
+  skills.register(ctx)
   fs.mkdirSync(path.join(home, 'projects'), { recursive: true })
   fs.writeFileSync(path.join(home, 'projects', 'proj1.json'), JSON.stringify(board('proj1', project)))
   assert.ok(store.loadProject('proj1'), 'the project opened')
@@ -195,6 +203,54 @@ test("a loop's goal check only runs in a folder Fleetboard may touch", async () 
   await assert.rejects(() => ipcMain.invoke('goal:check', outside, 'true'), /Outside the folders/)
   const r = await ipcMain.invoke('goal:check', project, IS_WIN ? 'exit 0' : 'true')
   assert.equal(r.code, 0, JSON.stringify(r))
+})
+
+test('the CI watcher runs gh, with your credentials, only in a folder Fleetboard may touch', async () => {
+  for (const [channel, ...rest] of [['ci:status'], ['ci:prFeedback'], ['ci:failedLog', 1]] as [string, ...unknown[]][]) {
+    const r = await ipcMain.invoke(channel, outside, ...rest)
+    assert.equal(r.ok, false)
+    assert.equal(r.error, 'Folder not found', `${channel}: refused as a git card's folder is`)
+  }
+  // the project itself gets past the check, to whatever gh says about a folder that is no repository
+  assert.notEqual((await ipcMain.invoke('ci:status', project)).error, 'Folder not found')
+})
+
+test('a headless run starts only in a folder Fleetboard may touch', async () => {
+  // the CLI may read whatever is under the folder it starts in, without asking. An agent with no
+  // headless mode, so that nothing starts here either way: only which of the two errors comes back
+  const run = (cwd: string) => ipcMain.invoke('cli:run', { runId: 'r1', prompt: 'hi', cwd, agentId: 'shell' })
+  await assert.rejects(() => run(outside), /Outside the folders/)
+  await assert.rejects(() => run(project), /no headless mode/)
+})
+
+test('project skills are only those of a folder Fleetboard may touch', async () => {
+  // the skills handlers check a path against the project they are told about, so naming another folder
+  // as the project made its .claude/skills readable, writable and deletable
+  const make = (root: string) => {
+    const dir = path.join(root, '.claude', 'skills', 'deploy')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), '---\nname: deploy\n---\n')
+    return { dir, file: path.join(dir, 'SKILL.md') }
+  }
+  const theirs = make(outside)
+  const listed = await ipcMain.invoke('skills:list', outside)
+  assert.deepEqual(listed.project, [])
+  assert.equal(listed.roots.project, null)
+  await assert.rejects(() => ipcMain.invoke('skills:read', theirs.file, outside), /Not a skill file/)
+  await assert.rejects(() => ipcMain.invoke('skills:save', theirs.file, 'x', outside), /Not a skill file/)
+  await assert.rejects(() => ipcMain.invoke('skills:open', theirs.dir, outside), /Not a skills folder/)
+  await assert.rejects(() => ipcMain.invoke('skills:delete', theirs.dir, outside), /Not a skill folder/)
+  assert.equal(fs.readFileSync(theirs.file, 'utf8'), '---\nname: deploy\n---\n', 'untouched')
+  const req = { scope: 'project', name: 'Planted', description: 'x' }
+  await assert.rejects(() => ipcMain.invoke('skills:create', { ...req, projectPath: outside }), /Outside the folders/)
+  assert.deepEqual(fs.readdirSync(path.dirname(theirs.dir)), ['deploy'], 'nothing was created there')
+  assert.deepEqual((await ipcMain.invoke('skills:list')).user, [], 'nor among the personal skills instead')
+
+  // the open project's own still work
+  const ours = make(project)
+  assert.deepEqual((await ipcMain.invoke('skills:list', project)).project.map((s: { slug: string }) => s.slug), ['deploy'])
+  assert.match(await ipcMain.invoke('skills:read', ours.file, project), /deploy/)
+  assert.equal((await ipcMain.invoke('skills:create', { ...req, projectPath: project })).slug, 'planted')
 })
 
 test('a relative path is checked and used as the same file: the project’s, never the app’s working folder', async () => {

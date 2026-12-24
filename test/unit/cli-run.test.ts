@@ -29,7 +29,7 @@ before(async () => {
   cli.register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => DEFAULT_SETTINGS, emit: (...e: [string, ...unknown[]]) => void events.push(e) })
 })
 
-const run = (prompt: string, agentId?: string) => ipcMain.invoke('cli:run', { runId: `r${Math.random()}`, prompt, cwd: dir, agentId })
+const run = (prompt: string, agentId?: string) => ipcMain.invoke('cli:run', { runId: `r${Math.random()}`, prompt, cwd: path.join(dir, 'fb'), agentId })
 const lastPrint = () =>
   fs
     .readFileSync(log, 'utf8')

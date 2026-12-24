@@ -261,7 +261,12 @@ function printOnly(page: string) {
 }
 
 function registerCore() {
-  ctx.ipc.handle('pty:spawn', (_e, req) => ptys.spawn(req))
+  // a console's folder comes from the board file, and what runs in it reads and writes there
+  ctx.ipc.handle('pty:spawn', (_e, req) => {
+    const cwd = allowedPath(req.cwd, 'pty:spawn')
+    if (!cwd) throw new Error(outsideMessage(req.cwd))
+    return ptys.spawn({ ...req, cwd })
+  })
   ctx.ipc.on('app:background', (_e, color: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
     win?.setBackgroundColor(color)
