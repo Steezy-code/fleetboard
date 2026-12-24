@@ -55,7 +55,7 @@ export function stillInProject(projectId: string): boolean {
 
 /** Whether main took a message for a team member. When it did not, the user is told, so nothing may then say "Sent". */
 export function delivered(ok: boolean, name: string): boolean {
-  if (!ok) useApp.getState().toast(`${name} is no longer running, so nothing was sent.`, 'warn')
+  if (!ok) useApp.getState().toast(`${name} is not running, so nothing was sent.`, 'warn')
   return ok
 }
 

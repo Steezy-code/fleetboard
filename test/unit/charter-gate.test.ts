@@ -519,7 +519,7 @@ describe('the gate', () => {
     useCharter.getState().confirm()
     assert.equal(await sent, undefined, 'the doors that call this say "Sent to" on a Lead')
     assert.equal(started().length, 0)
-    assert.deepEqual(said, ['Rowan is no longer running, so nothing was sent.'])
+    assert.deepEqual(said, ['Rowan is not running, so nothing was sent.'])
   })
 
   test("Oracle's rewrite of a goal reaches a live Lead after the charter, as it reaches a new one", async () => {

@@ -184,7 +184,7 @@ test("a failure on a Lead's PR is reported as sent only when the Lead got it", a
   try {
     ipc.handle('fleet:fromGitHub', () => false)
     assert.equal(await fixCi(item as never, { auto: true }), null)
-    assert.deepEqual(said(), ['Ada is no longer running, so nothing was sent.'])
+    assert.deepEqual(said(), ['Ada is not running, so nothing was sent.'])
     assert.equal(fixerFor('pr:12'), null)
     assert.equal(appended.length, 0, 'and the night log does not say it was sent')
     ipc.handle('fleet:fromGitHub', () => true)

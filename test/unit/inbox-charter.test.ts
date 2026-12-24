@@ -300,7 +300,7 @@ describe('a message main did not take is never reported as sent', () => {
   }
   const ready = { leadId: lead.id, branch: 'fleet/x', summary: 'did it', commits: 2, files: ['src/a.ts'], at: 5 }
 
-  for (const [taken, said] of [[true, 'Sent to Rowan'], [false, 'Rowan is no longer running, so nothing was sent.']] as const) {
+  for (const [taken, said] of [[true, 'Sent to Rowan'], [false, 'Rowan is not running, so nothing was sent.']] as const) {
     test(`a reply on a Ready card, ${taken ? 'taken' : 'refused'}`, async () => {
       ipc.handle('fleet:userMessage', () => taken)
       fleet({ members: { [lead.id]: lead }, ready })
@@ -314,7 +314,7 @@ describe('a message main did not take is never reported as sent', () => {
     })
   }
 
-  for (const [taken, said] of [[true, 'Asked Rowan for a status'], [false, 'Rowan is no longer running, so nothing was sent.']] as const) {
+  for (const [taken, said] of [[true, 'Asked Rowan for a status'], [false, 'Rowan is not running, so nothing was sent.']] as const) {
     test(`asking a silent member for a status, ${taken ? 'taken' : 'refused'}`, async () => {
       ipc.handle('fleet:userMessage', () => taken)
       // a card of its own for each run: a notice acted on is not shown again

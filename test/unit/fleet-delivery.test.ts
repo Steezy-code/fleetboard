@@ -12,10 +12,12 @@ import { emptyFleet } from '../../src/shared/fleet'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-'))
 const { fleetState, register, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
+const { PtyManager } = await import('../../src/main/pty')
+const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
 const member = (id: string, status: FleetMember['status']): FleetMember => ({ id, name: id, role: 'lead', agentId: 'claude', projectId: 'p', cwd: '/repo', status, createdAt: 0 })
 const saved = emptyFleet('p', '/repo')
-saved.members = Object.fromEntries([member('live', 'working'), member('paused', 'working'), member('stopped', 'working'), member('gone', 'closed')].map((m) => [m.id, m]))
+saved.members = Object.fromEntries([member('live', 'working'), member('paused', 'working'), member('stopped', 'working'), member('starting', 'working'), member('gone', 'closed')].map((m) => [m.id, m]))
 fs.mkdirSync(path.dirname(stateFileFor('p')), { recursive: true })
 fs.writeFileSync(stateFileFor('p'), JSON.stringify(saved))
 
@@ -30,7 +32,7 @@ await register({
   ipc: { handle: (ch: string, fn: any) => handlers.set(ch, fn) },
   emit: () => {},
   settings: () => ({ names: [] }),
-  ptys: { onExit: () => {}, onSpawn: () => {}, status: (id: string) => running[id] ?? null, readyForInput: () => false, lastOutput: () => null, screen: () => null }
+  ptys: { onExit: () => {}, onSpawn: () => {}, status: (id: string) => running[id] ?? null, isStarting: (id: string) => id === 'starting' || id === 'gone', readyForInput: () => false, lastOutput: () => null, screen: () => null }
 } as any)
 after(stopFleetTicks)
 
@@ -46,6 +48,12 @@ for (const [channel, from] of [['fleet:userMessage', 'user'], ['fleet:fromGitHub
     assert.deepEqual(queued(), [[from, 'live', 'hello'], [from, 'paused', 'hello']])
   })
 
+  test(`${channel} queues for a console that is still being started`, () => {
+    fleetState('p')!.messages = []
+    assert.equal(say('starting'), true, 'it has no status yet, and will take the message once it is up')
+    assert.deepEqual(queued(), [[from, 'starting', 'hello']])
+  })
+
   test(`${channel} says no, and queues nothing, when nobody would get it`, () => {
     fleetState('p')!.messages = []
     assert.equal(say('gone'), false, 'dismissed')
@@ -54,3 +62,19 @@ for (const [channel, from] of [['fleet:userMessage', 'user'], ['fleet:fromGitHub
     assert.deepEqual(queued(), [])
   })
 }
+
+test('a console counts as starting from the moment it is asked for until it runs or fails', async () => {
+  // a CLI that is not installed: the start gets as far as looking for it, and nothing is launched
+  const settings = { ...DEFAULT_SETTINGS, customAgents: [{ id: 'absent', name: 'Absent', bin: 'fb-no-such-cli', color: '#fff' }] } as any
+  const ptys = new PtyManager(() => null, () => settings)
+  try {
+    assert.equal(ptys.isStarting('c'), false)
+    const start = ptys.spawn({ id: 'c', agentId: 'absent', cwd: os.tmpdir(), cols: 80, rows: 24 })
+    assert.equal(ptys.status('c'), null, 'no status in that gap')
+    assert.equal(ptys.isStarting('c'), true)
+    await assert.rejects(start, /not installed/)
+    assert.equal(ptys.isStarting('c'), false)
+  } finally {
+    await ptys.dispose()
+  }
+})

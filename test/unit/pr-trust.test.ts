@@ -140,7 +140,7 @@ test('comments a Lead did not get stay unsent, and nothing says they were sent',
   try {
     ipc.handle('fleet:fromGitHub', () => false)
     assert.equal(await prf.routeFeedback(pr), null)
-    assert.deepEqual(said(), ['Ada is no longer running, so nothing was sent.'])
+    assert.deepEqual(said(), ['Ada is not running, so nothing was sent.'])
     assert.equal(prf.unsent(pr).length, 1, 'still there to send')
     ipc.handle('fleet:fromGitHub', () => true)
     assert.equal(await prf.routeFeedback(pr), 'ada')
