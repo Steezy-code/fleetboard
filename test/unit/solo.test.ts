@@ -9,7 +9,7 @@ import { ipcMain } from '../support/electron-stub'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
-const { createSolo, existingPr, mergeSolo, previewSolo, register, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, existingPr, mergeSolo, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
 
 const repo = path.join(tmp, 'repo')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8' }).trim()
@@ -50,6 +50,35 @@ test('anything in it keeps it: an edit, a new file, an ignored file, a commit of
   g(repo, 'merge', '-q', commit.branch)
   assert.equal(await sweep(), 1, 'merged: nothing of its own is left')
   assert.equal(fs.existsSync(commit.cwd), false)
+})
+
+test('a file git was told not to look at keeps it: an edit there does not show in its status', async () => {
+  for (const flag of ['--skip-worktree', '--assume-unchanged']) {
+    const w = await make()
+    g(w.cwd, 'update-index', flag, 'app/a.txt')
+    put(path.join(w.cwd, 'app', 'a.txt'), 'mine, unseen')
+    assert.equal(g(w.cwd, 'status', '--porcelain', '--', 'app'), '', 'git says nothing of it')
+    assert.equal(await sweep(), 0, flag)
+    assert.equal(fs.readFileSync(path.join(w.cwd, 'app', 'a.txt'), 'utf8'), 'mine, unseen')
+  }
+})
+
+test('a team’s worktree is not one of these, whatever its goal was called', async () => {
+  const { createWorktree } = await import('../../src/main/fleet')
+  // what startLead makes for the goal "Solo queue matchmaking", clean, with no tile on the board
+  const lead = await createWorktree(repo, repo, 'proj', 'solo-queue-matchmaking-ab12-lead', 'fleet/solo-queue-matchmaking-ab12')
+  assert.equal(await sweep(), 0)
+  assert.ok(fs.existsSync(path.join(lead, 'app', 'a.txt')), 'the sweep left it')
+  const head = g(lead, 'rev-parse', 'HEAD')
+  await assert.rejects(previewSolo(repo, 'proj', lead), /no worktree of its own/)
+  await assert.rejects(mergeSolo(repo, 'proj', lead, head, 'main'), /no worktree of its own/)
+  await assert.rejects(prSolo(repo, 'proj', lead, head, 'main', 'title', ''), /no worktree of its own/)
+  // one whose agent went to a branch of its own is kept too: nothing says any more whose it is
+  const w = await make()
+  g(w.cwd, 'switch', '-qc', 'feature')
+  assert.equal(await sweep(), 0)
+  assert.ok(fs.existsSync(w.cwd))
+  assert.equal((await previewSolo(repo, 'proj', w.cwd)).branch, 'feature', 'and can still be finished')
 })
 
 test('a project inside its repository works in the same folder of the copy', async () => {

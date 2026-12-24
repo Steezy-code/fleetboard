@@ -38,6 +38,9 @@ export async function removable(projectPath: string, dir: string): Promise<boole
     const link = (LINKED_DIRS as readonly string[]).includes(file) && fs.lstatSync(path.join(dir, file), { throwIfNoEntry: false })?.isSymbolicLink()
     if (!link && !(e.startsWith('!!') && (HEAVY_DIRS as readonly string[]).includes(file))) return false
   }
+  // files git was told not to look at (skip-worktree is S, assume-unchanged a small letter): an edit to one is not in the status
+  const unseen = await git(dir, ['ls-files', '-v', '-z'])
+  if (!unseen.ok || /(^|\0)[a-zS] /.test(unseen.stdout)) return false
   const head = await git(dir, ['rev-parse', 'HEAD'])
   return head.ok && containedIn(projectPath, head.stdout.trim(), 'HEAD')
 }
@@ -70,13 +73,14 @@ export async function sweepSolo(projectPath: string, projectId: string, inUse: s
 
 /** Take one worktree away with its branch, if nothing at all goes with it. */
 async function removeOne(projectPath: string, dir: string): Promise<boolean> {
-  if (!(await removable(projectPath, dir))) return false
+  // a team's worktree is in the same folder, under a name made from its goal, which can start the same
   const branch = (await git(dir, ['branch', '--show-current'])).stdout.trim()
+  if (!branch.startsWith('solo/') || !(await removable(projectPath, dir))) return false
   // the link to the user's own node_modules goes first, so removing the folder cannot reach through it
   if (!unlinkHeavyDirs(dir)) return false
   // never --force: git refuses, and the folder stays, if something changed since the check
   if (!(await git(projectPath, ['worktree', 'remove', dir])).ok) return false
-  if (branch.startsWith('solo/')) await git(projectPath, ['branch', '-d', branch])
+  await git(projectPath, ['branch', '-d', branch])
   return true
 }
 
@@ -85,8 +89,9 @@ async function removeOne(projectPath: string, dir: string): Promise<boolean> {
 /** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. */
 async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; branch: string }> {
   const dir = madeHere(projectId, path.relative(path.join(treesDir, projectId), cwd).split(path.sep)[0] ?? '')
-  if (!dir) throw new Error('That console has no worktree of its own.')
-  const branch = (await git(dir, ['branch', '--show-current'])).stdout.trim()
+  const branch = dir ? (await git(dir, ['branch', '--show-current'])).stdout.trim() : ''
+  // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches
+  if (!dir || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
   return { dir, branch }
 }
