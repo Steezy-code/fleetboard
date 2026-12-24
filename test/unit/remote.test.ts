@@ -189,6 +189,7 @@ test('Pause all from the phone pauses the open board, needs the secret and its o
   saveProject({ schema: 1, id: 'pause-all', name: 'p', path: process.env.FLEETBOARD_HOME!, activeWorkspaceId: 'w1', lastOpened: 0, extras: {}, workspaces: [ws('w1', ['a', 'mine', 'stuck', 'half']), ws('w2', ['b'])] } as any)
   const status = new Map([['a', 'working'], ['mine', 'paused'], ['stuck', 'idle'], ['b', 'needs-you'], ['half', 'working'], ['elsewhere', 'working']])
   const ptys = {
+    startingIds: () => [],
     list: () => [...status.keys()].map((id) => ({ id })),
     status: (id: string) => status.get(id) ?? null,
     // the answer waits for the freezes: they take a second or more, and may fail

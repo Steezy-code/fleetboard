@@ -14,6 +14,12 @@ export const usePanic = create<StopState & { projectId: string }>(() => ({ proje
 
 export const panicStop = pauseAll
 
+/** A stop is in effect on the open board: the app sends no agent to work on its own meanwhile. */
+export const stopHolds = () => {
+  const s = usePanic.getState()
+  return s.projectId === useApp.getState().project?.id && (s.pausing || s.paused.length > 0)
+}
+
 export async function resumeAfterPanic() {
   const { projectId } = usePanic.getState()
   const tell = (what: string) => useApp.getState().toast(what, 'warn')

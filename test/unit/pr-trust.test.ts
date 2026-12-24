@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 const { useApp } = await import('@/state/store')
 const prf = await import('@/workbench/prFeedback')
 const { useFleet } = await import('@/engine/fleet')
+const { usePanic } = await import('@/engine/panic')
 
 const comment = (author: string, association?: string) => ({
   id: `c-${author}-${association ?? 'none'}`,
@@ -149,6 +150,24 @@ test('comments a Lead did not get stay unsent, and nothing says they were sent',
   } finally {
     useApp.getState().setLive('ada', false)
     useFleet.setState({ state: null })
+  }
+})
+
+test('while the board is stopped review comments are not sent on by themselves, and stay to be sent', async () => {
+  ipc.handle('journal:append', () => {})
+  ipc.handle('store:saveProject', () => {})
+  const pr = { number: 10, title: 't', branch: 'fleet/y', url: 'u', author: 'me', fork: false, comments: [comment('bob', 'OWNER')] }
+  const id = useApp.getState().project!.id
+  useApp.setState({ toasts: [] })
+  usePanic.setState({ projectId: id, paused: ['a'], failed: [], pausing: false })
+  try {
+    assert.equal(await prf.routeFeedback(pr, { auto: true }), null)
+    assert.deepEqual(useApp.getState().toasts.map((t) => t.text), ['The board is paused, so the review comments on PR #10 were not sent to an agent. Send them from the CI drawer.'])
+    assert.equal(prf.unsent(pr).length, 1)
+    usePanic.setState({ projectId: 'another board' })
+    assert.notEqual(await prf.routeFeedback(pr, { auto: true }), null)
+  } finally {
+    usePanic.setState({ projectId: '', paused: [] })
   }
 })
 

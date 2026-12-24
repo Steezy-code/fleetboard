@@ -5,6 +5,7 @@ import { isLive, sendToConsole, spawnConsoles } from '../engine/consoles'
 import { delivered, useFleet } from '../engine/fleet'
 import { useCi } from './ciStore'
 import { maySpendOn } from '../engine/guards'
+import { stopHolds } from '../engine/panic'
 import { journal } from '../lib/journal'
 import type { PrComment, PrFeedback, PrFeedbackResult } from '../../../main/ci'
 
@@ -163,6 +164,10 @@ export async function routeFeedback(pr: PrFeedback, opts: { list?: PrComment[]; 
   if (!app.project) return null
   const list = opts.list ?? (unsent(pr).length ? unsent(pr) : pr.comments)
   if (!list.length) return null
+  if (opts.auto && stopHolds()) {
+    app.toast(`The board is paused, so the review comments on PR #${pr.number} were not sent to an agent. Send them from the CI drawer.`, 'warn')
+    return null
+  }
   const msg = feedbackMessage(pr, list)
   const owner = ownerOf(pr)
   if (owner && autoApproves(owner.id)) {

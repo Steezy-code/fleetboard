@@ -22,6 +22,7 @@ import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
 import { findTask, guessTask } from './plan'
 import { geminiTeamHome, geminiTrusts, removeGeminiTeamHome } from './gemini-home'
+import { stopState } from './stop'
 import { observeCheck, outsideWork, runCheck, startLive, stopCheck, stopLive } from './live'
 
 // Lead/worker teams. Every fleet console is connected to this local MCP server, which gives the lead
@@ -545,6 +546,8 @@ function deliverTick() {
 
 /** Ask the board to add a node for a new team console, then start its process. */
 async function startConsole(s: FleetState, m: FleetMember) {
+  // asked for just before a panic stop froze its Lead: the stop did not see it, so it must not start now
+  if (m.leadId && stopState(s.projectId).paused.includes(m.leadId)) throw new Error('the board was paused before it had started. Its Lead can start it again after Resume.')
   // before the board can mount the node and start it: this is a first start, not a restart
   startedThisRun.add(m.id)
   const reqId = uid('req')
