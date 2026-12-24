@@ -515,6 +515,11 @@ export class PtyManager {
     return Date.now() - s.startedAt > 6000 && quiet > 2000
   }
 
+  /** Asked to start, and not running yet: it has no status in that gap (see spawn). */
+  isStarting(id: string): boolean {
+    return this.starting.has(id)
+  }
+
   status(id: string): ConsoleStatus | null {
     return this.sessions.get(id)?.tracker.status ?? null
   }

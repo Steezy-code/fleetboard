@@ -508,6 +508,20 @@ describe('the gate', () => {
     assert.equal(text, 'Also cover the empty list case.', 'and a goal that is the request adds nothing to it')
   })
 
+  test('a follow-up main could not hand to the Lead is not reported as sent, nor as a Lead at work', async () => {
+    withProject()
+    withLead()
+    ipc.handle('fleet:userMessage', () => false)
+    const said: string[] = []
+    useApp.setState({ toast: (t: string) => void said.push(t) } as any)
+    const sent = sendGoal('also cover the empty case', coerceCharter({ understood: 'Also cover the empty case' }, 'also cover the empty case'))
+    await cardUp()
+    useCharter.getState().confirm()
+    assert.equal(await sent, undefined, 'the doors that call this say "Sent to" on a Lead')
+    assert.equal(started().length, 0)
+    assert.deepEqual(said, ['Rowan is not running, so nothing was sent.'])
+  })
+
   test("Oracle's rewrite of a goal reaches a live Lead after the charter, as it reaches a new one", async () => {
     withProject()
     withLead()

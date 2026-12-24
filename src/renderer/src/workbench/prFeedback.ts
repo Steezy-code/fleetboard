@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { isLive, sendToConsole, spawnConsoles } from '../engine/consoles'
-import { useFleet } from '../engine/fleet'
+import { delivered, useFleet } from '../engine/fleet'
 import { useCi } from './ciStore'
 import { maySpendOn } from '../engine/guards'
 import { journal } from '../lib/journal'
@@ -178,8 +178,9 @@ export async function routeFeedback(pr: PrFeedback, opts: { list?: PrComment[]; 
   if (owner && opts.auto && !maySpendOn(String(allConsoles().find((c) => c.id === owner.id)?.data.agentId ?? ''), 'sending review comments to an agent')) return null
   if (owner) {
     // to a Lead as reviewers' words, not as the user's goal, which its brief says is not to be questioned
-    if (owner.lead) await request('fleet:fromGitHub', owner.id, msg)
-    else sendToConsole(owner.id, msg)
+    if (owner.lead) {
+      if (!delivered(await request('fleet:fromGitHub', owner.id, msg), owner.name)) return null
+    } else sendToConsole(owner.id, msg)
     markSent(pr, list)
     app.toast(`Sent ${list.length} review comment${list.length === 1 ? '' : 's'} on PR #${pr.number} to ${owner.name}`, 'info')
     if (opts.auto) journal('pr.route', `${list.length} review comment${list.length === 1 ? '' : 's'} on PR #${pr.number} sent to ${owner.name}`, { pr: pr.number, consoleId: owner.id, comments: list.map((c) => c.id) })

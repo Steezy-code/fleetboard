@@ -3,7 +3,7 @@ import { ArrowRight, Frame, Map as MapIcon, Pause, Play, Search, Send, Spline, T
 import { pairs } from '@shared/seq'
 import type { ConsoleStatus, PtyInfo } from '@shared/types'
 import { ROLE_TINT } from '@shared/types'
-import { request, invoke } from '../lib/api'
+import { request } from '../lib/api'
 import { useApp } from '../state/store'
 import { agentColor, agentLabel, killConsoles, pauseAll, resumeAll } from '../engine/consoles'
 import { Modal } from '../ui/Modal'
@@ -457,7 +457,7 @@ function Details({
           </button>
           <div className="row">
             {live && (
-              <button className="btn sm grow" onClick={() => invoke(status === 'paused' ? 'pty:resume' : 'pty:pause', c.id)}>
+              <button className="btn sm grow" onClick={() => (status === 'paused' ? request('pty:resume', c.id) : request('pty:pause', c.id))}>
                 {status === 'paused' ? <Play size={12} /> : <Pause size={12} />}
                 {status === 'paused' ? 'Resume' : 'Pause'}
               </button>

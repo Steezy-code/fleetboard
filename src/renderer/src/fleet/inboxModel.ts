@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
-import { useFleet } from '../engine/fleet'
+import { delivered, useFleet } from '../engine/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
@@ -29,6 +29,7 @@ export interface InboxAction {
   /** the button the highlighted / Enter answer runs */
   primary?: boolean
   tone?: 'allow' | 'deny' | 'other'
+  /** false: nothing was sent, so a notice stays (runAction) */
   run: () => unknown
   /** keeps the item (opens something) instead of answering it */
   keeps?: boolean
@@ -115,13 +116,14 @@ export const settled = () => Date.now() - useInbox.getState().shownAt > 600
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
- * answered, the team is merged); a notice leaves as soon as it is acted on.
+ * answered, the team is merged); a notice leaves as soon as it is acted on, and comes back if that
+ * sent nothing.
  */
 export async function runAction(item: InboxItem, i: number) {
   const a = item.actions[i]
   if (!a) return
   if (item.kind === 'notice' && !a.keeps) dismissed.add(item.key)
-  await a.run()
+  if ((await a.run()) === false) dismissed.delete(item.key)
   refreshInbox()
 }
 
@@ -148,10 +150,12 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 
 // ---------------------------------------------------------------- answers
 
-async function answerPrompt(consoleId: string, a: PromptAnswer) {
+/** Whether the answer landed; when it did not, the user is told. */
+async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (res.ok) return useApp.getState().setStatus(consoleId, 'working')
-  useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (res.ok) useApp.getState().setStatus(consoleId, 'working')
+  else useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  return res.ok
 }
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
@@ -192,12 +196,13 @@ export async function allowForTeam(id: string, lead: string, ap: Approval) {
   const allow = ap.options.find((o) => o.tone === 'allow')
   if (!ap.command || !allow) return
   // bound to what the command means where the user said yes, a rule there already is included; without
-  // that, this is a plain Allow
+  // that, this is a plain Allow. Read before answering, since the command may change those files itself;
+  // made a rule only once the answer landed, or a yes that reached nobody would allow it from then on.
   const fingerprint = await request('pty:ruleFingerprint', id).catch(() => null)
+  if (!(await answerPrompt(id, allow.answer))) return
   if (fingerprint) addRule(lead, ap.command, fingerprint)
   const fleet = useFleet.getState().state
   for (const [other, a] of Object.entries(approvals)) if (other !== id && teamOf(fleet, other) === lead) void answerByRule(other, a.approval)
-  return answerPrompt(id, allow.answer)
 }
 
 export function openConsole(id: string) {
@@ -275,14 +280,29 @@ function fetchSpend(key: string, cwds: string[]) {
 async function replyToLead(lead: FleetMember, text: string) {
   const confirmed = await gateCharter(coerceCharter(null, text), lead)
   if (!confirmed) return
-  await request('fleet:userMessage', lead.id, charterMessage(confirmed, text))
+  if (!delivered(await request('fleet:userMessage', lead.id, charterMessage(confirmed, text)), lead.name)) return
   useApp.getState().toast(`Sent to ${lead.name}`, 'ok')
 }
 
-/** Ask a member that has gone quiet for a status, in its own console. */
-const nudge = (id: string, who: string) => {
-  request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`)
+/** Ask a member that has gone quiet for a status, in its own console. False when it did not get it. */
+async function nudge(id: string, who: string): Promise<boolean> {
+  if (!delivered(await request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`), who)) return false
   useApp.getState().toast(`Asked ${who} for a status`, 'ok')
+  return true
+}
+
+/** The user's answer to a Lead's question. False, and said so, when the question is gone or was answered elsewhere (the phone). */
+async function answerLead(askId: string, text: string): Promise<boolean> {
+  const ok = await request('fleet:answer', askId, text)
+  if (!ok) useApp.getState().toast('That question is no longer waiting for an answer, so nothing was sent.', 'warn')
+  return ok
+}
+
+/** What the bar says once main has taken a typed answer: a Lead whose console has stopped hears it only when it is back. */
+export function sayAnswered(item: Extract<InboxItem, { kind: 'ask' }>) {
+  const app = useApp.getState()
+  if (app.live[item.ask.from]) app.toast(`Sent to ${item.who}`, 'ok')
+  else app.toast(`${item.who} has stopped. It gets your answer when you start it again.`, 'warn')
 }
 
 async function openPr(projectId: string, ready: FleetReady) {
@@ -298,7 +318,7 @@ async function openPr(projectId: string, ready: FleetReady) {
 export async function discardTeam(projectId: string, leadId?: string) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Discard the team’s work?', body: 'Deletes the team’s branches and worktrees and closes its consoles.', confirm: 'Discard', danger: true }))) return
-  await request('fleet:discard', projectId, leadId)
+  if (!(await request('fleet:discard', projectId, leadId))) app.toast('That team is no longer there, so nothing was discarded.', 'warn')
 }
 
 // ---------------------------------------------------------------- the charter nothing has started on
@@ -437,7 +457,7 @@ function build() {
     const lead = fleet?.members[a.from]
     const done = fleet?.tasks.filter((t) => t.status === 'done').length ?? 0
     const total = fleet?.tasks.length ?? 0
-    const send = (text: string) => request('fleet:answer', a.id, text)
+    const send = (text: string) => answerLead(a.id, text)
     items.push({
       kind: 'ask',
       key,
@@ -571,7 +591,7 @@ function ciNotice(key: string, item: CiItem, failing: string[]): InboxItem {
     lines,
     since: item.run ? Date.parse(item.run.createdAt) || seen(key) : seen(key),
     actions: [
-      { label: 'Fix it', primary: true, run: () => fixCi(item) },
+      { label: 'Fix it', primary: true, run: async () => (await fixCi(item)) !== null },
       { label: 'Details', keeps: true, run: () => useApp.getState().openDrawer('ci') },
       { label: 'Dismiss', tone: 'deny', run: () => undefined }
     ]
@@ -626,7 +646,7 @@ function reviewNotice(key: string, pr: PrFeedback, n: number): InboxItem {
     lines: fresh.slice(-2).map((c) => `${c.kind === 'inline' && c.path ? `${c.path.split('/').pop()}${c.line ? `:${c.line}` : ''} · ` : ''}${c.body.replace(/\s+/g, ' ').slice(0, 140)}`),
     since: Date.parse(fresh[0]?.createdAt ?? '') || seen(key),
     actions: [
-      { label: 'Send to an agent', primary: true, run: () => routeFeedback(pr) },
+      { label: 'Send to an agent', primary: true, run: async () => (await routeFeedback(pr)) !== null },
       { label: 'Mark handled', run: () => markSent(pr, fresh) },
       { label: 'Open PR', keeps: true, run: () => invoke('shell:openExternal', pr.url) }
     ]

@@ -7,7 +7,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
-const { applyCiStatus, fixCi, useCi } = await import('@/workbench/ciStore')
+const { applyCiStatus, fixCi, fixerFor, useCi } = await import('@/workbench/ciStore')
 const { useUsage, DEFAULT_BUDGETS } = await import('@/continuity/usageStore')
 
 const run = (id: number, state: string) => ({
@@ -169,6 +169,32 @@ test("Fix it on a fork's PR asks first, says why, and does nothing on a no", asy
   assert.ok(await fixCi(item as never), 'on a yes it sends one')
   assert.equal(spawned(), 1)
   assert.equal(useApp.getState().project!.extras.prAgents, undefined, "and a fork's branch name never routes comments to it")
+})
+
+test("a failure on a Lead's PR is reported as sent only when the Lead got it", async () => {
+  const { useFleet } = await import('@/engine/fleet')
+  const appended: { kind: string }[] = []
+  ipc.handle('journal:append', (e: { kind: string }) => void appended.push(e))
+  useApp.setState((s) => ({ settings: { ...s.settings, autoApprove: false } }))
+  useFleet.setState({ state: { members: { ada: { id: 'ada', name: 'Ada', role: 'lead', status: 'working', branch: 'feature' } } } } as never)
+  useApp.getState().setLive('ada', true, false)
+  applyCiStatus(prStatus([pr(12, 'failing', false)]) as never)
+  const item = { key: 'pr:12', label: 'PR #12', branch: 'feature', url: 'u', runIds: [120], pr: pr(12, 'failing', false) }
+  const said = () => (useApp.getState() as never as { toasts: { text: string }[] }).toasts.map((t) => t.text)
+  try {
+    ipc.handle('fleet:fromGitHub', () => false)
+    assert.equal(await fixCi(item as never, { auto: true }), null)
+    assert.deepEqual(said(), ['Ada is not running, so nothing was sent.'])
+    assert.equal(fixerFor('pr:12'), null)
+    assert.equal(appended.length, 0, 'and the night log does not say it was sent')
+    ipc.handle('fleet:fromGitHub', () => true)
+    assert.equal(await fixCi(item as never, { auto: true }), 'ada')
+    assert.equal(said().at(-1), 'Sent the CI failure on PR #12 to Ada')
+    assert.equal(appended.length, 1)
+  } finally {
+    useApp.getState().setLive('ada', false)
+    useFleet.setState({ state: null })
+  }
 })
 
 test('an agent sent on its own is written in the night log', async () => {

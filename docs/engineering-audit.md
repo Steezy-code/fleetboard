@@ -483,7 +483,9 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | `npm run test:e2e` (headless, 3 files at a time) | 135 tests: 118 pass, 0 fail, 17 skip (the real-CLI suites and the opt-in benchmark). A first run found 3 failures caused by these changes (a stale-board project root that blocked starting a team in a just-opened folder, and a test reading a token the config no longer holds); both were fixed and the whole suite re-run |
 | `npm audit` | 0 vulnerabilities (run during the audit; dependencies unchanged since, only `engines` added) |
 
-**Not verified:** anything Windows-specific (M-12, M-13, L-10, the installer, Electron fuses in a packaged build: `electron-builder` was not run), the real-CLI suites, and a live Claude Code run against the team flow (only the scripted fake). The one real-CLI check made was that Claude Code 2.1.310 expands `${VAR}` in an MCP config's headers, which M-6 relies on.
+**Not verified at that point:** anything Windows-specific (M-12, M-13, L-10, the installer, Electron fuses in a packaged build: `electron-builder` was not run), the real-CLI suites, and a live Claude Code run against the team flow (only the scripted fake). The one real-CLI check made was that Claude Code 2.1.310 expands `${VAR}` in an MCP config's headers, which M-6 relies on.
+
+**Checked since, on branch `trust/windows-and-checks`:** M-12, M-13 and L-10 now have tests that ran against real processes and the real cmd.exe on one Windows 11 machine (`fefd044`, `cc0b2e3`); what they left open is in the rows below. Those tests are in the Windows CI job, which had not run them on a hosted runner when this was written. The installer, the fuses in a packaged build, the real-CLI suites and a live Claude Code team run are still not verified.
 
 ### Fixed
 
@@ -503,18 +505,18 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | M-7 | The fleet mirror ignores a stale project's state; the Inbox never builds from another project's team | `inbox-charter` (fails without the fix) |
 | M-8 | Handoff re-reads the store after writing the brief and stops if the project or the sources changed | `handoff-await` |
 | M-9 | A dead or silent page no longer makes the window unclosable: the main process asks natively | none (needs a crashed page; checked by reading only) |
-| M-12 | Windows pause and resume calls for a console run in order | none (Windows) |
-| M-13 | The Windows tree walk skips a "child" older than its parent | `suspend` (the TS side; the PowerShell mirror is untested) |
+| M-12 | Partly (see below): Windows pause and resume calls for a console run in order | `suspend` and `windows-pause` (e2e), on real Windows processes (`fefd044`) |
+| M-13 | The Windows tree walk skips a "child" older than its parent | `suspend`: the TS side, and since `fefd044` the PowerShell script too, on real Windows processes with only the stranger's start time faked |
 | Helm | The confirm lists every console with its exact text; multi-step routes are gated like planner output | `helm-*` still pass |
 | L-1, L-5 | README corrected; actions pinned to SHAs | none |
 | L-2 | `pdf:fromHtml` always destroys its window, prints from a temp file, and its session may load no other local file | `pdf` (e2e) |
 | L-3 | Electron fuses configured in `electron-builder.yml` | none (not packaged here) |
-| L-4 | Releases carry `SHA256SUMS.txt` | none |
+| L-4 | Partly (see below): releases carry `SHA256SUMS.txt` | none |
 | L-6 | A Wi-Fi phone link lasts a day | `remote` |
 | L-7 | MCP server: header timeout, bytes decoded once, non-object bodies answered 400 | none |
 | L-8 | A member whose CLI will not start releases its slot and worktree and says why | none |
 | L-9 | Goal checks settle when spawn throws; headless runs stop after 20 minutes; `fleet_merge` aborts only a merge it left half done | `goal-check`, `cli-run` still pass |
-| L-10 | An argument cmd.exe would expand (`%NAME%`) is refused | `platform` (the pattern only) |
+| L-10 | Partly (see below): an argument cmd.exe would expand is refused, as `%NAME%` and since `cc0b2e3` as `%NAME:~0, 9%` and `%NAME:a= b%` | `platform` (the pattern, and a batch file started through the real cmd.exe) |
 | L-11 | Git hardening reaches git started by `gh` and submodules through `GIT_CONFIG_*` | `git-safety` |
 | L-12 | A cached "can write" lasts 10 minutes | none |
 | L-13 | Daily snapshot tier; Forget removes snapshots; old `.tmp` / `.corrupt` files cleared; locked `app.json` retried and reported as unreadable, not damaged; journal keeps every rotated part | `store-housekeeping`, `journal` |
@@ -530,14 +532,16 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 
 | Finding | Done | Left |
 |---|---|---|
-| M-6 | Claude and Gemini members' MCP tokens moved out of their config files into the console's environment | Antigravity and Freebuff members still get theirs in a file under `agent-profiles/` (neither documents expanding variables in MCP headers), and a same-user process can read another's environment through `/proc`. Role checks remain defence in depth, not isolation |
+| M-6 | Claude and Gemini members' MCP tokens moved out of their config files into the console's environment (Gemini: `ea1c660`) | That Gemini CLI expands the variable was read in the source of 0.74.1, not run: `test/e2e/real/gemini-team.test.ts` is still owed. Antigravity and Freebuff members still get theirs in a file under `agent-profiles/` (neither documents expanding variables in MCP headers), and a same-user process can read another's environment through `/proc`. Role checks remain defence in depth, not isolation |
 | M-10 | The schema re-read is cached; `app.json` is rewritten only when its entry changed | Each save still pretty-prints, writes and fsyncs the board on the main thread |
 | M-11 | `App`, `TopBar` and `Wires` no longer re-render on every camera frame | The camera is still part of the persisted project (each pan still schedules a save), and `Board` and the other chrome still select the whole project |
 | M-14 | The sorted event list is memoised per cache change; the cache is written at most every five minutes | The cache still holds every event for all time (no rolling index) |
-| M-15 | 35 of 116 invoke channels are typed, a test stops the untyped list growing, and typed channels must be called through `request()` | 81 legacy channels remain untyped |
+| M-12 | Pause and resume run in order | `pty.ts` still marks a console paused or running before the PowerShell call has finished, and `suspend.ts` drops its errors, so a freeze that fails still shows as paused |
+| M-15 | 66 of 118 invoke channels are typed, all of `fs:`, `git:` and `fleet:` among them (`8b06ba7`, `b756a79`, `1c0e5d1`); a test stops the untyped list growing, and typed channels must be called through `request()` where the channel is written literally | 52 legacy channels remain untyped |
+| L-10 | The forms above are refused | A variable whose name has a space (`%MY VAR%`), and one that only forms across two arguments, still pass and would be expanded (`CMD_VARIABLE` in `platform.ts`). Only for a CLI that is a batch file with no npm script behind it |
 | L-17 | New directives and the markdown class and id rules | `connect-src https:` and `img-src https:` stay wide: model downloads and remote images in READMEs need them |
 | L-18 | See above | Background engines still have no teardown, so a Vite hot reload in dev duplicates their timers |
-| L-4 | Checksums | The installer is still unsigned and has no build provenance attestation |
+| L-4 | Checksums. `release.yml` attests the installer's build provenance (`00206d7`), in a job that runs no npm code (`43df4c3`). A slot for signing: with `SIGNING_ENABLED` on, an unsigned installer fails the release | The installer is still unsigned: that needs a certificate. No release has been made with this workflow yet, so no attestation has been produced or verified, and releases up to v0.2.1 have none |
 
 ### Not done (by design, or out of scope for a fix)
 

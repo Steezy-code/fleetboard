@@ -1426,15 +1426,26 @@ export async function register(c: MainContext) {
     acks.get(reqId)?.(v ?? {})
     acks.delete(reqId)
   })
+  /**
+   * A member a message can still reach: on its team, with a console running or being started (one that
+   * is starting, busy or paused gets it when it is ready). For anyone else the handlers below answer false and queue nothing, because
+   * the board says "Sent" on a true.
+   */
+  const reachable = (id: string) => {
+    const f = memberOf(id)
+    if (!f || f.m.status === 'closed') return null
+    const status = ctx.ptys.status(id)
+    return (status && status !== 'exited') || ctx.ptys.isStarting(id) ? f : null
+  }
   /** The user writes to a team member (usually the lead). */
   ipc.handle('fleet:userMessage', (_e, toId: string, text: string) => {
-    const f = memberOf(toId)
+    const f = reachable(toId)
     if (!f) return false
     post(f.s, { from: 'user', to: toId, kind: 'goal', text })
     return true
   })
   ipc.handle('fleet:fromGitHub', (_e, toId: string, text: string) => {
-    const f = memberOf(toId)
+    const f = reachable(toId)
     if (!f) return false
     post(f.s, { from: GITHUB, to: toId, kind: 'message', text: String(text) })
     return true

