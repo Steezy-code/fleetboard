@@ -125,10 +125,39 @@ test('a source file git is told not to diff makes the review partial; a picture 
   assert.equal((await readyRisks(repo, from, commit(), [])).risksPartial, false, 'a deletion adds nothing to look for')
 })
 
-test('a patch too big to read is said to be, and View diff still shows how it starts', async () => {
+const CUT = '\n\nThis diff is too long to show in full. The rest is not shown here.'
+
+test('a patch too big to read is said to be, and View diff says where it stops', async () => {
   const from = sh('rev-parse', 'HEAD')
-  put('data/big.txt', `${'x'.repeat(99)}\n`.repeat(170_000))
-  const head = commit()
+  const line = 'x'.repeat(99)
+  // past what git's output is read to, and past only what the panel is given
+  for (const lines of [170_000, 6_000]) {
+    put('data/big.txt', `${line}\n`.repeat(lines))
+    const head = commit()
+    assert.equal((await readyRisks(repo, from, head, [])).risksPartial, lines === 170_000)
+    for (const file of [undefined, 'data/big.txt']) {
+      const shown = await readyDiff(repo, from, head, file)
+      assert.ok(shown.endsWith(`\n+${line}${CUT}`), `${lines} lines: cut after a whole line, and said`)
+      assert.ok(shown.length <= 400_000 + CUT.length)
+    }
+  }
+  put('data/big.txt', `${line}\n`.repeat(100))
+  assert.ok(!(await readyDiff(repo, from, commit())).includes('too long to show'), 'one shown whole says nothing')
+})
+
+test('a text file renamed to a name git is told not to diff, or one that may hold text, makes the review partial', async () => {
+  put('.gitattributes', '*.png -diff\n*.db -diff\n')
+  put('src/k.ts', 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n'.repeat(9))
+  let from = commit()
+  const key = `${'AKIA' + 'A1B2'.repeat(4)}\n`
+  fs.renameSync(path.join(repo, 'src/k.ts'), path.join(repo, 'src/k.png'))
+  fs.appendFileSync(path.join(repo, 'src/k.png'), key)
+  let head = commit()
+  assert.match(await readyDiff(repo, from, head), /rename from src\/k\.ts/, 'git sees a rename')
   assert.equal((await readyRisks(repo, from, head, [])).risksPartial, true)
-  assert.match(await readyDiff(repo, from, head), /big\.txt/)
+
+  from = head
+  put('creds.db', key)
+  head = commit()
+  assert.equal((await readyRisks(repo, from, head, [])).risksPartial, true)
 })

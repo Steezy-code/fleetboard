@@ -297,14 +297,15 @@ export function patchFiles(out: string): PatchFile[] {
   })
 }
 
-/** Names whose content nobody expects to read as text. */
-const NOT_TEXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|psd|pdf|zip|gz|tgz|bz2|xz|zst|7z|rar|jar|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|flac|mov|webm|avi|mkv|wasm|exe|dll|so|dylib|a|o|class|pyc|node|bin|db|sqlite3?|docx?|xlsx?|pptx?|lockb)$/i
+/** Names whose content nobody expects to read as text. Not `.db` or `.bin`, say, which may well hold some. */
+const NOT_TEXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|psd|pdf|zip|gz|tgz|bz2|xz|zst|7z|rar|jar|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|flac|mov|webm|avi|mkv|wasm|exe|dll|so|dylib|class|pyc|sqlite3?|docx?|xlsx?|pptx?|lockb)$/i
 
 /**
  * Whether git kept this file's lines back though its name says text: an attribute (`*.ts -diff`, which
- * the team's own branch can add) or a stray NUL is enough. A deleted file adds nothing to look for.
+ * the team's own branch can add) or a stray NUL is enough.
+ * The name it had counts too: text renamed to `k.png` is still text. A deleted file adds nothing to look for.
  */
-export const unread = (f: PatchFile): boolean => !!f.binary && !NOT_TEXT.test(f.path) && !deletes(splitPatch(f.patch ?? '')[0])
+export const unread = (f: PatchFile): boolean => !!f.binary && [f.path, f.from ?? f.path].some((p) => !NOT_TEXT.test(p)) && !deletes(splitPatch(f.patch ?? '')[0])
 
 /** Said under "Worth a look", so that no rows never reads as "nothing found" when nobody could look. */
 export const RISKS_PARTIAL = 'The diff could not be read in full, so secrets and skipped tests were not looked for.'

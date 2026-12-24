@@ -700,14 +700,20 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
   return { risks: riskFlags(files), risksPartial: files.some(unread) }
 }
 
+/** The most of a diff the panel is given. */
+const MAX_DIFF = 400_000
+
 /** What Merge would bring in, or one file's part of it. Throws when git cannot say: an empty diff is an answer too. */
 export async function readyDiff(cwd: string, base: string, head: string, file?: string): Promise<string> {
   // the name as it is, from the top of the repository: never a pattern
   const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
   const r = await git(cwd, ['diff', '--stat', '-p', `${base}..${head}`, ...only])
-  // one cut off for its size has no error to give, and its start is shown as any long diff's is
+  // output cut off by its size or by the timeout comes back with no error text: what there is gets shown, marked below
   if (!r.ok && (r.err || !r.out)) throw new Error(r.err || 'git could not read this diff.')
-  return r.out.slice(0, 400_000)
+  if (r.ok && r.out.length <= MAX_DIFF) return r.out
+  // this is the last look before Merge, so a diff that stops early says so, after its last whole line
+  const whole = r.out.slice(0, MAX_DIFF + 1)
+  return `${whole.slice(0, Math.max(0, whole.lastIndexOf('\n')))}\n\nThis diff is too long to show in full. The rest is not shown here.`
 }
 
 /**
