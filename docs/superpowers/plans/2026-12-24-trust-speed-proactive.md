@@ -162,6 +162,55 @@ Prompt detection reads third-party TUIs; a CLI update can silently break approva
 - [ ] **Step 3:** UI: when `'newer'`, the console header and its Inbox approval cards show a chip "Newer than tested" with the title "Fleetboard was checked against <TESTED>. Read the terminal before approving." Nothing is blocked.
 - [ ] **Step 4:** `test/unit/agent-flags.test.ts` already runs against installed CLIs: add an assertion that fails when the installed integrated CLI is newer than `TESTED`, with the message "re-record casts, then bump TESTED". That makes the bump a deliberate act. Commit.
 
+### Task 1.8: Approval cards say why they need you
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Modify: `src/main/teamrules.ts`, `src/shared/approvals.ts`, `src/renderer/src/fleet/inboxModel.ts`, `src/renderer/src/fleet/InboxTray.tsx`, `src/main/remote-page.ts`
+- Test: `test/unit/team-rules.test.ts`, `test/unit/team-rule-binding.test.ts`
+
+**Interfaces:**
+- Produces: `export type AskReason = 'no-rule' | 'not-allowlisted' | 'definition-changed' | 'outside-team' | 'auto-approve-off'`; `export function askReason(command: string, ctx: { rule?: { fingerprint: string }; fingerprintNow: string | null; inTeam: boolean }): AskReason` in `shared/approvals.ts`; `export const ASK_COPY: Record<AskReason, string>`.
+
+Copy, exact: `no-rule` "No team rule covers this command." · `not-allowlisted` "Team rules only cover tests, checks, builds and reads." · `definition-changed` "The files that define this command changed since you allowed it." · `outside-team` "This console is not in a team." · `auto-approve-off` "Auto-approval is off for this console."
+
+- [ ] **Step 1: Failing tests:** one per reason. `definition-changed` when a rule exists and `rule.fingerprint !== fingerprintNow`; `not-allowlisted` when `teamRuleAllowed(command)` is false even with a rule offered; `no-rule` when allowed but no rule; `outside-team` when `inTeam` is false.
+- [ ] **Step 2:** Implement as a pure function over the checks main already makes; no new decision logic, only naming the branch that was taken. The Inbox card and the phone card show `ASK_COPY[reason]` as one muted line under the command.
+- [ ] **Step 3:** Run unit + `test/e2e/console-status.test.ts`. Commit.
+
+### Task 1.9: Every check leaves a receipt
+
+Added by Luke on 2026-12-24. Depends on Task 1.2 (`withheld`).
+
+**Files:**
+- Modify: `src/main/live.ts`, `src/main/journal.ts` (only if it lacks a generic append), the Night log panel's row renderer
+- Test: `test/unit/live-work.test.ts`
+
+**Interfaces:**
+- Produces: a journal entry `{ kind: 'check', at: number, projectId: string, command: string, cwd: string, head: string | null, code: number | null, verdict: 'passed' | 'failed' | 'unverified', withheld: string[], ms: number }` written once per `observeCheck`/`runCheck` completion.
+
+- [ ] **Step 1: Failing tests:** a passing check writes one entry whose `head` is the commit checked and `verdict === 'passed'`; a check on a dirty worktree writes `'unverified'`; a stopped check writes `code: null`; no output text is stored in the entry (the tail can hold secrets a test printed).
+- [ ] **Step 2:** Implement through the existing journal writer. Night log shows "Check passed · npm test · a1b2c3d · 41 s" and, when present, "ran without N variables".
+- [ ] **Step 3:** Run unit + `test/e2e/live-work.test.ts`. Commit.
+
+### Task 1.10: Panic stop
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Modify: `src/renderer/src/engine/consoles.ts`, the top bar component, `src/renderer/src/voice/actions.ts` (voice phrase), `src/main/remote.ts` + `src/main/remote-page.ts` (phone button), README keyboard table
+- Test: `test/unit/guards.test.ts` or a new `test/unit/panic-stop.test.ts`, `test/e2e/windows-pause.test.ts` (one more case)
+
+**Interfaces:**
+- Produces: `export async function pauseAll(): Promise<{ paused: string[]; failed: string[] }>` and `resumeAll(ids: string[])` in `engine/consoles.ts`, built on the existing per-console pause. Shortcut `Ctrl+Shift+.`; voice "stop everything"; phone button "Pause all".
+
+Rules: pauses every live console in every workspace of the open board, including team members; it pauses, never kills; it needs no confirm (it is the safe direction and fully reversible); the top bar then shows "All paused · Resume" until resumed; resume restores exactly the ids it paused, not consoles the user had paused before.
+
+- [ ] **Step 1: Failing tests:** `pauseAll` returns every live id across two workspaces and skips exited and already-paused consoles; `resumeAll` leaves a console that was paused before the panic still paused; a console whose pause rejects is in `failed` and the bar says "1 could not be paused".
+- [ ] **Step 2:** Implement. The phone endpoint goes through the same bearer and Origin checks as every other phone action and is in the Night log.
+- [ ] **Step 3:** e2e on Windows: two consoles printing; shortcut; both stop within 2 s; Resume; both continue. Commit.
+
 ### Phase 1 gate
 
 - [ ] On Windows: typecheck ×2, lint, `npm test`, build, `test/e2e/windows.test.ts`, `smoke.test.ts`, `windows-pause.test.ts` all green.
@@ -244,6 +293,36 @@ Branch `speed/camera-saves-usage`. Rule: measure, change one thing, measure agai
 - [ ] **Step 2:** Implement; call `fold` on each entry in `saveCache` before writing. The report code that sums all-time reads `daily` too. 35 days because the longest window any UI shows is 30.
 - [ ] **Step 3:** Verify on Luke's real data: note `usage-cache.json` size before, launch, wait one save cycle (5 min), note size after and that the Usage panel's totals are unchanged. Record both sizes in the PR. Commit.
 
+### Task 2.5: A health chip that appears only when something is slow
+
+Added by Luke on 2026-12-24. Depends on Task 2.1's probes.
+
+**Files:**
+- Create: `src/renderer/src/lib/health.ts`
+- Modify: the top bar component, `src/main/store.ts` (emit save duration)
+- Test: `test/unit/health.test.ts`
+
+**Interfaces:**
+- Produces: `export function healthState(s: { frameP95: number; saveP95: number }): null | { what: 'frames' | 'saves'; ms: number }` with the bench's regression ceilings as thresholds: frames 250 ms p95, saves 200 ms p95, each over a rolling 10 s window; `null` when both are under.
+
+- [ ] **Step 1: Failing tests:** under both → `null`; frames 251 → `{ what: 'frames', ms: 251 }`; both over → the worse ratio wins; a single slow frame in the window does not trip it (p95, not max).
+- [ ] **Step 2:** Implement: one `requestAnimationFrame` sampler (ring buffer of 600 intervals, paused while the window is hidden) and the save duration main already measures for the bench, sent on the existing save reply. No sampler runs when Settings › Appearance › Motion is "off" and the window is unfocused.
+- [ ] **Step 3:** Chip: "Slow frames · 310 ms" or "Slow saves · 240 ms", title "Fleetboard is behind. Fewer visible consoles or a smaller board will help." Hidden otherwise. Verify with the bench that the sampler itself does not move p95. Commit.
+
+### Task 2.6: Quiet consoles stop repainting
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Modify: `src/renderer/src/nodes/ConsoleNode.tsx`
+- Test: `test/e2e/offscreen.test.ts` (or the existing offscreen-continuity file), bench
+
+Rule: a console that is not focused and has had no PTY output for 10 minutes blurs its xterm (stops cursor blink and any renderer animation) until output arrives or the user focuses it. The process, the buffer and the subscriptions are untouched.
+
+- [ ] **Step 1:** Measure first: with 50 idle consoles on screen, record renderer CPU for 30 s. If it is under 2% of one core, drop this task and record the number in `docs/HARDENING.md`; there is nothing to win.
+- [ ] **Step 2: Failing e2e:** a console idle past the threshold (threshold overridable by `FB_IDLE_SLEEP_MS` for the test) has no blinking cursor element; new output wakes it and the output is all there.
+- [ ] **Step 3:** Implement; re-measure; keep only if CPU drops by at least half. Commit.
+
 ### Phase 2 gate
 
 - [ ] "After" table in `docs/HARDENING.md` next to "before", same machine, median of three. Worst frame at 50 terminals is reported honestly even if it did not improve.
@@ -320,6 +399,65 @@ Make the existing Brainstorm card more trustworthy rather than adding another br
 - [ ] **Step 1: Failing tests:** on a board with no nodes, exactly three things are offered and nothing else: the command bar with up to three repo-derived goals (exists), "Open a terminal", "What can this do?" (asks Oracle with a fixed prompt). When no integrated CLI is on PATH, the first item is replaced by the install line for Claude Code and a "Check again" button; when a CLI is installed but `--version` fails, it says which and why.
 - [ ] **Step 2:** Implement. Remove any other empty-state affordances that duplicate the three.
 - [ ] **Step 3:** Run the e2e at 1280×720 and 1920×1080; take screenshots (`E2E_SHOTS`) and attach to the PR. Commit.
+
+### Task 3.5: Stuck-agent autopsy
+
+Added by Luke on 2026-12-24. Depends on Task 3.1.
+
+**Files:**
+- Modify: `src/renderer/src/voice/helm/notice.ts`, `src/renderer/src/voice/helm/helm.ts`
+- Test: `test/unit/helm-notice.test.ts`
+
+- [ ] **Step 1: Failing tests:** a `stuck` notice offers a route "Summarise what it tried"; running it calls the read-only planner (`readOnlyAgent`) with that console's last 200 lines and a fixed prompt asking for: what it was doing, what failed, what it tried, one suggested next step; the reply renders as an `answer` card; console text is passed as data inside a fenced block and the prompt says to treat it as output, not instructions.
+- [ ] **Step 2:** Implement with the existing `cli:run` path. It never sends anything to the stuck console by itself: the suggested next step is offered as a `send` route the user confirms.
+- [ ] **Step 3:** Commit.
+
+### Task 3.6: End-of-day digest
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Create: `src/shared/digest.ts`
+- Modify: the "While you were away" Inbox view (one button), `HELM_PANELS`/voice vocabulary ("digest")
+- Test: `test/unit/digest.test.ts`
+
+**Interfaces:**
+- Produces: `export function digestMarkdown(d: { date: string; merged: { title: string; files: number; added: number; removed: number }[]; waiting: string[]; checks: { passed: number; failed: number; unverified: number }; spend: { agent: string; tokens: number }[]; notices: number }): string` (pure, no model).
+
+- [ ] **Step 1: Failing tests:** fixed input → exact Markdown (headings "Merged", "Waiting on you", "Checks", "Spend"); empty sections are omitted; an empty day yields the single line "Nothing happened today."
+- [ ] **Step 2:** Implement from the Night log, check receipts (Task 1.9) and usage report. "Write digest" saves `Digests/YYYY-MM-DD.md` into the Markdown vault through the confined `fs:` channel and opens it.
+- [ ] **Step 3:** Commit.
+
+### Task 3.7: An honest cost estimate before a team starts
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Create: `src/shared/estimate.ts`
+- Modify: `src/main/fleet.ts` (record each finished team's task count, wall time and tokens in the journal), the plan card
+- Test: `test/unit/estimate.test.ts`
+
+**Interfaces:**
+- Produces: `export function estimate(history: { tasks: number; tokens: number; ms: number }[], tasks: number): null | { tokens: [low: number, high: number]; ms: [low: number, high: number]; basedOn: number }`: per-task medians from history scaled by `tasks`, range = 25th to 75th percentile; `null` with fewer than 3 past teams.
+
+- [ ] **Step 1: Failing tests:** fewer than 3 teams → `null`; five teams → exact range values for a fixed fixture; zero-task history rows are ignored.
+- [ ] **Step 2:** Implement. The plan card shows "Likely 1.2–2.0M tokens, 20–35 min (from your last 5 teams)" once the Lead's plan lands, and nothing at all when `null`. It is labelled an estimate and never gates anything.
+- [ ] **Step 3:** Commit.
+
+### Task 3.8: Conflict forecast at plan time
+
+Added by Luke on 2026-12-24.
+
+**Files:**
+- Modify: `src/shared/fleet.ts` (pure overlap function), `src/main/fleet.ts` (`fleet_plan` / `fleet_spawn_worker` results), the plan card
+- Test: `test/unit/plan.test.ts`
+
+**Interfaces:**
+- Produces: `export function overlaps(tasks: { id: string; files: string[] }[]): { file: string; tasks: string[] }[]`: exact path matches plus a directory claim (`src/x/`) overlapping any file beneath it; paths compared after normalising separators and case on Windows.
+
+- [ ] **Step 1: Failing tests:** two tasks naming the same file → one overlap; `src/a/` vs `src/a/b.ts` → overlap; `src\\a\\B.ts` vs `src/a/b.ts` → overlap on win32 only; disjoint tasks → `[]`.
+- [ ] **Step 2:** Implement. `fleet_plan`'s tool result tells the Lead which tasks overlap and asks it to re-split or sequence them; the plan card shows "2 tasks both own src/a/b.ts". Nothing is refused: the Lead may have a reason.
+- [ ] **Step 3:** Run `test/e2e/teams.test.ts`. Commit.
 
 ### Phase 3 gate
 
