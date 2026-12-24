@@ -1,0 +1,88 @@
+// What a plan is likely to cost, from what the user's own finished teams cost. Pure: main/teamrecord.ts
+// writes a record per merged team, the plan card shows this. It is only ever a line of text: nothing
+// waits on it, and with too little to go on there is no line.
+
+/** one finished team; `tokens` as shared/spend.ts bills them (cache reads left out) */
+export interface PastTeam {
+  tasks: number
+  tokens: number
+  ms: number
+}
+
+export interface Estimate {
+  tokens: [low: number, high: number]
+  ms: [low: number, high: number]
+  /** how many past teams it was made from */
+  basedOn: number
+}
+
+/** fewer past teams than this say nothing worth showing */
+const MIN_TEAMS = 3
+/** older teams than the last this many are left out: agents and habits change */
+const MAX_TEAMS = 20
+
+/**
+ * The value `p` (0 to 1) of the way through the sorted values, with linear interpolation between the
+ * two closest ranks: rank p * (n - 1), counted from 0. The same as a spreadsheet's PERCENTILE.INC.
+ */
+export function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const rank = p * (sorted.length - 1)
+  const below = sorted[Math.floor(rank)]!
+  const above = sorted[Math.ceil(rank)]!
+  return below + (above - below) * (rank - Math.floor(rank))
+}
+
+/**
+ * The middle half (25th to 75th percentile) of what a task cost in past teams, times this plan's
+ * tasks. `history` is newest first. A team with no tasks has no cost per task, so it is ignored.
+ */
+export function estimate(history: PastTeam[], tasks: number): Estimate | null {
+  const teams = history.filter((t) => t.tasks > 0).slice(0, MAX_TEAMS)
+  if (teams.length < MIN_TEAMS || !(tasks > 0)) return null
+  const range = (of: (t: PastTeam) => number): [number, number] => {
+    const perTask = teams.map((t) => of(t) / t.tasks)
+    return [percentile(perTask, 0.25) * tasks, percentile(perTask, 0.75) * tasks]
+  }
+  return { tokens: range((t) => t.tokens), ms: range((t) => t.ms), basedOn: teams.length }
+}
+
+/**
+ * The teams in a list of Night log entries, in its order. One whose tokens are not known is left out
+ * altogether, its time too: the card names one number of teams, which has to be true of both figures.
+ */
+export function pastTeams(entries: { kind: string; detail?: Record<string, unknown> }[]): PastTeam[] {
+  const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  return entries.flatMap(({ kind, detail }) => {
+    if (kind !== 'team' || !detail) return []
+    const { tasks, tokens, ms } = detail
+    return count(tasks) && count(tokens) && count(ms) ? [{ tasks, tokens, ms }] : []
+  })
+}
+
+/** Two significant figures: 1240000 is ['1.2', 'M']. */
+function short(n: number): [figure: string, unit: string] {
+  const r = Number(n.toPrecision(2))
+  const [size, unit] = r >= 1e6 ? [1e6, 'M'] : r >= 1e3 ? [1e3, 'K'] : [1, '']
+  const v = r / size
+  return [unit && v < 10 ? v.toFixed(1) : String(v), unit]
+}
+
+/** "6.5K" */
+export const shortTokens = (n: number) => short(n).join('')
+
+/** "1.2–2.0M", "850K–1.2M", or "1.2M" when both ends round to the same */
+function tokenRange([low, high]: [number, number]): string {
+  const [a, b] = [shortTokens(low), shortTokens(high)]
+  if (a === b) return a
+  return `${short(low)[1] === short(high)[1] ? short(low)[0] : a}–${b}`
+}
+
+/** whole minutes, and never none */
+function minuteRange(ms: [number, number]): string {
+  const [a, b] = ms.map((x) => Math.max(1, Math.round(x / 60_000)))
+  return a === b ? `${a}` : `${a}–${b}`
+}
+
+/** "Likely 1.2–2.0M tokens, 20–35 min (from your last 5 teams)" */
+export const estimateLabel = (e: Estimate) => `Likely ${tokenRange(e.tokens)} tokens, ${minuteRange(e.ms)} min (from your last ${e.basedOn} teams)`

@@ -22,6 +22,7 @@ import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
 import { findTask, guessTask } from './plan'
 import { geminiTeamHome, geminiTrusts, removeGeminiTeamHome } from './gemini-home'
+import { recordTeam } from './teamrecord'
 import { observeCheck, outsideWork, runCheck, startLive, stopCheck, stopLive } from './live'
 
 // Lead/worker teams. Every fleet console is connected to this local MCP server, which gives the lead
@@ -1618,6 +1619,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
         // the one thing that identifies it afterwards
         detail: { branch: lead.branch, into: current.out, commit, commits: s.ready?.commits, files: s.ready?.files.length }
       })
+      // what it took, for the next plan's estimate; not waited for, and only when there was something to merge
+      if (commit) void recordTeam(s, lead)
       await dismissTeam(s, lead, 'merged')
       return { ok: true, into: current.out, ...(commit ? { commit } : {}) }
     }

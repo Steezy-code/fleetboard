@@ -171,6 +171,12 @@
   font-size: 11px;
   color: var(--dim);
 }
+.plan-est {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 10px;
+}
 .pl-todo {
   color: var(--dim);
 }

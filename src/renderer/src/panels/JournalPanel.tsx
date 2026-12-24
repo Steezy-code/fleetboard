@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal, Users } from 'lucide-react'
 import { invoke } from '../lib/api'
 import { Drawer } from '../ui/Modal'
 
@@ -22,6 +22,7 @@ const ICONS: Record<string, typeof Repeat> = {
   check: ClipboardCheck,
   prompt: ShieldAlert,
   fleet: GitMerge,
+  team: Users,
   guard: AlertTriangle,
   console: SquareTerminal
 }

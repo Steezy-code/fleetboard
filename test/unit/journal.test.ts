@@ -79,3 +79,10 @@ test('a detail that cannot be written as JSON costs the detail, not the entry', 
   const texts = read({ days: 1 }).map((e) => e.text)
   assert.ok(texts.includes('still here') && texts.includes('and here'))
 })
+
+test('entries of one kind are found past any number of others', async () => {
+  const { append, read } = await import('../../src/main/journal')
+  append({ kind: 'team', text: 'the one' })
+  for (let i = 0; i < 50; i++) append({ kind: 'loop.fire', text: 'says "kind":"team" in its text' })
+  assert.deepEqual(read({ days: 30, limit: 1, kind: 'team' }).map((e) => e.text), ['the one'])
+})

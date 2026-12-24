@@ -130,10 +130,12 @@ export function append(entry: Omit<JournalEntry, 'at'> & { at?: number }): void 
   }
 }
 
-/** The most recent entries, newest first. */
-export function read(opts: { days?: number; limit?: number } = {}): JournalEntry[] {
+/** The most recent entries, newest first; with `kind`, only those of that kind. */
+export function read(opts: { days?: number; limit?: number; kind?: string } = {}): JournalEntry[] {
   const days = Math.max(1, Math.min(KEEP_DAYS, opts.days ?? 3))
   const limit = Math.max(1, Math.min(5000, opts.limit ?? 500))
+  // looked for in the line before it is parsed: a rare kind is read for over many days of others
+  const mark = opts.kind === undefined ? '' : `"kind":${JSON.stringify(String(opts.kind))}`
   const out: JournalEntry[] = []
   for (let i = 0; i < days && out.length < limit; i++) {
     for (const file of partsOf(fileFor(Date.now() - i * 86_400_000))) {
@@ -145,10 +147,10 @@ export function read(opts: { days?: number; limit?: number } = {}): JournalEntry
         continue // no such day
       }
       for (const l of text.split('\n').reverse()) {
-        if (!l.trim() || out.length >= limit) continue
+        if (!l.trim() || out.length >= limit || !l.includes(mark)) continue
         try {
           const e = JSON.parse(l) as JournalEntry
-          if (typeof e?.at === 'number' && typeof e?.text === 'string') out.push(e)
+          if (typeof e?.at === 'number' && typeof e?.text === 'string' && (!mark || e.kind === opts.kind)) out.push(e)
         } catch {
           /* a line torn by a crash mid-append: the rest of the day is still readable */
         }
@@ -160,7 +162,7 @@ export function read(opts: { days?: number; limit?: number } = {}): JournalEntry
 
 export function register(ctx: MainContext) {
   ctx.ipc.handle('journal:append', (_e, entry: Omit<JournalEntry, 'at'>) => append(entry))
-  ctx.ipc.handle('journal:read', (_e, opts?: { days?: number; limit?: number }) => read(opts ?? {}))
+  ctx.ipc.handle('journal:read', (_e, opts?: { days?: number; limit?: number; kind?: string }) => read(opts ?? {}))
   ctx.ipc.handle('journal:dir', () => DIR)
 
   // a console starting and ending is the frame everything else sits in

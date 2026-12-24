@@ -59,7 +59,7 @@ const EXEMPT: Record<string, string> = {
   'fs:write opts': '{ base }: the text the editor started from',
   'fleet:ack v': '{ name }: what the board called the new console',
   'journal:append entry': 'the text of an entry; append() picks the file from the date',
-  'journal:read opts': '{ days, limit }: numbers, clamped by read()',
+  'journal:read opts': '{ days, limit, kind }: numbers, clamped by read(), and a kind it only compares with',
   'sweep:run opts': '{ fetch }: a switch',
   'usage:tokens opts': '{ force }: a switch'
 }
