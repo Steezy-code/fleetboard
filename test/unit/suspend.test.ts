@@ -149,3 +149,48 @@ test('a process older than its recorded parent is not suspended', windows, async
   assert.ok(frozen(child), 'its own child is frozen')
   assert.ok(running(stranger), 'the stranger is not')
 })
+
+test('several consoles are frozen in one run, and one that is gone is reported, not counted as frozen', windows, async () => {
+  const { suspendTrees } = await import('../../src/main/suspend')
+  const two = [0, 1].map(() => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }))
+  started.push(...two)
+  const pids = two.map((p) => p.pid!)
+  const nobody = 0x3ffffffc
+  assert.deepEqual(await suspendTrees([pids[0]!, nobody, pids[1]!], 'suspend'), new Set(pids))
+  for (const pid of pids) assert.ok(frozen(pid))
+  assert.equal(await suspendTree(nobody, 'suspend'), false)
+  assert.deepEqual(await suspendTrees(pids, 'resume'), new Set(pids))
+  for (const pid of pids) assert.ok(running(pid))
+})
+
+test('a tree that would only freeze in part is a failure and is left running, not half frozen', windows, async () => {
+  const root = spawn(process.execPath, ['-e', "console.log(require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }).pid); setInterval(() => {}, 1000)"], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true })
+  started.push(root)
+  const child = Number(await new Promise<string>((resolve) => root.stdout!.once('data', (d) => resolve(String(d)))))
+  // a process we may not open cannot be made without an administrator: the shipped script, told that of the child
+  const script = fs.readFileSync(scriptFile, 'utf8')
+  fs.writeFileSync(scriptFile, script.replace('if (h == IntPtr.Zero)', `if (suspend && pid == ${child}) return 2;\n    $&`))
+  try {
+    assert.notEqual(fs.readFileSync(scriptFile, 'utf8'), script)
+    assert.equal(await suspendTree(root.pid, 'suspend'), false)
+  } finally {
+    fs.writeFileSync(scriptFile, script)
+  }
+  assert.ok(running(root.pid!), 'the root was thawed again')
+  assert.ok(running(child))
+})
+
+test('a run that says nothing about what it did is a failure', windows, async () => {
+  const p = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+  started.push(p)
+  const script = fs.readFileSync(scriptFile, 'utf8')
+  // frozen, then cut off before it could report, like the timeout does
+  fs.writeFileSync(scriptFile, script.replace('$bad = 0', "$&\nif ($Action -eq 'suspend') { [void][FbFreeze]::Act([int]$Root, $true); exit 1 }"))
+  try {
+    assert.notEqual(fs.readFileSync(scriptFile, 'utf8'), script)
+    assert.equal(await suspendTree(p.pid, 'suspend'), false)
+  } finally {
+    fs.writeFileSync(scriptFile, script)
+  }
+  assert.ok(running(p.pid!), 'and what it had frozen runs again')
+})

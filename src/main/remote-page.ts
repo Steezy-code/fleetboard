@@ -117,11 +117,12 @@ export const PAGE_JS = `'use strict'
     })
   }
   function pauseAll() {
+    toast('Pausing…')
     return api('/api/pause-all', {}).then(function (r) {
       if (r.httpStatus !== 200) return toast('Not paused.', true)
       var said = 'Paused ' + r.paused + '.'
       if (r.failed) said += ' ' + r.failed + ' could not be paused.'
-      if (r.others) said += ' ' + r.others + ' on another board still running.'
+      if (r.others) said += ' ' + r.others + ' not on this board still running.'
       toast(said, r.failed || r.others)
     })
   }

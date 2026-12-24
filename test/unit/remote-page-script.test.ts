@@ -50,7 +50,7 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
   page.button.on.click()
   await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(page.posts, [{ path: '/api/pause-all', body: '{}' }])
-  assert.equal(page.toast(), 'Paused 1. 2 on another board still running.')
+  assert.equal(page.toast(), 'Paused 1. 2 not on this board still running.')
   assert.equal((await run('paused')).button, undefined, 'nothing left to pause')
 })
 

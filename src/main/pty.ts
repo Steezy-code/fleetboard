@@ -14,7 +14,7 @@ import type { AnswerResult, PromptAnswer } from '@shared/prompt'
 import { approvalFor, commandOf, seenOf } from '@shared/approvals'
 import { RunRecord } from './orphans'
 import { IS_WIN, killTree, killTreeSync, launch, shellArgs, shellCommandArgs } from './platform'
-import { suspendTree } from './suspend'
+import { suspendTrees } from './suspend'
 
 /** Pause between keystrokes of an answer: TUIs read one key per input event. */
 const KEY_GAP_MS = 70
@@ -51,6 +51,10 @@ interface Session {
    * terminal) is left as a terminal leaves it: what the user started with nohup outlives it.
    */
   agentGroup: boolean
+  /** counts pauses and resumes: a slow one that fails must not undo what was asked since */
+  turn: number
+  /** the pause in effect: whether its freeze took */
+  frozen?: Promise<boolean>
 }
 
 export { stripAnsi } from '@shared/ansi'
@@ -226,9 +230,13 @@ export class PtyManager {
       outputAt: startedAt,
       activity: null,
       activityAt: 0,
-      agentGroup: !req.command && !!agent && agent.id !== 'shell'
+      agentGroup: !req.command && !!agent && agent.id !== 'shell',
+      turn: 0
     }
     this.sessions.set(req.id, s)
+    // only a change is sent from here on, and the board does not start every console itself (a Lead's
+    // workers, in a workspace that is not on screen): this is how it knows one is running
+    this.emit('pty:status', req.id, s.tracker.status)
     this.record.add(req.id, proc.pid, s.agentGroup)
     if (notice) {
       s.buffer += notice
@@ -355,27 +363,73 @@ export class PtyManager {
   /**
    * Freeze or thaw the console's processes. POSIX has a signal for it; Windows has no signals but does
    * have its own freeze, which `suspendTree` reaches through PowerShell. Either way it is the whole
-   * tree, so a shell's children stop with it.
+   * tree, so a shell's children stop with it. Resolves to the consoles it was done to.
    */
-  private freeze(s: Session, action: 'suspend' | 'resume') {
-    if (IS_WIN) suspendTree(s.proc.pid, action)
-    else this.signal(s, action === 'suspend' ? 'SIGSTOP' : 'SIGCONT')
+  private async freeze(ss: Session[], action: 'suspend' | 'resume'): Promise<Set<Session>> {
+    if (IS_WIN) {
+      const did = await suspendTrees(ss.map((s) => s.proc.pid), action)
+      return new Set(ss.filter((s) => did.has(s.proc.pid)))
+    }
+    return new Set(
+      ss.filter((s) => {
+        try {
+          // the group or nothing: the CLI stopped alone would leave its children working
+          return process.kill(-s.proc.pid, action === 'suspend' ? 'SIGSTOP' : 'SIGCONT')
+        } catch {
+          return false
+        }
+      })
+    )
   }
 
-  pause(id: string) {
-    const s = this.sessions.get(id)
-    if (!s || s.tracker.paused) return
-    this.freeze(s, 'suspend')
-    s.tracker.paused = true
-    this.evaluate(s)
+  /**
+   * Pause these consoles at once; the ones that could not be, an id that is not running among them. The
+   * tile says paused straight away, and takes it back when the freeze turns out not to have worked, so
+   * that Pause can be pressed again.
+   */
+  async pauseMany(ids: string[]): Promise<string[]> {
+    const fresh = ids.map((id) => this.sessions.get(id)).filter((s) => !!s && !s.tracker.paused) as Session[]
+    const froze = this.freeze(fresh, 'suspend')
+    for (const s of fresh) {
+      const turn = ++s.turn
+      s.tracker.paused = true
+      s.frozen = froze.then((did) => {
+        if (!did.has(s) && s.turn === turn) this.setPaused(s, false)
+        return did.has(s)
+      })
+      this.evaluate(s)
+    }
+    const ok = await Promise.all(ids.map((id) => this.sessions.get(id)?.frozen ?? false))
+    return ids.filter((_, i) => !ok[i])
   }
 
-  resume(id: string) {
-    const s = this.sessions.get(id)
-    if (!s || !s.tracker.paused) return
-    this.freeze(s, 'resume')
-    s.tracker.paused = false
-    this.evaluate(s)
+  /** Resume these consoles at once; the ones that are still frozen. One that has ended is not. */
+  async resumeMany(ids: string[]): Promise<string[]> {
+    const held = ids.map((id) => this.sessions.get(id)).filter((s) => s?.tracker.paused) as Session[]
+    const thawed = this.freeze(held, 'resume')
+    const turns = held.map((s) => ++s.turn)
+    for (const s of held) this.setPaused(s, false)
+    const did = await thawed
+    const still = held.filter((s, i) => !did.has(s) && s.turn === turns[i] && this.sessions.get(s.id) === s)
+    for (const s of still) {
+      s.frozen = Promise.resolve(true)
+      this.setPaused(s, true)
+    }
+    return still.map((s) => s.id)
+  }
+
+  private setPaused(s: Session, paused: boolean) {
+    s.tracker.paused = paused
+    if (!paused) s.frozen = undefined
+    if (this.sessions.get(s.id) === s) this.evaluate(s)
+  }
+
+  async pause(id: string) {
+    if ((await this.pauseMany([id])).length) throw new Error('The console could not be paused. It may still be running.')
+  }
+
+  async resume(id: string) {
+    if ((await this.resumeMany([id])).length) throw new Error('The console could not be resumed. It is still paused.')
   }
 
   /**

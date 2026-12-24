@@ -77,6 +77,7 @@ src/main/                Electron main process
   starter.ts             first goals for an empty board, read from the repo (a plan, a TODO), never generated
   activity.ts            what a console is doing, from the tool-call bullets its terminal shows
   suspend.ts             pause on Windows: a console's process tree frozen through Windows' own suspend
+  stop.ts                panic stop: pauses a board's running consoles and keeps which, per board, for Resume
   usage.ts               token usage from the CLIs' own logs, read on from where the last read stopped
   profiles.ts            several sign-ins per CLI (its config dir per profile)
 src/shared/prompt.ts     Prompt / PromptAnswer: a question a console is waiting on, and how to answer it
@@ -95,7 +96,7 @@ src/renderer/src/
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()
-  engine/panic.ts        panic stop: pauseAll() from the shortcut, voice or phone, and the ids its Resume brings back
+  engine/panic.ts        panic stop: the shortcut and what the top bar says; main/stop.ts does it and keeps what it paused
   engine/engines.ts      registerEngine(fn) — background engines started once at boot
   board/                 Board (pan/zoom/marquee/drop), NodeFrame, GroupFrame, Wires, InkLayer, BoardOverlays
   nodes/registry.tsx     NODE_DEFS: node type → component; nodes/*Node.tsx

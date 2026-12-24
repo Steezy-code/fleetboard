@@ -17,7 +17,16 @@ export function wireConsoleEvents() {
   if (wired) return
   wired = true
   const app = useApp.getState
-  on('pty:status', (id: string, status) => app().setStatus(id, status))
+  on('pty:status', (id: string, status) => {
+    // Main starts consoles itself (a Lead's workers), and one in a workspace that is not on screen has
+    // no tile to say it runs: a console that reports is running.
+    if (status !== 'exited' && !isLive(id)) {
+      app().setLive(id, true)
+      // how it was started is main's to say; in the meantime it counts as not approving on its own
+      void request('pty:info', id).then((info) => info && isLive(id) && app().setLive(id, true, info.autoApproves), () => {})
+    }
+    app().setStatus(id, status)
+  })
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
@@ -183,22 +192,29 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
   return true
 }
 
-/** Pause these consoles: a team, a workspace, whatever was named. */
-export const pauseConsoles = (ids: string[]) => Promise.all(ids.filter(isLive).map((id) => request('pty:pause', id)))
-export const resumeAll = (ids: string[]) => Promise.all(ids.filter(isLive).map((id) => request('pty:resume', id)))
+export const consoleNames = (ids: string[]) => ids.map((id) => allConsoles().find((c) => c.id === id)?.data.name ?? 'A console').join(', ')
+
+/** Pause or resume each; the ones that failed, which the user is told of here. */
+async function each(channel: 'pty:pause' | 'pty:resume', ids: string[]): Promise<string[]> {
+  const live = ids.filter(isLive)
+  const done = await Promise.allSettled(live.map((id) => request(channel, id)))
+  const failed = live.filter((_, i) => done[i]?.status === 'rejected')
+  if (failed.length) useApp.getState().toast(`${consoleNames(failed)} could not be ${channel === 'pty:pause' ? 'paused' : 'resumed'}.`, 'warn')
+  return failed
+}
+/** Pause these consoles: one tile, a team, a workspace, whatever was named. */
+export const pauseConsoles = (ids: string[]) => each('pty:pause', ids)
+export const resumeAll = (ids: string[]) => each('pty:resume', ids)
 
 /**
- * Pause every running console in every workspace of the open board. One already paused is in neither
- * list: whoever paused it decides when it goes on.
- *
- * `failed` is what main refused or could not be asked. An empty one is not proof that the rest froze:
- * on Windows the freeze itself reports nothing back (main/suspend.ts).
+ * Pause every running console in every workspace of the open board, once they have all stopped or
+ * failed to. Main decides which run (main/stop.ts): the board here can be behind. One already paused is
+ * in neither list: whoever paused it decides when it goes on.
  */
 export async function pauseAll(): Promise<{ paused: string[]; failed: string[] }> {
-  const { statuses } = useApp.getState()
-  const ids = allConsoles().map((c) => c.id).filter((id) => isLive(id) && statuses[id] !== 'paused')
-  const done = await Promise.allSettled(ids.map((id) => request('pty:pause', id)))
-  return { paused: ids.filter((_, i) => done[i]?.status === 'fulfilled'), failed: ids.filter((_, i) => done[i]?.status === 'rejected') }
+  const project = useApp.getState().project
+  if (!project) return { paused: [], failed: [] }
+  return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
 }
 
 /** Plain-text tail of a console's output. */

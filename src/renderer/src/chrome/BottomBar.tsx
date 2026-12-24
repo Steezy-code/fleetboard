@@ -77,10 +77,10 @@ export function BottomBar() {
           Presets
         </button>
         <button className="chip" onClick={() => pauseConsoles(consoleNodes().map((n) => n.id))} disabled={!consoleNodes().length}>
-          Pause all
+          Pause workspace
         </button>
         <button className="chip" onClick={() => resumeAll(consoleNodes().map((n) => n.id))}>
-          Resume all
+          Resume workspace
         </button>
         <button className="chip" onClick={() => app.openPanel('memory')}>
           Memory

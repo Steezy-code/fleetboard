@@ -517,8 +517,9 @@ export async function runAction(a: Action): Promise<ActionResult> {
     case 'resume': {
       const { ids } = resolveRefs(a.targets)
       if (!ids.length) return { ok: false, line: `No console matches ${a.targets.join(', ')}.` }
-      await (a.type === 'pause' ? pauseConsoles(ids) : resumeAll(ids))
+      const failed = await (a.type === 'pause' ? pauseConsoles(ids) : resumeAll(ids))
       touch(ids)
+      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be ${a.type === 'pause' ? 'paused' : 'resumed'}.` }
       return { ok: true, line: `${a.type === 'pause' ? 'Paused' : 'Resumed'} ${namesOf(ids)}` }
     }
     case 'pauseAll': {

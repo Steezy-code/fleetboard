@@ -1,54 +1,105 @@
 // Panic stop: one key, phrase or phone button freezes every running console of the open board, and one
 // button thaws exactly those. It never ends a console and never asks first: a question on the way to
 // stopping everything is the thing it exists to skip.
+//
+// Main keeps what a stop paused (main/stop.ts), so this runs the real one behind the window's channels,
+// over consoles that are only a status.
 import { ipc } from '../support/renderer-env'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-const { useApp } = await import('@/state/store')
-const { pauseAll, resumeAll } = await import('@/engine/consoles')
+process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
+const { useApp, afterCrash } = await import('@/state/store')
+const { wireConsoleEvents, pauseConsoles, resumeAll } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, wirePanic } = await import('@/engine/panic')
 const { parseLocal, runCommand } = await import('@/voice/planner')
 const { confirmReasons } = await import('@/voice/actions')
 const { useVoice } = await import('@/voice/thread')
+const main = await import('../../src/main/stop')
 
 const consoleNode = (id: string, groupId?: string) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, groupId, data: { name: id, agentId: 'claude' } })
 const ws = (id: string, nodes: unknown[]) => ({ id, name: id, nodes, groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} })
+const project = (id: string, workspaces: unknown[]) => ({ schema: 1, id, name: id, path: `/tmp/${id}`, activeWorkspaceId: 'w1', lastOpened: 0, extras: {}, workspaces }) as any
+// a team member, one the user paused, one that ended; and a second workspace out of sight
+const boardA = () => project('p', [ws('w1', [consoleNode('a'), consoleNode('member', 'team'), consoleNode('mine'), consoleNode('ended')]), ws('w2', [consoleNode('b')])])
+const boardB = () => project('q', [ws('w1', [consoleNode('elsewhere')])])
 
+/** main's consoles, and what it was asked to do to them */
+const running = new Map<string, string>()
+let refuses: string[] = []
+let paused: string[] = []
+let resumed: string[] = []
+let gate: Promise<void> | null = null
+const setStatus = (id: string, s: string) => {
+  running.set(id, s)
+  ipc.emit('pty:status', id, s)
+}
+const ctx = {
+  emit: (ch: string, ...a: unknown[]) => ipc.emit(ch, ...a),
+  ptys: {
+    list: () => [...running.keys()].map((id) => ({ id })),
+    status: (id: string) => running.get(id) ?? null,
+    pauseMany: async (ids: string[]) => {
+      paused.push(...ids)
+      ids.forEach((id) => setStatus(id, 'paused'))
+      await gate
+      const bad = ids.filter((id) => refuses.includes(id))
+      bad.forEach((id) => setStatus(id, 'working'))
+      return bad
+    },
+    resumeMany: async (ids: string[]) => {
+      resumed.push(...ids)
+      const bad = ids.filter((id) => refuses.includes(id))
+      ids.forEach((id) => !bad.includes(id) && setStatus(id, 'idle'))
+      return bad
+    }
+  }
+} as any
+const handlers = () => {
+  ipc.handle('stop:pauseAll', (id: string, known: string[]) => main.stopBoard(ctx, id, known))
+  ipc.handle('stop:resume', (id: string) => main.resumeBoard(ctx, id))
+  ipc.handle('stop:state', (id: string) => main.stopState(id))
+  ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false }))
+  // what index.ts does for a console's own Resume
+  ipc.handle('pty:resume', (id: string) => (setStatus(id, 'idle'), main.release(ctx, id)))
+}
+/** what main sends when a console ends */
+const ends = (id: string) => {
+  running.delete(id)
+  ipc.emit('pty:exit', id)
+  main.release(ctx, id)
+}
+
+wireConsoleEvents()
 wirePanic()
 useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
+const settle = () => new Promise((r) => setTimeout(r, 5))
 
-/** main's side of the two channels: what it was asked, and the status it reports back */
-let refuses: string[] = []
-const setStatus = (id: string, s: string) => useApp.getState().setStatus(id, s as any)
-beforeEach(() => {
+beforeEach(async () => {
+  for (const id of ['a', 'member', 'mine', 'b', 'elsewhere', 'worker', 'late']) main.release(ctx, id)
   refuses = []
-  ipc.calls.length = 0
-  ipc.handle('pty:pause', (id: string) => {
-    if (refuses.includes(id)) throw new Error('no')
-    setStatus(id, 'paused')
-  })
-  ipc.handle('pty:resume', (id: string) => setStatus(id, 'idle'))
-  usePanic.setState({ ids: [], failed: [] })
+  gate = null
+  handlers()
   useVoice.setState({ pending: null } as any)
-  useApp.setState({
-    project: {
-      schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w1', lastOpened: 0, extras: {},
-      // a team member, one the user paused, one that ended; and a second workspace out of sight
-      workspaces: [ws('w1', [consoleNode('a'), consoleNode('member', 'team'), consoleNode('mine'), consoleNode('ended')]), ws('w2', [consoleNode('b')])]
-    } as any,
-    live: { a: true, member: true, mine: true, b: true, elsewhere: true },
-    statuses: { a: 'working', member: 'needs-you', mine: 'paused', ended: 'exited', b: 'idle', elsewhere: 'working' },
-    toasts: []
-  } as any)
+  running.clear()
+  useApp.setState({ project: null, live: {}, statuses: {}, toasts: [] } as any)
+  useApp.setState({ project: boardA() })
+  for (const [id, s] of Object.entries({ a: 'working', member: 'needs-you', mine: 'paused', b: 'idle', elsewhere: 'working' })) setStatus(id, s)
+  await settle()
+  paused = []
+  resumed = []
+  ipc.calls.length = 0
 })
 
-const asked = (channel: string) => ipc.callsTo(channel).map(([id]) => id)
 const label = () => panicLabel(usePanic.getState(), useApp.getState())
+const toasts = () => ((useApp.getState() as any).toasts ?? []).map((t: any) => t.text).join(' ')
 
-test('every live console of the board is paused, in every workspace; ended and already paused ones are left alone', async () => {
-  assert.deepEqual(await pauseAll(), { paused: ['a', 'member', 'b'], failed: [] })
-  assert.deepEqual(asked('pty:pause'), ['a', 'member', 'b'])
+test('every running console of the board is paused, in every workspace; ended, already paused and other boards’ are left alone', async () => {
+  assert.deepEqual(await panicStop(), { paused: ['a', 'member', 'b'], failed: [] })
+  assert.deepEqual(paused, ['a', 'member', 'b'])
   assert.deepEqual(ipc.callsTo('pty:kill'), [], 'nothing is ended')
 })
 
@@ -56,50 +107,148 @@ test('Resume brings back what the panic stop paused, and not what was paused bef
   await panicStop()
   assert.equal(label(), 'All paused')
   await resumeAfterPanic()
-  assert.deepEqual(asked('pty:resume'), ['a', 'member', 'b'])
-  assert.equal(useApp.getState().statuses.mine, 'paused')
+  assert.deepEqual(resumed, ['a', 'member', 'b'])
+  assert.equal(running.get('mine'), 'paused')
   assert.equal(label(), null)
 })
 
-test('resumeAll takes the ids it is given', async () => {
-  await resumeAll(['a', 'ended'])
-  assert.deepEqual(asked('pty:resume'), ['a'], 'one that ended has nothing to resume')
+test('a worker main started in a workspace out of sight, known only by its status, is stopped, counted and resumed', async () => {
+  // Board mounts the workspace in front only: no tile of this one ever said it was live
+  const p = boardA()
+  p.workspaces[1].nodes.push(consoleNode('worker'))
+  useApp.setState({ project: p })
+  setStatus('worker', 'starting')
+  assert.ok(useApp.getState().live.worker, 'a console that reports is running')
+  await panicStop()
+  assert.ok(paused.includes('worker'))
+  assert.equal(label(), 'All paused')
+  await resumeAfterPanic()
+  assert.equal(running.get('worker'), 'idle')
+
+  // and from the phone, which does not go through the window
+  await main.stopBoard(ctx, 'p', ['a', 'worker'])
+  assert.equal(running.get('worker'), 'paused')
+  assert.match(label()!, /^2 paused/)
+  await resumeAfterPanic()
+  assert.equal(running.get('worker'), 'idle')
 })
 
-test('a console that could not be paused is reported, and the rest still stop', async () => {
+test('while the freeze is on its way the bar says so, and only then that all are paused', async () => {
+  let open = () => {}
+  gate = new Promise((r) => (open = r))
+  const stop = panicStop()
+  await settle()
+  assert.equal(label(), 'Pausing…')
+  open()
+  await stop
+  assert.equal(label(), 'All paused')
+})
+
+test('a console whose freeze failed is named, and a second press tries it again', async () => {
   refuses = ['member']
   assert.deepEqual(await panicStop(), { paused: ['a', 'b'], failed: ['member'] })
-  assert.match(label()!, /1 could not be paused/)
-  assert.doesNotMatch(label()!, /All paused/)
+  assert.equal(label(), '2 of 3 paused · member could not be paused')
+  refuses = []
+  paused = []
+  assert.deepEqual(await panicStop(), { paused: ['member'], failed: [] })
+  assert.deepEqual(paused, ['member'])
+  assert.equal(label(), 'All paused')
+  await resumeAfterPanic()
+  assert.deepEqual(resumed, ['a', 'b', 'member'], 'the second press did not forget the first')
 })
 
-test('pressed twice, it still remembers what the first press paused', async () => {
+test('a console started after the stop is counted as running, and a second press pauses it', async () => {
   await panicStop()
-  assert.deepEqual(await panicStop(), { paused: [], failed: [] })
-  assert.deepEqual(usePanic.getState().ids, ['a', 'member', 'b'])
+  const p = boardA()
+  p.workspaces[0].nodes.push(consoleNode('late'))
+  useApp.setState({ project: p })
+  setStatus('late', 'working')
+  assert.equal(label(), '3 paused · 1 still running')
+  await panicStop()
+  assert.equal(label(), 'All paused')
 })
 
-test('a console resumed by hand is no longer the panic stop’s, even when the user pauses it again', async () => {
+test('a window that is loaded again finds the stop still in effect, and can resume it', async () => {
   await panicStop()
-  setStatus('a', 'idle')
-  assert.equal(label(), '2 paused')
+  // the page is new: it knows nothing, then opens its board
+  useApp.setState({ project: null })
+  assert.equal(label(), null)
+  // and a stop from the phone meanwhile is not lost on it either
+  setStatus('late', 'working')
+  await main.stopBoard(ctx, 'p', ['late'])
+  useApp.setState({ project: boardA() })
+  await settle()
+  assert.equal(label(), 'All paused')
+  await resumeAfterPanic()
+  assert.deepEqual(resumed, ['a', 'member', 'b', 'late'])
+})
+
+test('after a crash the window does not claim that paused consoles kept running', () => {
+  assert.equal(afterCrash(0, 0), '')
+  assert.equal(afterCrash(3, 0), ' Your consoles kept running.')
+  assert.doesNotMatch(afterCrash(3, 2), /kept running/)
+  assert.match(afterCrash(3, 2), /2 of 3 are still paused/)
+})
+
+test('a stop belongs to its board: another one neither shows it nor resumes it', async () => {
+  await panicStop()
+  useApp.setState({ project: boardB() })
+  await settle()
+  assert.equal(label(), null)
+  await resumeAfterPanic()
+  assert.deepEqual(resumed, [])
+  assert.deepEqual((await panicStop()).paused, ['elsewhere'])
+  assert.equal(label(), 'All paused')
+  useApp.setState({ project: boardA() })
+  await settle()
+  await resumeAfterPanic()
+  assert.deepEqual(resumed, ['a', 'member', 'b'])
+  assert.equal(running.get('elsewhere'), 'paused')
+})
+
+test('a console resumed on its own tile is no longer the panic stop’s, even when the user pauses it again', async () => {
+  await panicStop()
+  await resumeAll(['a'])
+  assert.equal(label(), '2 paused · 1 still running')
   setStatus('a', 'paused')
   await resumeAfterPanic()
-  assert.deepEqual(asked('pty:resume'), ['member', 'b'])
+  assert.deepEqual(resumed, ['member', 'b'])
 })
 
 test('the bar goes away once the consoles it is about have ended', async () => {
   await panicStop()
-  for (const id of ['a', 'member', 'b']) useApp.getState().setLive(id, false)
+  for (const id of ['a', 'member', 'b']) ends(id)
   assert.equal(label(), null)
 })
 
-test('paused from the phone, the board shows it, and catches a console main did not know was on the board', async () => {
-  setStatus('a', 'paused')
-  ipc.emit('remote:paused', ['a'], [])
-  await new Promise((r) => setTimeout(r, 0))
-  assert.deepEqual(asked('pty:pause'), ['member', 'b'])
-  assert.deepEqual([...usePanic.getState().ids].sort(), ['a', 'b', 'member'])
+test('a resume that fails is said, and Resume stays there to press again', async () => {
+  await panicStop()
+  refuses = ['b']
+  await resumeAfterPanic()
+  assert.match(toasts(), /b could not be resumed/)
+  assert.deepEqual(usePanic.getState().paused, ['b'])
+  ipc.handle('stop:resume', () => {
+    throw new Error('main is gone')
+  })
+  await resumeAfterPanic()
+  assert.match(toasts(), /Could not resume: main is gone/)
+})
+
+test('Pause on a tile, team or workspace says which one it could not pause', async () => {
+  ipc.handle('pty:pause', (id: string) => {
+    if (id === 'b') throw new Error('no')
+  })
+  assert.deepEqual(await pauseConsoles(['a', 'b']), ['b'])
+  assert.match(toasts(), /b could not be paused/)
+})
+
+test('after a phone stop, the window adds a console it knows and the saved board did not', async () => {
+  ipc.emit('remote:paused', 'p')
+  await settle()
+  assert.deepEqual(paused, ['a', 'member', 'b'])
+  ipc.emit('remote:paused', 'q')
+  await settle()
+  assert.equal(running.get('elsewhere'), 'working', 'not for a board that is not open')
 })
 
 test('the shortcut is the key marked with a full stop, and never Dvorak’s paste', () => {
@@ -125,7 +274,7 @@ test('"stop everything" stops everything even while another plan waits for its c
   // "stop" alone answers that question with a no, and used to be all this heard
   useVoice.setState({ pending: { id: 'x', actions: [{ type: 'kill', targets: ['a'] }], steps: [], prompt: '', projectId: 'p', workspaceId: 'w1', at: Date.now() } } as any)
   await runCommand('stop everything', 'voice')
-  assert.deepEqual(asked('pty:pause'), ['a', 'member', 'b'])
+  assert.deepEqual(paused, ['a', 'member', 'b'])
   assert.equal(useVoice.getState().pending, null, 'and the plan is dropped')
-  assert.deepEqual(asked('pty:kill'), [])
+  assert.deepEqual(ipc.callsTo('pty:kill'), [])
 })

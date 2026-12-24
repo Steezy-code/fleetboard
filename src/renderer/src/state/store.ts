@@ -391,7 +391,7 @@ export const useApp = create<AppState>((set, get) => {
       const reopen = windowSession.get(OPEN_PROJECT)
       if (reopen && !get().project) await get().openProject(reopen)
       if (await invoke<boolean>('app:crashRecovered').catch(() => false))
-        get().toast(`The window crashed and was reloaded.${live.length ? ' Your consoles kept running.' : ''}`, 'warn')
+        get().toast(`The window crashed and was reloaded.${afterCrash(live.length, live.filter((l) => l.status === 'paused').length)}`, 'warn')
     },
     setSettings: async (patch) => {
       const settings = await request('store:setSettings', patch)
@@ -741,6 +741,9 @@ export const useApp = create<AppState>((set, get) => {
       })
   }
 })
+
+/** What became of the consoles while the window was gone: a stopped board did not keep running. */
+export const afterCrash = (n: number, paused: number) => (!n ? '' : paused ? ` No console was closed: ${paused} of ${n} ${paused === 1 ? 'is' : 'are'} still paused.` : ' Your consoles kept running.')
 
 /** The active workspace (non-reactive read). */
 export const activeWs = (): Workspace | null => {

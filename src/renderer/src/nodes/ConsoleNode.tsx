@@ -7,7 +7,7 @@ import type { ConsoleData } from '@shared/types'
 import { agentById } from '@shared/agents'
 import { request, errorText, invoke } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, onConsoleData, spawnConsoles, startConsole } from '../engine/consoles'
+import { agentColor, agentLabel, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
 import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
@@ -256,7 +256,7 @@ export function ConsoleActions({ node }: NodeProps<ConsoleData>) {
         <button
           className="icon-btn sm"
           title={status === 'paused' ? 'Resume' : 'Pause'}
-          onClick={() => invoke(status === 'paused' ? 'pty:resume' : 'pty:pause', node.id)}
+          onClick={() => void (status === 'paused' ? resumeAll : pauseConsoles)([node.id])}
         >
           {status === 'paused' ? <Play size={13} /> : <Pause size={13} />}
         </button>

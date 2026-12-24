@@ -240,7 +240,7 @@ function PanicBar() {
   return (
     <div className="resume-banner no-drag" role="status">
       <span>{label}</span>
-      {panic.ids.length > 0 && (
+      {panic.paused.length > 0 && (
         <button className="btn sm primary" title="Resume what the panic stop paused. Consoles you had paused before stay paused." onClick={() => void resumeAfterPanic()}>
           Resume
         </button>

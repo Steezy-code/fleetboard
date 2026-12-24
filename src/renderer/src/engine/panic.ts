@@ -1,44 +1,44 @@
 // Panic stop: Ctrl+Shift+. , "stop everything", or Pause all on the phone. It pauses every running
-// console of the open board and remembers which, so that Resume brings back those and no others. It asks
-// nothing first: it ends nothing, and one click undoes it.
+// console of the open board, and Resume brings back those and no others. It asks nothing first: it ends
+// nothing, and one click undoes it. Main keeps what it paused (main/stop.ts); this is the window's view.
 import { create } from 'zustand'
-import { on } from '../lib/api'
+import type { StopState } from '@shared/stop'
+import { errorText, on, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
-import { pauseAll, resumeAll } from './consoles'
+import { consoleNames, pauseAll } from './consoles'
 
-interface Panic {
-  /** what it paused and nobody has resumed since */
-  ids: string[]
-  /** what it could not pause, and still runs */
-  failed: string[]
-}
-export const usePanic = create<Panic>(() => ({ ids: [], failed: [] }))
+/** The open board's stop: another board's is not shown over it, nor resumed from it. */
+export const usePanic = create<StopState & { projectId: string }>(() => ({ projectId: '', paused: [], failed: [], pausing: false }))
 
-/** Added to what an earlier press paused: a second press finds those paused, and must not forget them. */
-function remember(paused: string[], failed: string[]) {
-  usePanic.setState((s) => ({
-    ids: [...new Set([...s.ids, ...paused])],
-    failed: [...new Set([...s.failed, ...failed])].filter((id) => !paused.includes(id))
-  }))
-}
-
-export async function panicStop() {
-  const r = await pauseAll()
-  remember(r.paused, r.failed)
-  return r
-}
+export const panicStop = pauseAll
 
 export async function resumeAfterPanic() {
-  const { ids } = usePanic.getState()
-  await resumeAll(ids)
-  usePanic.setState((s) => ({ ids: s.ids.filter((id) => !ids.includes(id)), failed: [] }))
+  const { projectId } = usePanic.getState()
+  const tell = (what: string) => useApp.getState().toast(what, 'warn')
+  try {
+    const failed = await request('stop:resume', projectId)
+    if (failed.length) tell(`${consoleNames(failed)} could not be resumed. Try Resume again.`)
+  } catch (e) {
+    tell(`Could not resume: ${errorText(e)}`)
+  }
 }
 
 /** What the top bar says while the stop holds, or null when there is nothing left of it. */
-export function panicLabel({ ids, failed }: Panic, { live, statuses }: Pick<ReturnType<typeof useApp.getState>, 'live' | 'statuses'>): string | null {
-  const running = allConsoles().some((c) => live[c.id] && statuses[c.id] !== 'paused')
-  const parts = [ids.length && (running ? `${ids.length} paused` : 'All paused'), failed.length && `${failed.length} could not be paused`]
-  return parts.filter(Boolean).join(' · ') || null
+export function panicLabel(stop: ReturnType<typeof usePanic.getState>, app: Pick<ReturnType<typeof useApp.getState>, 'live' | 'statuses' | 'project'>): string | null {
+  if (!app.project || stop.projectId !== app.project.id) return null
+  if (stop.pausing) return 'Pausing…'
+  const runs = (id: string) => app.live[id] && app.statuses[id] !== 'paused'
+  // one that failed and was then paused on its own tile is no longer running
+  const failed = stop.failed.filter(runs)
+  const n = stop.paused.length
+  if (!n && !failed.length) return null
+  // started since, or resumed on its own tile
+  const running = allConsoles().filter((c) => runs(c.id) && !failed.includes(c.id)).length
+  if (!failed.length && !running) return 'All paused'
+  const parts = [failed.length ? `${n} of ${n + failed.length} paused` : `${n} paused`]
+  if (failed.length) parts.push(`${consoleNames(failed)} could not be paused`)
+  if (running) parts.push(`${running} still running`)
+  return parts.join(' · ')
 }
 
 /**
@@ -47,6 +47,18 @@ export function panicLabel({ ids, failed }: Panic, { live, statuses }: Pick<Retu
  */
 export const isPanicKey = (e: KeyboardEvent) =>
   e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === '.' || e.key === '>' || (e.code === 'Period' && !/^\p{L}$/u.test(e.key)))
+
+/** Say what a press did where the top bar does not: nothing to pause, or main not answering. */
+async function pressed() {
+  const app = useApp.getState()
+  try {
+    const r = await panicStop()
+    const { pausing, paused } = usePanic.getState()
+    if (!r.paused.length && !r.failed.length && !pausing) app.toast(paused.length ? 'Everything is already paused.' : 'No running consoles to pause.')
+  } catch (e) {
+    app.toast(`The consoles could not be paused: ${errorText(e)}`, 'error')
+  }
+}
 
 let wired = false
 export function wirePanic() {
@@ -59,25 +71,28 @@ export function wirePanic() {
       if (!isPanicKey(e) || !useApp.getState().project) return
       e.preventDefault()
       e.stopPropagation()
-      if (e.repeat) return
-      void panicStop().then((r) => {
-        if (!r.paused.length && !r.failed.length) useApp.getState().toast('No running consoles to pause.')
-      })
+      if (!e.repeat) void pressed()
     },
     { capture: true }
   )
-  // The phone's button is carried out in main (remote.ts), which knows the board as last saved: a
-  // console started a moment ago is only known here, so the board makes sure of the rest itself.
-  on('remote:paused', (paused: string[], failed: string[]) => {
-    remember(paused, failed)
-    void panicStop()
+  on('stop:changed', (projectId: string, stop: StopState) => {
+    if (projectId === useApp.getState().project?.id) usePanic.setState({ projectId, ...stop })
   })
-  // resumed on its own tile, restarted or closed: no longer this stop's to resume, whatever happens to it next
+  // The phone stops the board as last saved: a console put up a moment ago is only known here.
+  on('remote:paused', (projectId: string) => {
+    if (projectId === useApp.getState().project?.id) void panicStop().catch(() => {})
+  })
+  // a board opened, or this page loaded again: a stop may be in effect on it
+  const read = (projectId: string) => {
+    usePanic.setState({ projectId, paused: [], failed: [], pausing: false })
+    if (!projectId) return
+    request('stop:state', projectId).then(
+      (stop) => stop && projectId === useApp.getState().project?.id && usePanic.setState({ projectId, ...stop }),
+      () => {}
+    )
+  }
+  read(useApp.getState().project?.id ?? '')
   useApp.subscribe((s, was) => {
-    if (s.statuses === was.statuses && s.live === was.live) return
-    const { ids, failed } = usePanic.getState()
-    const held = ids.filter((id) => s.live[id] && !(was.statuses[id] === 'paused' && s.statuses[id] !== 'paused'))
-    const running = failed.filter((id) => s.live[id] && s.statuses[id] !== 'paused')
-    if (held.length !== ids.length || running.length !== failed.length) usePanic.setState({ ids: held, failed: running })
+    if (s.project?.id !== was.project?.id) read(s.project?.id ?? '')
   })
 }

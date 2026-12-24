@@ -97,6 +97,9 @@ export const INVOKE_CHANNELS = [
   "skills:read",
   "skills:save",
   "starter:goals",
+  "stop:pauseAll",
+  "stop:resume",
+  "stop:state",
   "store:forgetProject",
   "store:getGlobal",
   "store:loadProject",
@@ -159,6 +162,7 @@ export const EVENT_CHANNELS = [
   "pty:write",
   "remote:changed",
   "remote:paused",
+  "stop:changed",
   "remote:status",
   "store:recovered",
   "sweep:progress",
@@ -173,7 +177,7 @@ const str = (v: unknown) => typeof v === 'string' && v.length <= 2_000_000
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 
-const stringFirst = new Set(['store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:openPr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
+const stringFirst = new Set(['stop:state', 'stop:pauseAll', 'stop:resume', 'store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:openPr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
 
 /** Validate high-privilege requests before touching a process, filesystem or shell. */
 export function validateIpc(channel: string, args: unknown[]): void {
@@ -194,6 +198,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'store:saveProject': ok &&= obj(a) && str(a.id) && str(a.path) && Array.isArray(a.workspaces); break
     case 'recovery:apply': case 'recovery:preview': ok &&= str(a) && args.length === 1; break
     case 'store:setSettings': ok &&= obj(a); break
+    case 'stop:pauseAll': ok &&= Array.isArray(b) && b.every(str); break
     case 'store:setGlobal': ok &&= str(a) && !['__proto__', 'constructor', 'prototype'].includes(String(a)); break
     case 'remote:enable': ok &&= ['tailscale', 'lan', 'local'].includes(String(a)); break
     case 'pty:teamRules': ok &&= Array.isArray(a) && a.every((r) => obj(r) && str(r.leadId) && str(r.command) && str(r.fingerprint)); break

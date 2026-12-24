@@ -191,9 +191,11 @@ test('Pause all from the phone pauses the open board, needs the secret and its o
   const ptys = {
     list: () => [...status.keys()].map((id) => ({ id })),
     status: (id: string) => status.get(id) ?? null,
-    pause: (id: string) => {
-      if (id === 'stuck') throw new Error('no')
-      status.set(id, 'paused')
+    // the answer waits for the freezes: they take a second or more, and may fail
+    pauseMany: async (ids: string[]) => {
+      await new Promise((r) => setTimeout(r, 20))
+      for (const id of ids) if (id !== 'stuck') status.set(id, 'paused')
+      return ids.filter((id) => id === 'stuck')
     }
   }
   const handlers = new Map<string, (...a: any[]) => any>()
@@ -213,7 +215,8 @@ test('Pause all from the phone pauses the open board, needs the secret and its o
     assert.equal(status.get('a'), 'paused')
     assert.equal(status.get('b'), 'paused', 'the other workspace too')
     assert.equal(status.get('elsewhere'), 'working', 'not another project’s')
-    assert.deepEqual(events.find(([ch]) => ch === 'remote:paused'), ['remote:paused', ['a', 'b'], ['stuck']], 'the board is told which, for its Resume')
+    assert.deepEqual(events.filter(([ch]) => ch === 'stop:changed').at(-1), ['stop:changed', 'pause-all', { paused: ['a', 'b'], failed: ['stuck'], pausing: false }], 'the board is told which, for its Resume')
+    assert.deepEqual(events.at(-1), ['remote:paused', 'pause-all'])
     const logged = read().filter((e) => e.kind === 'console.pause')
     assert.deepEqual(logged.map((e) => e.text), ['your phone paused 2 consoles; 1 could not be paused'])
   } finally {

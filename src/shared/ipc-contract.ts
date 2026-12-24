@@ -1,4 +1,5 @@
 import type { FleetReady } from './fleet'
+import type { StopState } from './stop'
 import type { AskReason, RuleBinding } from './approvals'
 import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
@@ -23,6 +24,10 @@ export interface IpcContract {
   'pty:kill': { args: [id: string]; result: unknown }
   'pty:pause': { args: [id: string]; result: unknown }
   'pty:resume': { args: [id: string]; result: unknown }
+  /** the panic stop of a board (main/stop.ts); known: its consoles as the window has them */
+  'stop:pauseAll': { args: [projectId: string, known: string[]]; result: { paused: string[]; failed: string[] } }
+  'stop:resume': { args: [projectId: string]; result: string[] }
+  'stop:state': { args: [projectId: string]; result: StopState }
   'cli:run': { args: [request: CliRunRequest]; result: { code: number; text: string } }
   'cli:cancel': { args: [id: string]; result: void }
   'goal:check': { args: [cwd: string, command: string]; result: { code: number | null; tail: string; error?: string; timedOut?: boolean; withheld?: string[] } }
