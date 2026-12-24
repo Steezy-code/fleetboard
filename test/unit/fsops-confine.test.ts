@@ -163,6 +163,21 @@ test('nor a short 8.3 name of a private folder', { skip: !IS_WIN && 'Windows onl
   await assert.rejects(() => ipcMain.invoke('fs:write', path.join(home, short, 'not-there-yet.json'), 'x'), /Outside the folders/)
 })
 
+test('nor a board that names this PC’s own disk as a network share', { skip: !IS_WIN && 'Windows only' }, async () => {
+  fs.writeFileSync(path.join(home, 'remote.json'), 'the phone secret')
+  const unc = (p: string) => `\\\\localhost\\${p[0]}$${p.slice(2)}`
+  const store = await import('../../src/main/store')
+  fs.writeFileSync(path.join(home, 'projects', 'unc1.json'), JSON.stringify(board('unc1', unc(home))))
+  try {
+    store.loadProject('unc1')
+    assert.equal(roots.projectRoot(), null, 'a board file cannot claim a network path')
+    await assert.rejects(() => ipcMain.invoke('fs:read', unc(path.join(home, 'remote.json'))), /Outside the folders/)
+    await assert.rejects(() => ipcMain.invoke('fs:write', unc(path.join(home, 'app.json')), 'x'), /Outside the folders/)
+  } finally {
+    assert.ok(store.loadProject('proj1'), 'back on the ordinary project')
+  }
+})
+
 test('a read outside the roots is refused, in the shape each caller expects', async () => {
   // fs:read already throws for a missing file, so a throw is what callers handle
   await assert.rejects(() => ipcMain.invoke('fs:read', secret), /Outside the folders/)

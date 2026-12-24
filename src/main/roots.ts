@@ -150,6 +150,9 @@ export function grantDropped(p: string): void {
  */
 function plausibleRoot(abs: string): boolean {
   if (fold(abs) === fold(path.parse(abs).root)) return false
+  // A network path can name this PC's own disk (\\localhost\C$\…), where neither the comparison below
+  // nor privatePath would know it. A board file may not claim one; picking it in the open dialog grants it.
+  if (process.platform === 'win32' && abs.startsWith('\\\\')) return false
   // an ancestor of the home directory, or the home directory itself
   let home: string
   try {
