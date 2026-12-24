@@ -322,8 +322,44 @@ describe('a message main did not take is never reported as sent', () => {
       fleet({ members: { [quiet.id]: quiet } })
       await press('notice', 'Ask for a status')
       assert.deepEqual(toasts, [said])
+      assert.equal((await list()).some((i) => i.key === `stalled:${quiet.id}`), !taken, taken ? 'acted on: the card goes' : 'nothing was sent: the card stays')
     })
   }
+
+  test('a red CI card and a review card stay when their Lead did not get them, and go when it did', async () => {
+    const { useCi } = await import('@/workbench/ciStore')
+    const { useFeedback } = await import('@/workbench/prFeedback')
+    const pr = { number: 3, title: 't', branch: 'feature', url: 'u', author: 'me', fork: false }
+    const comments = [{ id: 'c1', kind: 'comment', author: 'bob', body: 'nit', createdAt: '2026-01-01T00:00:00Z', url: 'u' }]
+    useCi.setState({ path: '/tmp/p', status: { ok: true, at: 1, branch: 'main', slug: 'o/r', runs: [], prs: [{ ...pr, isDraft: false, state: 'failing', checks: [{ name: 'test', state: 'failing', runId: 30 }] }] } } as any)
+    const keys = async () => (await list()).filter((i) => i.kind === 'notice').map((i) => i.key.split(':')[0])
+    useApp.setState((s) => ({ live: { [lead.id]: true }, settings: { ...s.settings, autoApprove: false } }))
+    ipc.handle('ci:failedLog', () => ({ ok: true, log: 'boom' }))
+    try {
+      // the Lead owns the branch when the card is pressed; before that it is anybody's, which is when it shows
+      const owned = () => fleet({ members: { [lead.id]: { ...lead, branch: 'feature' } } })
+      const free = () => fleet({ members: { [lead.id]: lead } })
+      for (const [name, label] of [['ci', 'Fix it'], ['review', 'Send to an agent']] as const) {
+        if (name === 'review') {
+          useCi.setState({ status: null } as any)
+          useFeedback.setState({ result: { ok: true, at: 1, viewer: 'me', prs: [{ ...pr, comments }] } } as any)
+        }
+        for (const taken of [false, true]) {
+          free()
+          ipc.handle('fleet:fromGitHub', () => taken)
+          const item = (await list()).find((i) => i.key.startsWith(`${name}:`))
+          assert.ok(item, `the ${name} card is there`)
+          owned()
+          await runAction(item, labels(item).indexOf(label))
+          free()
+          assert.equal((await keys()).includes(name), !taken, `${name}, ${taken ? 'taken' : 'refused'}`)
+        }
+      }
+    } finally {
+      useCi.setState({ path: null, status: null } as any)
+      useFeedback.setState({ result: null })
+    }
+  })
 
   test("an answer to a question that is gone says so, and tells the bar it was not sent", async () => {
     ipc.handle('fleet:answer', () => false)

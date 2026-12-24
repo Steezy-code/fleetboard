@@ -29,6 +29,7 @@ export interface InboxAction {
   /** the button the highlighted / Enter answer runs */
   primary?: boolean
   tone?: 'allow' | 'deny' | 'other'
+  /** false: nothing was sent, so a notice stays (runAction) */
   run: () => unknown
   /** keeps the item (opens something) instead of answering it */
   keeps?: boolean
@@ -115,13 +116,14 @@ export const settled = () => Date.now() - useInbox.getState().shownAt > 600
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
- * answered, the team is merged); a notice leaves as soon as it is acted on.
+ * answered, the team is merged); a notice leaves as soon as it is acted on, and comes back if that
+ * sent nothing.
  */
 export async function runAction(item: InboxItem, i: number) {
   const a = item.actions[i]
   if (!a) return
   if (item.kind === 'notice' && !a.keeps) dismissed.add(item.key)
-  await a.run()
+  if ((await a.run()) === false) dismissed.delete(item.key)
   refreshInbox()
 }
 
@@ -282,10 +284,11 @@ async function replyToLead(lead: FleetMember, text: string) {
   useApp.getState().toast(`Sent to ${lead.name}`, 'ok')
 }
 
-/** Ask a member that has gone quiet for a status, in its own console. */
-async function nudge(id: string, who: string) {
-  if (!delivered(await request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`), who)) return
+/** Ask a member that has gone quiet for a status, in its own console. False when it did not get it. */
+async function nudge(id: string, who: string): Promise<boolean> {
+  if (!delivered(await request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`), who)) return false
   useApp.getState().toast(`Asked ${who} for a status`, 'ok')
+  return true
 }
 
 /** The user's answer to a Lead's question. False, and said so, when the question is gone or was answered elsewhere (the phone). */
@@ -588,7 +591,7 @@ function ciNotice(key: string, item: CiItem, failing: string[]): InboxItem {
     lines,
     since: item.run ? Date.parse(item.run.createdAt) || seen(key) : seen(key),
     actions: [
-      { label: 'Fix it', primary: true, run: () => fixCi(item) },
+      { label: 'Fix it', primary: true, run: async () => (await fixCi(item)) !== null },
       { label: 'Details', keeps: true, run: () => useApp.getState().openDrawer('ci') },
       { label: 'Dismiss', tone: 'deny', run: () => undefined }
     ]
@@ -643,7 +646,7 @@ function reviewNotice(key: string, pr: PrFeedback, n: number): InboxItem {
     lines: fresh.slice(-2).map((c) => `${c.kind === 'inline' && c.path ? `${c.path.split('/').pop()}${c.line ? `:${c.line}` : ''} · ` : ''}${c.body.replace(/\s+/g, ' ').slice(0, 140)}`),
     since: Date.parse(fresh[0]?.createdAt ?? '') || seen(key),
     actions: [
-      { label: 'Send to an agent', primary: true, run: () => routeFeedback(pr) },
+      { label: 'Send to an agent', primary: true, run: async () => (await routeFeedback(pr)) !== null },
       { label: 'Mark handled', run: () => markSent(pr, fresh) },
       { label: 'Open PR', keeps: true, run: () => invoke('shell:openExternal', pr.url) }
     ]
