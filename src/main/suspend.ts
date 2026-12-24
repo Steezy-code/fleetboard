@@ -450,7 +450,7 @@ export async function letAllGo() {
   if (!IS_WIN) return trees.forEach(wake)
   for (const t of trees) t.closed = true
   // a freeze or thaw in flight goes no further, and says how far it got
-  for (const cut of [...runs]) cut()
+  for (const cut of runs) cut()
   await Promise.all(trees.map((t) => t.busy))
   await release(trees.filter((t) => t.held.length), 'end', 5000)
 }
