@@ -148,10 +148,12 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 
 // ---------------------------------------------------------------- answers
 
-async function answerPrompt(consoleId: string, a: PromptAnswer) {
+/** Whether the answer landed; when it did not, the user is told. */
+async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (res.ok) return useApp.getState().setStatus(consoleId, 'working')
-  useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (res.ok) useApp.getState().setStatus(consoleId, 'working')
+  else useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  return res.ok
 }
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
@@ -192,12 +194,13 @@ export async function allowForTeam(id: string, lead: string, ap: Approval) {
   const allow = ap.options.find((o) => o.tone === 'allow')
   if (!ap.command || !allow) return
   // bound to what the command means where the user said yes, a rule there already is included; without
-  // that, this is a plain Allow
+  // that, this is a plain Allow. Read before answering, since the command may change those files itself;
+  // made a rule only once the answer landed, or a yes that reached nobody would allow it from then on.
   const fingerprint = await request('pty:ruleFingerprint', id).catch(() => null)
+  if (!(await answerPrompt(id, allow.answer))) return
   if (fingerprint) addRule(lead, ap.command, fingerprint)
   const fleet = useFleet.getState().state
   for (const [other, a] of Object.entries(approvals)) if (other !== id && teamOf(fleet, other) === lead) void answerByRule(other, a.approval)
-  return answerPrompt(id, allow.answer)
 }
 
 export function openConsole(id: string) {
