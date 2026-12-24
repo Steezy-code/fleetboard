@@ -322,7 +322,7 @@ function Body({ item }: { item: InboxItem }) {
               <span>{ap.detail}</span>
             </div>
           )}
-          {item.why && <div className="it-meta">{ASK_COPY[item.why]}</div>}
+          {item.why && <div className="it-note muted">{ASK_COPY[item.why]}</div>}
           {item.note && <div className="it-meta">{item.note}</div>}
           {!ap && <div className="it-meta">Its question isn't one Fleetboard can read. Open the console to answer it.</div>}
           {item.team && item.rules.length > 0 && <TeamRules lead={item.team} rules={item.rules} />}

@@ -230,7 +230,7 @@ test('ASK_COPY: the exact sentences', () => {
   assert.deepEqual(ASK_COPY, {
     'no-rule': 'No team rule covers this command.',
     'not-allowlisted': 'Team rules only cover tests, checks, builds and reads.',
-    'definition-changed': 'The files that define this command changed since you allowed it.',
+    'definition-changed': 'The files that define this command differ from the ones you allowed it with.',
     'outside-team': 'This console is not in a team.',
     'auto-approve-off': 'Auto-approval is off for this console.'
   })

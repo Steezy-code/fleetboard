@@ -156,7 +156,7 @@ async function answerPrompt(consoleId: string, a: PromptAnswer) {
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
 const byRule = new Set<string>()
-/** console + command already told that its definition files changed: said once, not on every refresh */
+/** console + command already told that its definition files differ: said once, not on every refresh */
 const redefinedSaid = new Set<string>()
 
 /** Answer a team member's prompt with the team's rule, if it has one for exactly this command. */
@@ -171,10 +171,10 @@ async function answerByRule(id: string, ap: Approval | null) {
   try {
     const res = await request('pty:answerByRule', id, allow.answer, ap.command, name, rule.fingerprint).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
     if (!res.ok) {
-      // the card shows as usual: the question changed, the console is gone, or what the command runs did
+      // the card shows as usual: the question changed, the console is gone, or its files define the command differently
       if (res.reason === 'redefined' && !redefinedSaid.has(`${id}\0${ap.command}`)) {
         redefinedSaid.add(`${id}\0${ap.command}`)
-        useApp.getState().toast(`What \`${ap.command.split('\n')[0]!.slice(0, 40)}\` runs has changed in ${name}'s folder since you allowed it, so it asks you again`, 'warn')
+        useApp.getState().toast(`The files that define \`${ap.command.split('\n')[0]!.slice(0, 40)}\` in ${name}'s folder differ from the ones you allowed it with, so it asks you again`, 'warn')
       }
       return
     }

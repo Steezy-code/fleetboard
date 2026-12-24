@@ -215,7 +215,7 @@ export type AskReason = 'no-rule' | 'not-allowlisted' | 'definition-changed' | '
 export const ASK_COPY: Record<AskReason, string> = {
   'no-rule': 'No team rule covers this command.',
   'not-allowlisted': 'Team rules only cover tests, checks, builds and reads.',
-  'definition-changed': 'The files that define this command changed since you allowed it.',
+  'definition-changed': 'The files that define this command differ from the ones you allowed it with.',
   'outside-team': 'This console is not in a team.',
   'auto-approve-off': 'Auto-approval is off for this console.'
 }
@@ -231,7 +231,8 @@ export interface RuleBinding {
  * Which of the checks a team rule has to pass kept one from answering this command: the first that
  * failed, outermost first. It names a decision and makes none (pty:answerByRule in main/index.ts does).
  * Null when no reason is known to be true: a rule covers the command, or the folder's files could not
- * be read, which is not the same as having changed.
+ * be read, which is not the same as differing. 'definition-changed' compares the asking console's folder
+ * with the one the user said yes in, so two worktrees may differ though nobody edited anything since.
  *
  * Never 'auto-approve-off': main knows whether a console was started with auto-approval, not whether
  * somebody switched it off for one that would have had it.
