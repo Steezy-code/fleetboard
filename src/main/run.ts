@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import { loginEnv } from './env'
 import { dirs } from './paths'
+import { GUARDED, launch, launchOptions, programFile } from './platform'
 
 // One way to run a child process, and one answer to what git's environment and arguments must be.
 //
@@ -31,19 +32,31 @@ export interface RunOpts {
  * Run a command and resolve with what it did. Never rejects: every caller here wants the exit code,
  * and a non-zero exit is an answer rather than an exception. A failure with nothing on stderr still
  * gets a sentence, because "it failed" with an empty message is what makes these undiagnosable.
+ *
+ * `bin` may be a bare name: it is looked up on PATH and never in `cwd` (programFile).
  */
 export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut> {
   const { cwd, env, timeout = 20_000, maxBuffer = 16 * 1024 * 1024, input } = opts
+  const name = path.basename(bin)
+  const failed = (stderr: string): RunOut => ({ code: 1, stdout: '', stderr })
   return new Promise((resolve) => {
-    const child = execFile(bin, args, { cwd, env, timeout, maxBuffer }, (err: any, stdout, stderr) => {
+    const file = programFile(bin, env)
+    if (!file) return resolve(failed(`${name} is not installed`))
+    const done = (err: any, stdout: string, stderr: string) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0
       let se = String(stderr ?? '')
       if (err && !se.trim() && !String(stdout ?? '').trim()) {
-        const name = path.basename(bin)
         se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? `${name} is not installed` : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
-    })
+    }
+    let child: ChildProcess
+    try {
+      const l = launch(file, args, env)
+      child = execFile(l.file, l.args, { cwd, env, timeout, maxBuffer, ...launchOptions(l) }, done)
+    } catch (e: any) {
+      return resolve(failed(String(e?.message ?? e)))
+    }
     if (input != null) {
       child.stdin?.write(input)
       child.stdin?.end()
@@ -67,6 +80,7 @@ export async function gitEnv(): Promise<Record<string, string>> {
     GCM_INTERACTIVE: 'never',
     GIT_ASKPASS: '',
     SSH_ASKPASS: '',
+    ...GUARDED,
     ...HARDENED_CONFIG_ENV
   }
   // and ssh must not wait for a host key or a passphrase either
@@ -84,6 +98,7 @@ export async function ghEnv(): Promise<Record<string, string>> {
     GH_NO_UPDATE_NOTIFIER: '1',
     GH_SPINNER_DISABLED: '1',
     NO_COLOR: '1',
+    ...GUARDED,
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
     // gh runs git itself, without GIT_OPTS: the same switches reach it through the environment

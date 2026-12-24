@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import type { MainContext } from './context'
 import { loginEnv, shellPath } from './env'
-import { IS_WIN, killTree, launchOptions, oneShot } from './platform'
+import { IS_WIN, killTree, launchOptions, oneShot, withoutGuard } from './platform'
 import { stripAnsi } from '@shared/ansi'
 import { allowedPath, outsideMessage } from './roots'
 
@@ -79,7 +79,7 @@ export function runGoalCheck(cwd: string, command: string, timeoutMs = 15 * 60_0
     if (!command.trim()) return resolve({ code: null, tail: '', error: 'no command' })
     if (signal?.aborted) return resolve({ code: null, tail: '', error: 'stopped' })
     if (!fs.existsSync(cwd)) return resolve({ code: null, tail: '', error: `folder not found: ${cwd}` })
-    void loginEnv().catch(() => process.env as Record<string, string>).then((full) => {
+    void loginEnv().catch(() => withoutGuard({ ...process.env } as Record<string, string>)).then((full) => {
       const { env, withheld } = checkEnv(full)
       let out = ''
       const keep = (d: Buffer) => {

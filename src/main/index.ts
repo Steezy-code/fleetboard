@@ -1,3 +1,4 @@
+import './startup' // first: see there
 import * as recovery from './recovery'
 import { guardedIpc } from './ipc'
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, powerMonitor, protocol, session, shell, webContents } from 'electron'

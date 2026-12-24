@@ -48,7 +48,10 @@ const isFile = (p: string) => {
   }
 }
 
-/** Where an executable is, searched like a shell does: PATH, plus PATHEXT on Windows. */
+/**
+ * Where an executable is, as a full path, searched like a shell does: PATH, plus PATHEXT on Windows. A PATH
+ * entry that is not itself a full path (".", "bin") is skipped: it means whatever folder the caller is in.
+ */
 export function findExecutable(bin: string, env: Record<string, string | undefined>): string | null {
   const exts = pathExts(env)
   const hasExt = IS_WIN && exts.includes(path.extname(bin).toLowerCase())
@@ -57,11 +60,60 @@ export function findExecutable(bin: string, env: Record<string, string | undefin
     for (const c of candidates(bin)) if (isFile(c)) return path.resolve(c)
     return null
   }
-  for (const dir of pathOf(env).split(path.delimiter)) {
-    if (!dir) continue
-    for (const c of candidates(path.join(dir, bin))) if (isFile(c)) return c
+  for (const entry of pathOf(env).split(path.delimiter)) {
+    // Windows allows an entry in quotes
+    const dir = IS_WIN ? entry.replace(/"/g, '') : entry
+    if (!path.isAbsolute(dir)) continue
+    for (const c of candidates(path.resolve(dir, bin))) if (isFile(c)) return c
   }
   return null
+}
+
+const programs = new Map<string, string>()
+/**
+ * The file to start for a program named without a path. Given the bare name, Windows looks in the folder
+ * the program is to run in before it looks on PATH, and the app runs git and gh in worktrees and strangers'
+ * repositories: a git.exe there would run as Fleetboard. So the name is looked up here, on PATH alone.
+ * Null when it is not there: the bare name is never a fallback. POSIX looks only on PATH, and gets the name.
+ */
+export function programFile(bin: string, env: Record<string, string | undefined>): string | null {
+  if (!IS_WIN || /[\\/]/.test(bin)) return bin
+  const key = [bin, env.PATHEXT, pathOf(env)].join('\n')
+  const known = programs.get(key)
+  if (known && isFile(known)) return known
+  // what Windows can start itself first, wherever on PATH it is, as it does; then a .cmd (see launch)
+  const file = findExecutable(bin, { ...env, PATHEXT: '.COM;.EXE' }) ?? findExecutable(bin, env)
+  if (file) programs.set(key, file)
+  return file
+}
+
+/** One of Windows' own programs, by full path (see programFile). */
+export const systemProgram = (...rel: string[]) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', ...rel)
+
+/** The user's command processor. */
+const commandShell = (env: Record<string, string | undefined>) => [env.ComSpec, env.COMSPEC].find((p) => p && path.isAbsolute(p)) ?? systemProgram('cmd.exe')
+
+/**
+ * Set, it stops Windows looking for a program in the current folder: for everything the app starts for
+ * itself, in case one is ever started by its bare name. Not for the user's consoles and checks, where
+ * typing the name of a tool in the current folder is expected to run it (withoutGuard, in loginEnv).
+ */
+const LOOKUP_GUARD = 'NoDefaultCurrentDirectoryInExePath'
+/** For the environment of a program the app starts for itself. */
+export const GUARDED: Record<string, string> = IS_WIN ? { [LOOKUP_GUARD]: '1' } : {}
+
+let guarded = false
+/** Called once, before anything is started (startup.ts). One the user has set already is theirs, for their consoles too. */
+export function guardLookup() {
+  if (!IS_WIN || process.env[LOOKUP_GUARD] !== undefined) return
+  process.env[LOOKUP_GUARD] = '1'
+  guarded = true
+}
+
+/** The app's environment as the user's own programs get it: without what guardLookup added. */
+export function withoutGuard(env: Record<string, string>): Record<string, string> {
+  if (guarded) for (const k of Object.keys(env)) if (k.toLowerCase() === LOOKUP_GUARD.toLowerCase()) delete env[k]
+  return env
 }
 
 // ---------------------------------------------------------------- starting executables
@@ -145,7 +197,8 @@ export function launch(file: string, args: string[], env: Record<string, string 
   if (target && !target.node) return { file: target.file, args }
   if (target) {
     const local = path.join(path.dirname(file), 'node.exe')
-    const node = fs.existsSync(local) ? local : (findExecutable('node', env) ?? 'node')
+    const node = fs.existsSync(local) ? local : programFile('node', env)
+    if (!node) throw Object.assign(new Error(`${path.basename(file, path.extname(file))} runs with Node, and node was not found on your PATH.`), { code: 'ENOENT' })
     return { file: node, args: [target.file, ...args] }
   }
   const ext = path.extname(file).toLowerCase()
@@ -154,9 +207,8 @@ export function launch(file: string, args: string[], env: Record<string, string 
     throw new Error(`${name} starts through a ${ext} file whose path has a character Windows could change on the way. Move or reinstall ${name} into a folder named with plain letters and digits to run it from here.`)
   if (!args.every((a) => PLAIN.test(a)))
     throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
-  const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
   const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
-  return { file: comspec, args: [line], line }
+  return { file: commandShell(env), args: [line], line }
 }
 
 /**
@@ -204,7 +256,7 @@ let winShell: string | null = null
 /** The shell a console runs: $SHELL on POSIX; PowerShell 7 if installed, else Windows PowerShell. */
 export function defaultShell(env: Record<string, string | undefined> = process.env): string {
   if (!IS_WIN) return process.env.SHELL || '/bin/bash'
-  winShell ??= findExecutable('pwsh', env) ?? findExecutable('powershell', env) ?? (env.ComSpec || 'cmd.exe')
+  winShell ??= findExecutable('pwsh', env) ?? findExecutable('powershell', env) ?? commandShell(env)
   return winShell
 }
 
@@ -225,8 +277,7 @@ export function shellCommandArgs(shell: string, command: string): string[] {
 /** Run a command line and exit (goal checks): [file, args]. */
 export function oneShot(command: string, env: Record<string, string | undefined> = process.env): Launch {
   if (!IS_WIN) return { file: defaultShell(env), args: ['-lc', command] }
-  const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
-  return { file: comspec, args: ['/d', '/s', '/c', `"${command}"`] }
+  return { file: commandShell(env), args: ['/d', '/s', '/c', `"${command}"`] }
 }
 
 // ---------------------------------------------------------------- ending processes
@@ -239,7 +290,7 @@ export function killTree(pid: number | undefined, signal: NodeJS.Signals = 'SIGK
   if (!pid) return
   if (IS_WIN) {
     try {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+      execFile(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
     } catch {
       /* gone */
     }
@@ -261,7 +312,7 @@ export function killTreeSync(pid: number | undefined) {
   if (!pid) return
   if (!IS_WIN) return killTree(pid)
   try {
-    execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 })
+    execFileSync(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 })
   } catch {
     /* gone */
   }
