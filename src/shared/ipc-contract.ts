@@ -1,5 +1,5 @@
 import type { FleetReady } from './fleet'
-import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
+import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, JournalEntry, JournalQuery, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
@@ -37,6 +37,7 @@ export interface IpcContract {
   'fs:mkdir': { args: [path: string]; result: unknown }
   'fs:stat': { args: [path: string]; result: FileStat | null }
   'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
+  'journal:read': { args: [query?: JournalQuery]; result: JournalEntry[] }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
@@ -90,7 +91,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'git:status',
   'journal:append',
   'journal:dir',
-  'journal:read',
   'knowledge:read',
   'profiles:create',
   'profiles:default',

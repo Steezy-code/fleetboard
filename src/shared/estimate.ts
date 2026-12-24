@@ -2,15 +2,16 @@
 // writes a record per merged team, the plan card shows this. It is only ever a line of text: nothing
 // waits on it, and with too little to go on there is no line.
 
-/** one finished team; `tokens` as shared/spend.ts bills them (cache reads left out) */
+/** one finished team; `tokens` as shared/spend.ts bills them (cache reads left out), null when not known */
 export interface PastTeam {
   tasks: number
-  tokens: number
+  tokens: number | null
   ms: number
 }
 
 export interface Estimate {
-  tokens: [low: number, high: number]
+  /** null when too few of the teams had a token count */
+  tokens: [low: number, high: number] | null
   ms: [low: number, high: number]
   /** how many past teams it was made from */
   basedOn: number
@@ -36,27 +37,34 @@ export function percentile(values: number[], p: number): number {
 /**
  * The middle half (25th to 75th percentile) of what a task cost in past teams, times this plan's
  * tasks. `history` is newest first. A team with no tasks has no cost per task, so it is ignored.
+ *
+ * With enough teams whose tokens are known, both figures come from those teams, so that the one number
+ * of teams on the line is true of both. With fewer, the time alone, from every team.
  */
 export function estimate(history: PastTeam[], tasks: number): Estimate | null {
-  const teams = history.filter((t) => t.tasks > 0).slice(0, MAX_TEAMS)
+  const timed = history.filter((t) => t.tasks > 0)
+  const known = timed.filter((t) => t.tokens !== null)
+  const withTokens = known.length >= MIN_TEAMS
+  const teams = (withTokens ? known : timed).slice(0, MAX_TEAMS)
   if (teams.length < MIN_TEAMS || !(tasks > 0)) return null
   const range = (of: (t: PastTeam) => number): [number, number] => {
     const perTask = teams.map((t) => of(t) / t.tasks)
     return [percentile(perTask, 0.25) * tasks, percentile(perTask, 0.75) * tasks]
   }
-  return { tokens: range((t) => t.tokens), ms: range((t) => t.ms), basedOn: teams.length }
+  return { tokens: withTokens ? range((t) => t.tokens!) : null, ms: range((t) => t.ms), basedOn: teams.length }
 }
 
 /**
- * The teams in a list of Night log entries, in its order. One whose tokens are not known is left out
- * altogether, its time too: the card names one number of teams, which has to be true of both figures.
+ * The teams in a list of Night log entries, in its order. A team that planned more than once, or was
+ * sent back to work after a Ready card, is left out: what it cost is not the cost of the tasks in its
+ * last plan, which are the only ones recorded.
  */
 export function pastTeams(entries: { kind: string; detail?: Record<string, unknown> }[]): PastTeam[] {
   const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
   return entries.flatMap(({ kind, detail }) => {
     if (kind !== 'team' || !detail) return []
-    const { tasks, tokens, ms } = detail
-    return count(tasks) && count(tokens) && count(ms) ? [{ tasks, tokens, ms }] : []
+    const { tasks, tokens, ms, plans, cards } = detail
+    return plans === 1 && cards === 1 && count(tasks) && (tokens === null || count(tokens)) && count(ms) ? [{ tasks, tokens, ms }] : []
   })
 }
 
@@ -84,5 +92,14 @@ function minuteRange(ms: [number, number]): string {
   return a === b ? `${a}` : `${a}–${b}`
 }
 
-/** "Likely 1.2–2.0M tokens, 20–35 min (from your last 5 teams)" */
-export const estimateLabel = (e: Estimate) => `Likely ${tokenRange(e.tokens)} tokens, ${minuteRange(e.ms)} min (from your last ${e.basedOn} teams)`
+/** "Likely 1.2–2.0M tokens, 20–35 min (from your last 5 teams)", or without the tokens */
+export const estimateLabel = (e: Estimate) => `Likely ${e.tokens ? `${tokenRange(e.tokens)} tokens, ` : ''}${minuteRange(e.ms)} min (from your last ${e.basedOn} teams)`
+
+/** What the line leaves out: which teams it means, what its time covers, and why there are no tokens. */
+export const estimateNote = (e: Estimate) =>
+  [
+    `An estimate, from teams merged from their Ready card in the last 30 days, in any project, that planned once and finished once${e.tokens ? ', and whose tokens are known' : ''}.`,
+    'It is the middle half of what those teams took per task, times the tasks in this plan, as if tasks run one after another.',
+    'Time runs from the start to the Ready card, including waits for you.',
+    e.tokens ? 'Cache reads are not counted.' : 'Tokens are not shown: fewer than three of those teams had token counts Fleetboard could read.'
+  ].join(' ')

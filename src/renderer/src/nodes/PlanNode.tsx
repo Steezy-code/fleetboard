@@ -6,7 +6,7 @@ import { useApp } from '../state/store'
 import { invoke, request } from '../lib/api'
 import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
-import { estimate, estimateLabel, pastTeams, type PastTeam } from '@shared/estimate'
+import { estimate, estimateLabel, estimateNote, pastTeams, type PastTeam } from '@shared/estimate'
 import type { FleetState } from '@shared/fleet'
 
 const ICON = {
@@ -82,7 +82,9 @@ function Likely({ tasks }: { tasks: number }) {
   const [teams, setTeams] = useState<PastTeam[]>([])
   useEffect(() => {
     let alive = true
-    invoke<Parameters<typeof pastTeams>[0]>('journal:read', { days: 30, limit: 5000, kind: 'team' }).then(
+    // ponytail: main reads up to 30 days of journal files synchronously each time a plan card mounts,
+    // each file at most 2 MB; keep the team records in a file of their own if that is ever felt
+    request('journal:read', { days: 30, limit: 5000, kind: 'team' }).then(
       (entries) => alive && setTeams(pastTeams(entries)),
       () => undefined
     )
@@ -91,7 +93,7 @@ function Likely({ tasks }: { tasks: number }) {
   const e = estimate(teams, tasks)
   if (!e) return null
   return (
-    <div className="plan-meta" title="An estimate: what the middle half of your past teams took per task, times the tasks in this plan. Cache reads are not counted.">
+    <div className="plan-meta" title={estimateNote(e)}>
       <span className="plan-est">Estimate</span>
       <span>{estimateLabel(e)}</span>
     </div>

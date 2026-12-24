@@ -30,7 +30,7 @@ test('every invoke channel is typed, or one of the frozen legacy ones: a new cha
   for (const c of UNTYPED_CHANNELS) assert.ok(!typed.has(c), `${c} is typed now: take it off UNTYPED_CHANNELS`)
   for (const c of UNTYPED_CHANNELS) assert.ok((INVOKE_CHANNELS as readonly string[]).includes(c), `${c} is no channel any more: take it off UNTYPED_CHANNELS`)
   // the list only shrinks
-  assert.ok(UNTYPED_CHANNELS.length <= 81, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
+  assert.ok(UNTYPED_CHANNELS.length <= 80, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
 })
 
 test('a typed channel is called through request(), not invoke()', () => {

@@ -3,10 +3,10 @@
 // about when it says nothing.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { estimate, estimateLabel, percentile, pastTeams } from '../../src/shared/estimate'
+import { estimate, estimateLabel, estimateNote, percentile, pastTeams } from '../../src/shared/estimate'
 
 const MIN = 60_000
-const team = (tasks: number, tokens: number, min: number) => ({ tasks, tokens, ms: min * MIN })
+const team = (tasks: number, tokens: number | null, min: number) => ({ tasks, tokens, ms: min * MIN })
 // per task: 100K 200K 300K 400K 500K tokens and 4 5 6 8 20 minutes, whatever each team's size
 const FIVE = [team(2, 600_000, 12), team(1, 100_000, 5), team(4, 2_000_000, 16), team(3, 600_000, 60), team(2, 800_000, 16)]
 
@@ -22,7 +22,8 @@ test('percentiles interpolate between the closest ranks, as PERCENTILE.INC does'
 test('fewer than three past teams is no estimate', () => {
   assert.equal(estimate([], 3), null)
   assert.equal(estimate(FIVE.slice(0, 2), 3), null)
-  assert.notEqual(estimate(FIVE.slice(0, 3), 3), null)
+  // per task: 300K 100K 500K tokens and 6 5 4 minutes
+  assert.deepEqual(estimate(FIVE.slice(0, 3), 3), { tokens: [600_000, 1_200_000], ms: [13.5 * MIN, 16.5 * MIN], basedOn: 3 })
 })
 
 test('the range is the middle half of what a task cost, times the tasks in the plan', () => {
@@ -43,6 +44,35 @@ test('only the 20 most recent teams count', () => {
   assert.deepEqual(estimate([...recent, ...old], 1), { tokens: [100_000, 100_000], ms: [10 * MIN, 10 * MIN], basedOn: 20 })
 })
 
+test('with too few token counts the time is still estimated, from every team that has one', () => {
+  // two known and one unknown: time only, from all three (6 5 4 minutes a task)
+  const mixed = [team(2, 600_000, 12), team(1, null, 5), team(4, 2_000_000, 16)]
+  assert.deepEqual(estimate(mixed, 2), { tokens: null, ms: [9 * MIN, 11 * MIN], basedOn: 3 })
+  assert.equal(estimateLabel(estimate(mixed, 2)!), 'Likely 9–11 min (from your last 3 teams)')
+  assert.equal(estimate(mixed.slice(0, 2), 2), null, 'two teams are too few for a time as well')
+})
+
+test('with three token counts both figures come from those teams alone', () => {
+  // three known and two unknown: the unknown teams' 900 minutes are in neither figure, nor in N
+  const mixed = [team(1, null, 900), ...FIVE.slice(0, 3), team(1, null, 900)]
+  assert.deepEqual(estimate(mixed, 3), estimate(FIVE.slice(0, 3), 3))
+  assert.equal(estimateLabel(estimate(mixed, 3)!), 'Likely 600K–1.2M tokens, 14–17 min (from your last 3 teams)')
+})
+
+test('the note says what the line in front of it was made from', () => {
+  const full = estimateNote(estimate(FIVE, 1)!)
+  const timeOnly = estimateNote(estimate([team(2, 600_000, 12), team(1, null, 5), team(4, null, 16)], 1)!)
+  for (const n of [full, timeOnly]) {
+    assert.match(n, /merged from their Ready card in the last 30 days, in any project/)
+    assert.match(n, /including waits for you/)
+    assert.match(n, /one after another/)
+  }
+  assert.match(full, /whose tokens are known/)
+  assert.match(full, /Cache reads are not counted/)
+  assert.doesNotMatch(timeOnly, /whose tokens are known|Cache reads/, 'neither is true of a time-only line')
+  assert.match(timeOnly, /Tokens are not shown: fewer than three of those teams had token counts Fleetboard could read/)
+})
+
 const label = (tokens: [number, number], min: [number, number], basedOn = 5) => estimateLabel({ tokens, ms: [min[0] * MIN, min[1] * MIN], basedOn })
 
 test('the line on the plan card', () => {
@@ -58,13 +88,17 @@ test('one number when both ends round to the same', () => {
   assert.equal(label([1_210_000, 1_240_000], [0.1, 0.2]), 'Likely 1.2M tokens, 1 min (from your last 5 teams)', 'never "0 min"')
 })
 
-test('past teams come from their records, and one whose tokens are not known is left out', () => {
-  const rec = (detail: unknown) => ({ kind: 'team', detail })
+test('past teams come from their records: one plan and one Ready card, or its cost is not that of its tasks', () => {
+  const rec = (detail: object | undefined) => ({ kind: 'team', detail: detail && { plans: 1, cards: 1, ...detail } })
   assert.deepEqual(
     pastTeams([
       rec({ tasks: 2, tokens: 100, ms: 5 }),
       rec({ tasks: 2, tokens: null, ms: 5, unknown: ['codex'] }),
-      { kind: 'fleet.merge', detail: { tasks: 1, tokens: 1, ms: 1 } },
+      { kind: 'fleet.merge', detail: { tasks: 1, tokens: 1, ms: 1, plans: 1, cards: 1 } },
+      rec({ tasks: 1, tokens: 1, ms: 1, plans: 2 }),
+      rec({ tasks: 1, tokens: 1, ms: 1, cards: 2 }),
+      rec({ tasks: 1, tokens: 1, ms: 1, plans: undefined }),
+      rec({ tasks: 1, tokens: '1', ms: 1 }),
       rec({ tasks: '2', tokens: 100, ms: 5 }),
       rec({ tasks: 2, tokens: 100, ms: -5 }),
       rec(undefined),
@@ -72,6 +106,7 @@ test('past teams come from their records, and one whose tokens are not known is 
     ] as never),
     [
       { tasks: 2, tokens: 100, ms: 5 },
+      { tasks: 2, tokens: null, ms: 5 },
       { tasks: 3, tokens: 300, ms: 9 }
     ]
   )

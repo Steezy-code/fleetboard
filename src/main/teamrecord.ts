@@ -13,18 +13,23 @@ import { spentIn } from './usage'
  * Record a team that has just been merged. Everything about the team is read before the first await:
  * the caller takes it apart straight after, and does not wait for this. Never throws.
  *
- * Its time runs from the Lead's start to the Ready card, the clock the plan card shows: how long the
- * card then waited to be merged is the user's time. Its tokens are the sum over its members' own
- * worktrees, which no other team uses, so everything logged there is this team's. Only Claude Code's
- * logs say which folder they belong to (usage.ts spentIn); with any other CLI on the team, or a member
- * whose log is not found, the total is not known, and the record says so rather than give the part
- * that is.
+ * Its time is wall clock from the Lead's start to the Ready card, as on the plan card: waits for the
+ * user on the way (prompts, questions, pauses, the app closed) are in it, only the wait for the merge
+ * is not. Its tokens are the sum over its members' own worktrees, which no other team uses, so
+ * everything logged there is this team's. Only Claude Code's logs say which folder they belong to
+ * (usage.ts spentIn); with any other CLI on the team, or a member whose log is not found, the total is
+ * not known, and the record says so rather than give the part that is. A member whose console could
+ * not be started spent nothing.
+ *
+ * Tasks are the last plan's, while time and tokens are the whole team's: they belong together only
+ * for a team that planned once and made one Ready card, so both are counted here (estimate.ts pastTeams).
  */
 export async function recordTeam(s: FleetState, lead: FleetMember): Promise<void> {
   const { projectId, projectPath } = s
   const tasks = s.tasks.length
+  const { plans = 0, cards = 0 } = lead
   const ms = (s.ready?.at ?? Date.now()) - lead.createdAt
-  const crew = [lead, ...Object.values(s.members).filter((m) => m.leadId === lead.id)].map(({ agentId, cwd }) => ({ agentId, cwd }))
+  const crew = [lead, ...Object.values(s.members).filter((m) => m.leadId === lead.id && !m.neverRan)].map(({ agentId, cwd }) => ({ agentId, cwd }))
   try {
     let unknown = crew.filter((m) => m.agentId !== 'claude').map((m) => m.agentId)
     let tokens: number | null = null
@@ -36,11 +41,12 @@ export async function recordTeam(s: FleetState, lead: FleetMember): Promise<void
     }
     unknown = [...new Set(unknown)]
     const cost = tokens === null ? `tokens unknown (${unknown.join(', ')})` : `${shortTokens(tokens)} tokens`
+    const again = [plans > 1 ? `planned ${plans} times` : '', cards > 1 ? `${cards} Ready cards` : '']
     journal({
       kind: 'team',
-      text: `Team finished · ${tasks} task${tasks === 1 ? '' : 's'} · ${span(minutes(ms))} · ${cost}`,
+      text: ['Team finished', `${tasks} task${tasks === 1 ? '' : 's'}`, span(minutes(ms)), cost, ...again].filter(Boolean).join(' · '),
       project: projectPath,
-      detail: { projectId, tasks, tokens, ms, unknown }
+      detail: { projectId, tasks, tokens, ms, unknown, plans, cards }
     })
   } catch (e) {
     logError('fleet', e)

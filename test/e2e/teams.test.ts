@@ -96,7 +96,7 @@ test('the plan card says what past teams suggest it will take, once there are th
     if (USERPROFILE) process.env.USERPROFILE = USERPROFILE
   }
   const projectId = await app.openProject(repo)
-  const past = (tokens: number, min: number) => app!.invoke('journal:append', { kind: 'team', text: 'Team finished', detail: { tasks: 1, tokens, ms: min * 60_000 } })
+  const past = (tokens: number | null, min: number) => app!.invoke('journal:append', { kind: 'team', text: 'Team finished', detail: { tasks: 1, tokens, ms: min * 60_000, plans: 1, cards: 1 } })
   const card = () => app!.eval(() => [...document.querySelectorAll('.plan-body')].map((e) => (e as HTMLElement).innerText).join('\n'))
   // the Lead's tools, called as it would call them
   const startLead = async (nth: number) => {
@@ -126,7 +126,7 @@ test('the plan card says what past teams suggest it will take, once there are th
   const [record] = await app.waitFor(async () => ((await teams()).length === 3 ? teams() : null), { label: 'the merged team is recorded' })
   assert.equal(record.detail.tasks, 2)
   assert.ok(record.detail.ms > 0)
-  // the scripted agent writes no usage log, so its tokens are unknown and it must not count
+  // the scripted agent writes no usage log, so its tokens are unknown: only its time counts
   assert.equal(record.detail.tokens, null, record.text)
 
   await past(900_000, 20)

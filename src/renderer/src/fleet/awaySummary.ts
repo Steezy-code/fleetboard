@@ -1,17 +1,10 @@
 import type { FleetState } from '@shared/fleet'
+import type { JournalEntry } from '@shared/types'
 
 // What happened while you were away, in a handful of lines: the card on top of the Inbox when you
 // come back (away.ts). Read from the Night log (main/journal.ts) and the team's own record, so it
 // says only what was recorded — finished work and questions first, then what was decided for you,
 // then the background noise. The full night is one click further, in the Night log drawer.
-
-export interface JournalLine {
-  at: number
-  kind: string
-  text: string
-  project?: string
-  detail?: Record<string, unknown>
-}
 
 const MAX_LINES = 6
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
@@ -26,7 +19,7 @@ function reported(fleet: FleetState, since: number): string | null {
 }
 
 /** "3 by your team rules, 1 from your phone" */
-function answeredBy(entries: JournalLine[]): string | null {
+function answeredBy(entries: JournalEntry[]): string | null {
   const answers = entries.filter((e) => e.kind === 'prompt.answer' && e.detail?.by !== 'you, on the board')
   if (!answers.length) return null
   const by = new Map<string, number>()
@@ -37,7 +30,7 @@ function answeredBy(entries: JournalLine[]): string | null {
   return `${plural(answers.length, 'prompt')} answered for you: ${[...by].map(([who, n]) => `${n} ${who}`).join(', ')}`
 }
 
-export function awaySummary({ since, entries, fleet }: { since: number; entries: JournalLine[]; fleet: FleetState | null | undefined }): string[] {
+export function awaySummary({ since, entries, fleet }: { since: number; entries: JournalEntry[]; fleet: FleetState | null | undefined }): string[] {
   const lines: string[] = []
   const after = entries.filter((e) => e.at >= since)
   const of = (kind: string) => after.filter((e) => e.kind === kind)

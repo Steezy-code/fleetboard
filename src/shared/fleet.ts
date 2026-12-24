@@ -29,6 +29,11 @@ export interface FleetMember {
   diff?: LiveDiff
   /** a Lead's: the commit its integration branch started from, what Ready's counts and fleet:diff are measured against */
   base?: string
+  /** a Lead's: how many times it has set the plan, and how many Ready cards it has made (main/teamrecord.ts) */
+  plans?: number
+  cards?: number
+  /** its console could not be started, so nothing ever ran in it */
+  neverRan?: boolean
 }
 
 export interface FleetTask {

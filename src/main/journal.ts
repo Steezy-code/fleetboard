@@ -4,6 +4,7 @@ import type { MainContext } from './context'
 import { dirs } from './paths'
 import { logError } from './errors'
 import { dayKey } from '@shared/time'
+import type { JournalEntry, JournalQuery } from '@shared/types'
 
 // What happened while nobody was watching.
 //
@@ -18,16 +19,6 @@ import { dayKey } from '@shared/time'
 //
 // Shaped after errors.ts, which is the same problem solved for stray errors: append, cap, rotate, and
 // never let a failure to write stop the thing being recorded.
-
-export interface JournalEntry {
-  at: number
-  /** area.event, e.g. loop.fire, prompt.answer, guard.ceiling */
-  kind: string
-  /** one line, for a person reading the night back */
-  text: string
-  project?: string
-  detail?: Record<string, unknown>
-}
 
 const DIR = path.join(dirs.root, 'journal')
 const MAX_BYTES = 2 * 1024 * 1024
@@ -131,7 +122,7 @@ export function append(entry: Omit<JournalEntry, 'at'> & { at?: number }): void 
 }
 
 /** The most recent entries, newest first; with `kind`, only those of that kind. */
-export function read(opts: { days?: number; limit?: number; kind?: string } = {}): JournalEntry[] {
+export function read(opts: JournalQuery = {}): JournalEntry[] {
   const days = Math.max(1, Math.min(KEEP_DAYS, opts.days ?? 3))
   const limit = Math.max(1, Math.min(5000, opts.limit ?? 500))
   // looked for in the line before it is parsed: a rare kind is read for over many days of others
@@ -162,7 +153,7 @@ export function read(opts: { days?: number; limit?: number; kind?: string } = {}
 
 export function register(ctx: MainContext) {
   ctx.ipc.handle('journal:append', (_e, entry: Omit<JournalEntry, 'at'>) => append(entry))
-  ctx.ipc.handle('journal:read', (_e, opts?: { days?: number; limit?: number; kind?: string }) => read(opts ?? {}))
+  ctx.ipc.handle('journal:read', (_e, opts?: JournalQuery) => read(opts ?? {}))
   ctx.ipc.handle('journal:dir', () => DIR)
 
   // a console starting and ending is the frame everything else sits in

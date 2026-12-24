@@ -922,6 +922,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const estimate = estimateOf(estimates[i])
         return { id: uid('t'), title: String(t), status: 'todo', ...(estimate ? { estimate } : {}) }
       })
+      m.plans = (m.plans ?? 0) + 1
       ctx.emit('fleet:plan', { leadId: m.id })
       changed(s)
       return text(`Plan shown on the board:\n${s.tasks.map((t, i) => `${i + 1}. ${t.title} (id ${t.id})`).join('\n')}`)
@@ -989,6 +990,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         // its CLI could not start (not installed, a bad path): a member left "working" with no console
         // held a worker slot and its worktree for good, and nothing would ever report for it
         if (ref) delete ref.owner
+        w.neverRan = true
         await dismiss(s, w, 'merged')
         changed(s)
         return fail(`${w.name} could not start: ${String(e?.message ?? e).slice(0, 300)}`)
@@ -1157,6 +1159,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
         s.ready.evidence = { command: s.check.command, run: { ...observed } }
       }
+      m.cards = (m.cards ?? 0) + 1
       m.status = 'reported'
       changed(s)
       ctx.emit('fleet:ready', s.ready)
