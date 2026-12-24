@@ -31,6 +31,7 @@ const DEFINES = [
   'justfile',
   'Justfile',
   'Taskfile.yml',
+  'Taskfile.yaml',
   'pyproject.toml',
   'setup.cfg',
   'setup.py',
@@ -47,7 +48,7 @@ const DEFINES = [
   'tsconfig.json'
 ]
 /** and the runners' own config files, whatever their extension */
-const RUNNER_CONFIG = /^(vitest|vite|jest|playwright|webpack|rollup|babel|karma|mocha|ava|cypress|eslint|tsup|turbo|nx)\.config\.[cm]?[jt]s$|^\.mocharc(\.[a-z]+)?$|^\.babelrc(\.[a-z]+)?$|^(turbo|nx|lerna)\.json$/
+const RUNNER_CONFIG = /^(vitest|vite|jest|playwright|webpack|rollup|babel|karma|mocha|ava|cypress|eslint|tsup|turbo|nx)\.config\.[cm]?[jt]s$|^\.mocharc(\.[a-z]+)?$|^\.babelrc(\.[a-z]+)?$|^\.eslintrc(\.[a-z]+)?$|^vitest\.workspace\.([cm]?[jt]s|json)$|^(turbo|nx|lerna)\.json$/
 
 /** The most that is read of a folder's definition files together, since the app waits while it is: a folder with more matches nothing. */
 const MAX_TOTAL = 64 * 1024 * 1024
