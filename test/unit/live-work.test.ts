@@ -276,10 +276,11 @@ test('a passing check leaves one receipt: what ran, on which commit, and how it 
   const { at, project, text, detail } = all[0]!
   assert.equal(at, run.at)
   assert.equal(project, team.projectPath, 'the project as every other entry names it')
-  const { ms, withheld, ...rest } = detail as { ms: number; withheld: string[] }
+  const { ms, withheld, withheldCount, ...rest } = detail as { ms: number; withheld: string[]; withheldCount: number }
   assert.deepEqual(rest, { projectId: team.projectId, command: 'node pass.js', cwd, head, code: 0, verdict: 'passed' })
   assert.ok(ms > 0)
   assert.deepEqual(withheld, run.withheld)
+  assert.equal(withheldCount, withheld.length)
   assert.ok(withheld.includes('GH_TOKEN'))
   assert.ok(text.startsWith(`Check passed · node pass.js · ${head.slice(0, 7)} · `), text)
   assert.match(text, / s · ran without \d+ variables?$/)
@@ -292,6 +293,8 @@ test('a failing check is a failed receipt, and nothing it printed is in the jour
   assert.match(run.tail ?? '', new RegExp(MARKER))
   const all = await receipts(team.projectId)
   assert.deepEqual(all.map((e) => [e.detail?.verdict, e.detail?.code]), [['failed', 3]])
+  assert.equal('reason' in all[0]!.detail!, false, 'its exit code says it')
+  assert.ok(all[0]!.text.startsWith('Check failed · node fail.js · '), all[0]!.text)
   const dir = path.join(sandbox, 'home', 'journal')
   const written = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('')
   assert.ok(written.includes(head), 'the file the receipts are in')
@@ -304,7 +307,18 @@ test('a check of a worktree with uncommitted work is unverified, whatever it exi
   const { cwd, head, team } = checkedRepo('dirty')
   fs.writeFileSync(path.join(cwd, 'stray.txt'), 'x')
   await observeCheck(team, cwd, 'node pass.js', head)
-  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.code, e.detail?.head]), [['unverified', 0, head]])
+  const all = await receipts(team.projectId)
+  assert.deepEqual(all.map((e) => [e.detail?.verdict, e.detail?.reason, e.detail?.code, e.detail?.head]), [['unverified', 'uncommitted changes', 0, head]])
+  assert.ok(all[0]!.text.startsWith('Check unverified: uncommitted changes · node pass.js · '), all[0]!.text)
+})
+
+test('a check that ends on another commit than the one it was for says so', async () => {
+  const { observeCheck } = await import('../../src/main/live')
+  const { cwd, team } = checkedRepo('moved')
+  await observeCheck(team, cwd, 'node pass.js', 'a'.repeat(40))
+  const all = await receipts(team.projectId)
+  assert.deepEqual(all.map((e) => [e.detail?.verdict, e.detail?.reason]), [['unverified', 'different commit']])
+  assert.ok(all[0]!.text.startsWith('Check unverified: different commit · node pass.js · aaaaaaa · '), all[0]!.text)
 })
 
 test('a stopped check has no exit code, and is neither a pass nor a failure', async () => {
@@ -317,7 +331,7 @@ test('a stopped check has no exit code, and is neither a pass nor a failure', as
   ac.abort()
   assert.ok(fs.existsSync(started), 'it was running when it was stopped')
   await p
-  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.code]), [['unverified', null]])
+  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.reason, e.detail?.code]), [['unverified', 'stopped', null]])
 })
 
 test('the charter’s check, run for a team, leaves one receipt too', async () => {

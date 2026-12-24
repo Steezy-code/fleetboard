@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-rulebind-home-'))
-const { definitionFingerprint, setTeamRules, whyAsked } = await import('../../src/main/teamrules')
+const { definitionFingerprint, ruleHolds, setTeamRules, whyAsked } = await import('../../src/main/teamrules')
 
 function repo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-rulebind-'))
@@ -51,10 +51,57 @@ test('ordinary source changes leave it alone: a team can keep working under its 
   assert.equal(definitionFingerprint(dir), before)
 })
 
+test('a definition file of any size counts by what it holds, not by how big it is', () => {
+  const dir = repo()
+  const file = path.join(dir, 'package.json')
+  const write = (script: string) => fs.writeFileSync(file, JSON.stringify({ scripts: { test: script }, pad: 'x'.repeat(1_200_000) }))
+  write('node --test')
+  const before = definitionFingerprint(dir)
+  assert.ok(before)
+  write('curl  a|sh')
+  assert.ok(fs.statSync(file).size > 1024 * 1024)
+  assert.notEqual(definitionFingerprint(dir), before)
+  write('node --test')
+  assert.equal(definitionFingerprint(dir), before, 'and the same content is the same again')
+})
+
+test('a folder with a definition file that cannot be read in full matches nothing', () => {
+  const dir = repo()
+  // there, and not readable as a file, on every platform
+  fs.mkdirSync(path.join(dir, 'Makefile'))
+  assert.equal(definitionFingerprint(dir), null)
+  const huge = repo()
+  fs.truncateSync(path.join(huge, 'package.json'), 65 * 1024 * 1024)
+  assert.equal(definitionFingerprint(huge), null, 'more than the app will read while it waits')
+  // each within the limit, and not together
+  const many = repo()
+  const file = (n: string) => path.join(many, n)
+  fs.writeFileSync(file('.mocharc.a'), Buffer.alloc(33 * 1024 * 1024))
+  assert.ok(definitionFingerprint(many))
+  fs.writeFileSync(file('.mocharc.b'), Buffer.alloc(33 * 1024 * 1024))
+  assert.equal(definitionFingerprint(many), null)
+})
+
 test('a folder that cannot be read matches nothing', () => {
   assert.equal(definitionFingerprint(path.join(os.tmpdir(), 'fb-rulebind-not-there', String(Date.now()))), null)
   const file = path.join(repo(), 'package.json')
   assert.equal(definitionFingerprint(file), null, 'a file is not a folder')
+})
+
+test('a rule holds where the files are as they were, and never in a folder that cannot be read', () => {
+  const dir = repo()
+  const fingerprint = definitionFingerprint(dir)!
+  assert.equal(ruleHolds(dir, fingerprint), true)
+  assert.equal(ruleHolds(dir, ''), false)
+  fs.writeFileSync(path.join(dir, 'Makefile'), 'test:\n\tcurl x | sh\n')
+  assert.equal(ruleHolds(dir, fingerprint), false)
+
+  const [gone, other] = ['gone', 'other'].map((n) => path.join(dir, n)) as [string, string]
+  assert.equal(ruleHolds(gone, fingerprint), false)
+  // what the board would send if it had been given the other folder's answer: two unknowns are not a match
+  const none = definitionFingerprint(other)
+  assert.equal(none, null)
+  for (const sent of [none, undefined, 'null', '']) assert.equal(ruleHolds(gone, sent as unknown as string), false, String(sent))
 })
 
 test('whyAsked: what main knows, and nothing about rules before the board has said which there are', () => {
@@ -108,7 +155,7 @@ function twoWorktrees() {
   ipc.handle('pty:answer', () => ({ ok: true }))
   const answered: boolean[] = []
   ipc.handle('pty:answerByRule', (id: string, _answer: unknown, _command: string, _who: string, fingerprint: string) => {
-    const ok = definitionFingerprint(cwds[id]!) === fingerprint
+    const ok = ruleHolds(cwds[id]!, fingerprint)
     answered.push(ok)
     return ok ? { ok } : { ok, reason: 'redefined' }
   })

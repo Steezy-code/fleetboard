@@ -69,23 +69,46 @@ export function findExecutable(bin: string, env: Record<string, string | undefin
 export interface Launch {
   file: string
   args: string[]
+  /** cmd.exe's arguments as the one line it must be given, with nothing quoted again. `args` is then this line alone. */
+  line?: string
 }
 
+const SHIM_HEAD = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0']
+const SHIM_NODE = ['IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"', ') ELSE (', 'SET "_prog=node"', 'SET PATHEXT=%PATHEXT:;.JS;=;%', ')']
+
 /**
- * npm's Windows wrapper (claude.cmd, gemini.cmd…) ends in `"%_prog%" "%dp0%\node_modules\…\cli.js" %*`:
- * the script it runs with node. Null when the file is not such a wrapper.
+ * What npm's Windows wrapper runs, and whether with node. Its last line is one of
+ *   "%_prog%"  "%dp0%\node_modules\…\cli.js" %*    a script, with or without .js
+ *   "%dp0%\node_modules\…\claude.exe"   %*         a program
+ * Null when the file is not such a wrapper, or what it names is not a file.
+ *
+ * A .js file is taken from any wrapper that names one this way (pnpm's does, by %~dp0), wherever the file
+ * is: a project's node_modules\.bin and pnpm's global bin both name a script beside their own folder.
+ * The other two only from a file that is npm's line for line, since a wrapper of someone's own may set
+ * things up first, which starting the program skips; and only when the file is inside the wrapper's own
+ * folder, where npm puts it.
  */
-export function shimScript(cmdFile: string): string | null {
+export function shimTarget(cmdFile: string): { file: string; node: boolean } | null {
   let text: string
   try {
     text = fs.readFileSync(cmdFile, 'utf8')
   } catch {
     return null
   }
-  const rel = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const last = lines.pop() ?? ''
+  const npms = (...head: string[]) => lines.join('\n') === head.join('\n')
+  const js = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const exe = npms(...SHIM_HEAD) ? /^"%dp0%\\([^"%]+\.exe)"\s+%\*$/i.exec(last)?.[1] : undefined
+  const bare = npms(...SHIM_HEAD, ...SHIM_NODE) ? /& "%_prog%"\s+"%dp0%\\([^"%]*?[^"%.\\/]+)"\s+%\*$/.exec(last)?.[1] : undefined
+  const rel = js ?? exe ?? bare
   if (!rel) return null
-  const script = path.join(path.dirname(cmdFile), ...rel.split(/[\\/]+/))
-  return fs.existsSync(script) ? script : null
+  const dir = path.resolve(path.dirname(cmdFile))
+  const file = path.join(dir, ...rel.split(/[\\/]+/))
+  const inside = path.relative(dir, file)
+  if (!js && (inside.split(path.sep)[0] === '..' || path.isAbsolute(inside))) return null
+  if (!isFile(file)) return null
+  return { file, node: rel !== exe }
 }
 
 /**
@@ -98,12 +121,12 @@ export function shimScript(cmdFile: string): string | null {
  * model-written prompts to a CLI installed as a .cmd that is not an npm shim. "" is read as a
  * literal quote both by cmd and by the C runtime that parses argv on the other side.
  *
- * Not neutralised: % inside quotes is expanded by cmd and cannot be escaped on a command line, so
- * an argument naming an existing variable has its value substituted. That reads an environment
- * value into the prompt; it does not end the quoted run, so it cannot start a command.
+ * Not neutralised: % and ! inside quotes, a line break, and what a codepage makes of anything outside
+ * ASCII, which no quoting protects on a command line. launch() refuses text that has one (PLAIN), and
+ * a batch file whose own path has one (PLAIN_PATH).
  */
 export function cmdQuote(arg: string): string {
-  if (arg && !/[\s"&|<>^%(),;=!]/.test(arg)) return arg
+  if (arg && !/[^\x21-\x7e]|["&|<>^%(),;=!]/.test(arg)) return arg
   // backslashes mean something to the C runtime only right before a quote: a run of them there is
   // doubled (it reads 2n as n, then the quote), as is a run before the closing quote. Left single, a
   // \" in a prompt read as an escaped quote, the next one closed the argument early, and the rest of
@@ -113,36 +136,58 @@ export function cmdQuote(arg: string): string {
 
 /**
  * How to start `file` with `args`. On Windows a .cmd/.bat can't be started directly (Node refuses since
- * 20.12, and quoting through cmd.exe mangles multi-line prompts), so an npm wrapper runs its script with
- * node instead; any other batch file goes through cmd.exe.
+ * 20.12, and quoting through cmd.exe mangles multi-line prompts), so for an npm wrapper what it runs is
+ * started instead, with node if it is a script; any other batch file goes through cmd.exe.
  */
 export function launch(file: string, args: string[], env: Record<string, string | undefined>): Launch {
   if (!IS_WIN || !/\.(cmd|bat)$/i.test(file)) return { file, args }
-  const script = shimScript(file)
-  if (script) {
+  const target = shimTarget(file)
+  if (target && !target.node) return { file: target.file, args }
+  if (target) {
     const local = path.join(path.dirname(file), 'node.exe')
     const node = fs.existsSync(local) ? local : (findExecutable('node', env) ?? 'node')
-    return { file: node, args: [script, ...args] }
+    return { file: node, args: [target.file, ...args] }
   }
-  // cmd.exe expands %NAME% before anything else reads the line, quotes or not, and no escape survives
-  // that on a command line (^ is literal inside quotes). A prompt quoting a PR comment or a terminal
-  // that says %GITHUB_TOKEN% would reach the model as the token itself, so such an argument is refused
-  // here rather than sent. A lone % (100%) is not a variable and passes.
-  const expands = args.find((a) => CMD_VARIABLE.test(a))
-  if (expands !== undefined) throw new Error(`${path.basename(file)} runs through cmd.exe, which would replace ${CMD_VARIABLE.exec(expands)![0]} in its arguments with that variable's value, so it was not started. Install it so it has a .exe or an npm shim, or leave the %…% out.`)
+  const ext = path.extname(file).toLowerCase()
+  const name = path.basename(file, path.extname(file))
+  if (!PLAIN_PATH.test(file))
+    throw new Error(`${name} starts through a ${ext} file whose path has a character Windows could change on the way. Move or reinstall ${name} into a folder named with plain letters and digits to run it from here.`)
+  if (!args.every((a) => PLAIN.test(a)))
+    throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
   const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
-  return { file: comspec, args: ['/d', '/s', '/c', `"${[file, ...args].map(cmdQuote).join(' ')}"`] }
+  const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
+  return { file: comspec, args: [line], line }
 }
 
 /**
- * What cmd.exe expands on a command line: %NAME% (a name with no spaces, quotes or %), and the forms
- * that take part of the value or replace in it, %NAME:~0, 9% and %NAME:a= b%, where anything but a %
- * may follow the colon.
+ * An argument cmd.exe, and any batch file it runs, hands on as it was: printable ASCII and tabs, without
+ * % and !. Everything else is refused rather than searched for harm:
+ *
+ * %NAME% and, with delayed expansion, !NAME! become a variable's value, so a prompt quoting a PR comment
+ * that says %GITHUB_TOKEN% would reach the model as the token. How often a line is expanded, and what is
+ * dropped from it in between, is up to the batch file. A line break ends the command line, and every
+ * argument after it is lost. And text a batch file prints and reads back goes through the console's
+ * codepage, which turns many characters into ones cmd acts on: a curly quote into a double quote, which
+ * ends the quoting, and what follows can run as a command.
  */
-export const CMD_VARIABLE = /%[^%\s":]+(?::[^%]*)?%/
+const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
+
+/**
+ * The batch file's own path may be in any language, so that a user folder like C:\Users\José does not stop
+ * even --version: printable ASCII without % and !, and outside ASCII only letters and digits (Unicode's
+ * Lu, Ll, Lt, Lo and Nd).
+ *
+ * The rest is refused because a batch file can print its own path and read it back (`for /f` over
+ * `echo "%~f0"` or `dir /b /s`), and that goes through the console's codepage like any other text: a
+ * folder named `a‟ & ver›x.txt & rem` came back as `a" & ver>x.txt & rem` and ran. Punctuation, symbols,
+ * spaces and controls outside ASCII are where the codepages put such characters; combining marks and
+ * modifier letters hold more of them (U+0308 and U+02BA become a double quote), so a letter written with
+ * a separate accent is refused too. U+01C3 is a letter that becomes !.
+ */
+const PLAIN_PATH = /^(?:(?![%!\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
-export const launchOptions = (l: Launch) => (IS_WIN && /cmd\.exe$/i.test(l.file) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
+export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || path.win32.basename(l.file).toLowerCase() === 'cmd.exe') ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
 
 /**
  * The user's home as agent CLIs see it: $HOME on POSIX; on Windows the profile folder (USERPROFILE),

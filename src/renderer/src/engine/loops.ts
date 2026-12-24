@@ -302,10 +302,10 @@ export async function checkGoal(l: Loop, consoleIds: string[]): Promise<{ met: b
     const last = r.tail.trim().split('\n').filter((l) => l.trim()).at(-1)?.trim().slice(0, 140)
     if (r.code === 0) return { met: true, note: `\`${s.command}\` passed` }
     if (r.error) return { met: false, failed: true, note: `\`${s.command}\` could not run: ${r.error}` }
-    if (r.timedOut) return { met: false, failed: true, note: `\`${s.command}\` took too long and was stopped` }
-    // it may have failed only because it was not given a token: said, or the loop would run on with no hint why
-    const without = withheldLine(r)
-    return { met: false, note: `\`${s.command}\` failed (exit ${r.code})${last ? `: ${last}` : ''}${without ? ` · ${without}` : ''}` }
+    // it may have failed, or hung, only because it was not given a token: said, or there is no hint why
+    const without = withheldLine(r) && ` · ${withheldLine(r)}`
+    if (r.timedOut) return { met: false, failed: true, note: `\`${s.command}\` took too long and was stopped${without}` }
+    return { met: false, note: `\`${s.command}\` failed (exit ${r.code})${last ? `: ${last}` : ''}${without}` }
   }
   const names = new Map(allConsoles().map((c) => [c.id, c.data.name as string]))
   const tails = await Promise.all(consoleIds.slice(0, 6).map(async (id) => `### ${names.get(id) ?? id}\n${(await consoleTail(id, 3000)).trim()}`))
@@ -321,7 +321,7 @@ export async function checkGoal(l: Loop, consoleIds: string[]): Promise<{ met: b
   ].join('\n')
   const { code, text } = await runCli({ prompt, cwd, agentId: readOnlyAgent(s.judgeAgent) }).promise
   // a judge that errored (signed out, an API outage) gave no verdict: a check that could not be made
-  if (code !== 0) return { met: false, failed: true, note: `the judge could not answer: ${text.trim().split('\n').at(-1)?.slice(0, 140) || `exit ${code}`}` }
+  if (code !== 0) return { met: false, failed: true, note: `the judge could not answer: ${text.trim().split('\n').at(-1)?.slice(0, 500) || `exit ${code}`}` }
   const first = text.trim().split('\n')[0] ?? ''
   const met = /^\W*MET\b/i.test(first) && !/NOT[_ ]?MET/i.test(first)
   return { met, note: text.trim().split('\n').slice(1).join(' ').trim().slice(0, 200) || first }

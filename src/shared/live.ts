@@ -171,6 +171,22 @@ export function verdictOf(r: CheckRun): 'passed' | 'failed' | 'unverified' {
   return succeeded(r) ? 'passed' : 'failed'
 }
 
+/** Why a check is not a pass, in the only words its receipt may use: a run's own could hold anything it printed. */
+export type NotPassed = 'stopped' | 'timed out' | 'could not start' | 'uncommitted changes' | 'different commit'
+
+/**
+ * The reason that goes with verdictOf. How the run ended comes before what the worktree looked like.
+ * None for a pass, for a plain failure (its exit code says it), or when git could not say which commit it was.
+ */
+export function reasonOf(r: CheckRun, tree: { dirty?: boolean; moved?: boolean }): NotPassed | undefined {
+  if (verdictOf(r) === 'passed') return undefined
+  if (r.error === 'stopped') return 'stopped'
+  if (r.timedOut) return 'timed out'
+  if (r.error) return 'could not start'
+  if (tree.dirty) return 'uncommitted changes'
+  return tree.moved ? 'different commit' : undefined
+}
+
 /** The charter's done-when, run in the Lead's worktree as the work lands. A progress field: the command itself stays the charter's. */
 export interface DoneWhenCheck {
   /** the charter's doneWhen, verbatim, as it was when these runs were made */

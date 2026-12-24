@@ -76,8 +76,8 @@ export function declareProject(p: unknown): string | null {
 }
 
 /**
- * Back to a folder declaredProject() gave earlier: the one being opened was refused (store:loadProject),
- * and the page stays on the board it had.
+ * A folder declareProject() took earlier, declared again (store:loadProject): the one being opened was
+ * refused and the page stays on the board it had, or an open named earlier is the one that succeeded.
  */
 export function restoreDeclared(was: string | null): void {
   declared = was

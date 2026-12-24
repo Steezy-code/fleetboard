@@ -158,6 +158,14 @@ test('a command goal that fails says which credentials it ran without, since tha
   assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` failed (exit 4) · Ran without: GH_TOKEN, NPM_TOKEN')
 })
 
+test('a command goal that times out names them too: waiting for a sign-in is one way to hang', async () => {
+  const l = loops.newLoop({ instruction: 'fix the PR', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, goal: true, goalKind: 'command', command: 'gh pr checks' } })
+  ipc.handle('goal:check', () => ({ code: null, tail: '', timedOut: true, withheld: ['GH_TOKEN', 'NPM_TOKEN'] }))
+  assert.deepEqual(await loops.checkGoal(l, []), { met: false, failed: true, note: '`gh pr checks` took too long and was stopped · Ran without: GH_TOKEN, NPM_TOKEN' })
+  ipc.handle('goal:check', () => ({ code: null, tail: '', timedOut: true }))
+  assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` took too long and was stopped')
+})
+
 test('a goal judged met stops the loop before it sends again', async () => {
   ipc.handle('cli:run', () => ({ code: 0, text: 'MET\nAll tests pass now.' }))
   ipc.handle('pty:tail', () => '42 passing')
@@ -255,6 +263,19 @@ test('a judge that errors gives no verdict: three of those stop the loop like an
     await new Promise((r) => setImmediate(r))
   }
   assert.equal(loop(l.id).ended?.reason, 'unchecked')
+})
+
+test('a judge that could not start says why in full, with what to do about it', async () => {
+  const why = 'agent starts through a .cmd file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of agent that is a .exe or a Node script to run it from here.'
+  ipc.handle('cli:run', () => ({ code: 1, text: why }))
+  ipc.handle('pty:tail', () => '42 passing')
+  const l = loops.newLoop({ instruction: 'keep fixing', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, goal: true, goalKind: 'judge', goalText: 'tests pass' } })
+  loops.upsertLoop(l)
+  loops.runLoopNow(l.id)
+  loops.runLoopNow(l.id)
+  await mock.timers.tick(0)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(loop(l.id).lastCheck?.note, `the judge could not answer: ${why}`)
 })
 
 test('saving an edited loop keeps what the engine did while the editor was open', () => {

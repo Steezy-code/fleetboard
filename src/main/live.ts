@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { HEAVY_DIRS, LINKED_DIRS, type FleetMember, type FleetState } from '@shared/fleet'
-import { AGENTS_CODE, type CheckReason, type CheckRun, failingCount, liveDiff, mayRun, sameDiff, verdictOf, withRun } from '@shared/live'
+import { AGENTS_CODE, type CheckReason, type CheckRun, failingCount, liveDiff, mayRun, type NotPassed, reasonOf, sameDiff, verdictOf, withRun } from '@shared/live'
 import { duration } from '@shared/time'
 import type { MainContext } from './context'
 import { runGoalCheck } from './goal'
-import { append as journal } from './journal'
+import { append as journal, MAX_DETAIL } from './journal'
 import { readRegularText } from './paths'
 import { git } from './run'
 
@@ -212,21 +212,30 @@ export async function observeCheck(team: Team, cwd: string, command: string, hea
   const stable = !!head && before.code === 0 && after.code === 0 && !before.stdout.trim() && !after.stdout.trim() && endHead.code === 0 && endHead.stdout.trim() === head
   const failing = r.code === 0 ? (failingCount(r.tail) ?? 0) : failingCount(r.tail)
   const run: CheckRun = { at: Date.now(), code: r.code, tail: r.tail.slice(-4000), stable, ...(failing !== undefined ? { failing } : {}), ...(head ? { head } : {}), ...(r.error ? { error: r.error } : {}), ...(r.timedOut ? { timedOut: true } : {}), ...(r.withheld ? { withheld: r.withheld } : {}) }
-  receipt(team, cwd, command, run, ms)
+  const dirty = [before, after].some((s) => s.code === 0 && !!s.stdout.trim())
+  const moved = !!head && endHead.code === 0 && endHead.stdout.trim() !== head
+  receipt(team, cwd, command, run, ms, reasonOf(run, { dirty, moved }))
   return run
 }
 
+/** The most withheld names a receipt lists; it always says how many there were. */
+const MAX_NAMES = 30
+
 /** One Night log line per check. Never what it printed, nor its error: a test may have printed a secret. */
-function receipt(team: Team, cwd: string, command: string, run: CheckRun, ms: number) {
+export function receipt(team: Team, cwd: string, command: string, run: CheckRun, ms: number, reason?: NotPassed) {
   const verdict = verdictOf(run)
-  const withheld = run.withheld ?? []
-  const without = withheld.length ? `ran without ${withheld.length} variable${withheld.length === 1 ? '' : 's'}` : ''
+  const withheldCount = run.withheld?.length ?? 0
+  const without = withheldCount ? `ran without ${withheldCount} variable${withheldCount === 1 ? '' : 's'}` : ''
+  const withheld = (run.withheld ?? []).slice(0, MAX_NAMES)
+  const detail = { projectId: team.projectId, command, cwd, head: run.head ?? null, code: run.code, verdict, ...(reason ? { reason } : {}), withheld, withheldCount, ms }
+  // the journal drops a detail that is too long whole, commit and verdict with it: names go first
+  while (withheld.length && JSON.stringify(detail).length > MAX_DETAIL) withheld.pop()
   journal({
     at: run.at,
     kind: 'check',
-    text: [`Check ${verdict}`, command, run.head?.slice(0, 7), duration(ms), without].filter(Boolean).join(' · '),
+    text: [`Check ${verdict}${reason ? `: ${reason}` : ''}`, command, run.head?.slice(0, 7), duration(ms), without].filter(Boolean).join(' · '),
     project: team.projectPath,
-    detail: { projectId: team.projectId, command, cwd, head: run.head ?? null, code: run.code, verdict, withheld, ms }
+    detail
   })
 }
 

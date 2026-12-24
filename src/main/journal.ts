@@ -11,7 +11,7 @@ import { dayKey } from '@shared/time'
 // Loops type into consoles on a schedule or whenever one goes idle, the CI watcher spawns a fixer
 // console when a run goes red, a team merges branches and removes worktrees, and the phone Inbox can
 // answer an agent's question from anywhere. All of that reported itself through toasts, which live
-// 4200 ms — so a night of unattended work left no trace beyond its consequences. This is the trace.
+// a few seconds — so a night of unattended work left no trace beyond its consequences. This is the trace.
 //
 // One line per event, appended. The line is the point: the question this exists to answer is "what did
 // it do while I was asleep, and what did it say yes to on my behalf", and that has to be readable in
@@ -34,7 +34,8 @@ const DIR = path.join(dirs.root, 'journal')
 const MAX_BYTES = 2 * 1024 * 1024
 const KEEP_DAYS = 30
 const MAX_TEXT = 500
-const MAX_DETAIL = 2000
+/** the most JSON a detail may be: a longer one is dropped whole */
+export const MAX_DETAIL = 2000
 
 const fileFor = (at: number) => path.join(DIR, `${dayKey(at)}.jsonl`)
 

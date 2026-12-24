@@ -560,7 +560,9 @@ async function startConsole(s: FleetState, m: FleetMember) {
   await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
 }
 
-function pickName(s: FleetState, wanted?: string) {
+/** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
+export function pickName(s: FleetState, asked?: unknown) {
+  const wanted = (typeof asked === 'string' ? asked : '').replace(/\s+/g, ' ').replace(/[^A-Za-z0-9 _-]/g, '').replace(/ +/g, ' ').trim().slice(0, 40).trim()
   const used = new Set(Object.values(s.members).filter((m) => m.status !== 'closed').map((m) => m.name.toLowerCase()))
   if (wanted && !used.has(wanted.toLowerCase())) return wanted
   for (let round = 1; round < 9; round++)
@@ -996,7 +998,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (ref) delete ref.owner
         await dismiss(s, w, 'merged')
         changed(s)
-        return fail(`${w.name} could not start: ${String(e?.message ?? e).slice(0, 300)}`)
+        const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`
+        trouble(s, why)
+        return fail(why)
       }
       post(s, { from: m.id, to: id, kind: 'brief', text: briefFor(w, m, s.charter?.wontTouch) })
       return text(

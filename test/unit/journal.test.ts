@@ -1,6 +1,6 @@
 // A night of unattended work used to leave no trace: loops type into consoles, the CI watcher spawns a
 // fixer, a team removes worktrees, and the phone can answer an agent's question — all reported through
-// toasts that live 4200 ms. These are the properties the record has to have to be worth keeping: it
+// toasts that live a few seconds. These are the properties the record has to have to be worth keeping: it
 // survives a rotation, it survives a torn line, it cannot be grown without bound by what it records,
 // and it never throws.
 import { test } from 'node:test'

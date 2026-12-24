@@ -59,6 +59,13 @@ export interface Toast {
   action?: { label: string; run: () => void }
 }
 
+/**
+ * How long a toast stays, in ms: 4.2 s (9 s with a button), or 60 ms for each character when that is
+ * longer, and 20 s at most. A toast cannot be selected or brought back, so a reason of 300 characters
+ * needs the time it takes to read.
+ */
+export const toastMs = (text: string, action = false) => Math.max(action ? 9000 : 4200, Math.min(20_000, text.length * 60))
+
 export interface ConfirmRequest {
   id: string
   title: string
@@ -714,7 +721,7 @@ export const useApp = create<AppState>((set, get) => {
     toast: (text, tone = 'info', action) => {
       const id = uid('t')
       set((s) => ({ toasts: [...s.toasts, { id, text, tone, ...(action ? { action } : {}) }] }))
-      window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), action ? 9000 : 4200)
+      window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), toastMs(text, !!action))
     },
     confirm: (req) =>
       new Promise<boolean>((resolve) => {

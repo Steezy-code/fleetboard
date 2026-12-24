@@ -206,7 +206,8 @@ export class PtyManager {
 
     // Windows: an npm wrapper (claude.cmd) runs its script with node instead
     const start = launch(file, args, env)
-    const proc = pty.spawn(start.file, start.args, {
+    // node-pty would escape the quotes of a cmd.exe line in a way cmd does not read; a string goes in as it is
+    const proc = pty.spawn(start.file, start.line ?? start.args, {
       name: 'xterm-256color',
       cols: Math.max(20, req.cols | 0),
       rows: Math.max(5, req.rows | 0),

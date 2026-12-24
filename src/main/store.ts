@@ -378,7 +378,14 @@ export function register(ctx: MainContext) {
   ipc.handle('store:loadProject', (_e, id: string) => {
     try {
       const p = openBoard(String(id))
-      settled = { declared: opening.get(String(id)) ?? declaredProject(), current: p }
+      // The page shows whichever open answered last, so that folder is the project from now on, whatever
+      // was named since: a later open refused before this one answered had put the old board back.
+      const folder = opening.get(String(id))
+      if (folder) {
+        restoreDeclared(folder)
+        current = p
+      }
+      settled = { declared: declaredProject(), current: p }
       return p
     } catch (e) {
       // Refused, so the page stays on the board it had. That one is the open project again, or nothing
