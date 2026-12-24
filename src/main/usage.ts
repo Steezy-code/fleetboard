@@ -115,8 +115,9 @@ const IDLE = 30 * 60_000
 /** how long an event is kept as it is: the week estimate looks back five weeks to find where its window opened */
 const KEEP = 35 * DAY
 
+const zoneNow = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 /** the time zone old events are folded in: a sum of one zone's day says nothing of another's, so the cache is not used there */
-const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
+const ZONE = zoneNow()
 
 let cache = new Map<string, FileEntry>()
 let cacheLoaded = false
@@ -184,8 +185,13 @@ function joinRuns(runs: Run[]): Run[] {
  * other log is there and counts once it is not; inside a sum it could not be told apart. All of it is
  * needed then but the id, most of its size, which is only compared: the hash is enough.
  *
- * A message written again to its own log after it was folded is not updated (the first usage stands).
- * Claude Code writes a message's lines within its one reply, not five weeks apart.
+ * The limit of this: once a message is folded or shortened, what was read of it stands, whatever is
+ * appended later with the same id, to its own log or to one that comes before it. If that line has
+ * other usage, the all-time total differs from what the logs say; if it has a recent time, the message
+ * is missing from the last 30 days and the week and 5-hour windows. It stays so until a forced refresh,
+ * which reads every log afresh.
+ * No CLI is known to write a message again weeks later. A copied history can come close: a log read and
+ * saved half written, between two lines of one old message, keeps the first line's output count.
  */
 export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>): FileEntry {
   const cut = now - KEEP
@@ -263,7 +269,8 @@ function foldCache() {
  * consoles' output, growing with the user's history.
  */
 function saveCache() {
-  if (!cacheDirty) return
+  // (the user moved while the app runs: days folded now would be another zone's than the file says)
+  if (!cacheDirty || zoneNow() !== ZONE) return
   const wait = savedAt + SAVE_EVERY_MS - Date.now()
   // (longer than that: the clock was put back since)
   if (wait > 0 && wait <= SAVE_EVERY_MS) {

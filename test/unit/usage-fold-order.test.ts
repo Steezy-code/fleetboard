@@ -88,7 +88,10 @@ test('a clock that ran ahead for a while leaves nothing behind', async () => {
   const app = await start()
   assert.equal((await app.claude()).last30.total, 0)
   ahead = 0
-  // the app that saw both clocks, and one started since
+  // the app that saw both clocks writes what it read again now, not once the wrong time comes round
+  await app.claude()
+  for (const f of Object.values<any>(readCache().files)) assert.deepEqual(f.events.map((e: any[]) => e[7]).slice(-2), ['w:rw', 'n:rn'])
+  // that app, and one started since
   for (const running of [app, await start(), await start()]) {
     const c = await running.claude()
     assert.equal(c.last30.total, 1022)
@@ -114,4 +117,28 @@ test('a cache folded in another time zone is rebuilt: a day is the user’s day,
   assert.equal(here.heatmap.find((d: any) => d.total).date, here.peakDay.date)
   assert.equal(here.lifetime.total, 1000)
   assert.equal(readCache().zone, 'Europe/Berlin')
+})
+
+test('nothing is folded or saved while the clock shows another zone than the one the app started in', async () => {
+  const t = new Date(now - 30 * DAY).setHours(23, 0, 0, 0)
+  put('a.jsonl', line('x', t, 1000))
+  const app = await start()
+  await app.claude()
+  // ten days on, in Berlin: the message is old enough to fold, and its day there is the next one
+  process.env.TZ = 'Europe/Berlin'
+  ahead = 10 * DAY
+  put('b.jsonl', line('y', now + 9 * DAY, 1))
+  assert.equal((await app.claude()).lifetime.total, 1001)
+  // back home, and started again
+  process.env.TZ = 'America/Chicago'
+  const c = await (await start()).claude()
+  assert.equal(c.lifetime.total, 1001)
+  assert.equal(c.peakDay.date, new Date(t).toLocaleDateString('sv'))
+  // the app that travelled saves again too
+  ahead = 11 * DAY
+  const later = put('c.jsonl', line('z', now + 10 * DAY, 1))
+  await app.claude()
+  const { zone, files } = readCache()
+  assert.equal(zone, 'America/Chicago')
+  assert.ok(files[later])
 })

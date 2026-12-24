@@ -239,6 +239,14 @@ test('fold counts a message its own file folded before once, and keeps one that 
   assert.deepEqual([alone.events, alone.ids!.toSorted(), allTime(alone)], [[], fold(entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), NOW).ids!.toSorted(), [2, 4, 6, 8]])
 })
 
+test('a copy under a short id still knows its session, for when it is the only one left', () => {
+  const t = NOW - 60 * DAY
+  const e: Entry = { ...entryOf([event(t, 'a:1'), [t + 60_000, 0, 1, 2, 3, 4, 1, 'b:1']]), sessions: ['s', 'other'] }
+  const copies = fold(e, NOW, new Set(fold(e, NOW).ids))
+  assert.deepEqual(copies.events.map((x) => [x[6], x[7][0]]), [[0, '#'], [1, '#']])
+  assert.deepEqual(fold(copies, NOW).runs, { s: [[t, t]], other: [[t + 60_000, t + 60_000]] })
+})
+
 test('fold is not confused by a model named like an object property', () => {
   const e = { ...entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), models: ['__proto__'] }
   const f = fold(e, NOW)
