@@ -1,16 +1,22 @@
 // cli:run (headless one-shot runs) against the fake claude, through the stubbed ipcMain.
-import { test, before } from 'node:test'
+import { test as nodeTest, before } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ipcMain } from '../support/electron-stub'
 
+// Every test in this file goes through this one, so none can run there (scripts/test-unit.mjs leaves the
+// file out too, but it can be run by name).
+const skip = process.platform === 'win32' && 'its fake CLIs are POSIX scripts; on Windows it would start the real ones'
+const test = (name: string, fn: () => Promise<void>) => nodeTest(name, { skip }, fn)
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-cli-'))
 const log = path.join(dir, 'fake.log')
 const events: [string, ...unknown[]][] = []
 
 before(async () => {
+  if (skip) return
   const bin = path.join(dir, 'bin')
   fs.mkdirSync(bin)
   const fake = path.resolve(import.meta.dirname, '../fake-agent/claude.mjs')
