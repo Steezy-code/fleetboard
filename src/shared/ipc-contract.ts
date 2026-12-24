@@ -1,12 +1,12 @@
-import type { FleetReady } from './fleet'
+import type { FleetMember, FleetReady, FleetState, StartLeadRequest } from './fleet'
+import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { AskReason, RuleBinding } from './approvals'
 import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
-/** Typed contracts for state, process control and recovery. Legacy channels migrate here incrementally. */
+/** Typed contracts for state, process control, recovery, files, git and teams. Legacy channels migrate here incrementally. */
 export interface IpcContract {
-  'fleet:verifyReady': { args: [projectId: string, head: string]; result: NonNullable<FleetReady['evidence']> }
   'agents:detect': { args: [force?: boolean]; result: AgentAvailability[] }
   'store:settings': { args: []; result: Settings }
   'store:setSettings': { args: [patch: Partial<Settings>]; result: Settings }
@@ -31,14 +31,45 @@ export interface IpcContract {
   'recovery:import': { args: []; result: BoardPreview | null }
   'recovery:export': { args: []; result: string | null }
   'recovery:apply': { args: [token: string]; result: Project }
+  'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
   'fs:read': { args: [file: string]; result: string }
   'fs:write': { args: [file: string, content: string, opts?: { base?: string | null }]; result: WriteResult }
   'fs:writeBase64': { args: [file: string, base64: string]; result: void }
   'fs:exists': { args: [path: string]; result: boolean }
-  'fs:mkdir': { args: [path: string]; result: unknown }
+  /** the first folder it had to make, undefined when they were all there */
+  'fs:mkdir': { args: [path: string]; result: string | undefined }
   'fs:stat': { args: [path: string]; result: FileStat | null }
-  'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
+  'git:isRepo': { args: [cwd: string]; result: boolean }
+  'git:init': { args: [cwd: string]; result: GitResult }
+  'git:status': { args: [cwd: string]; result: GitResult<{ status: GitStatus }> }
+  'git:log': { args: [cwd: string, n?: number]; result: GitResult<{ commits: GitCommit[] }> }
+  'git:diff': { args: [cwd: string, file: string, opts?: { untracked?: boolean; staged?: boolean }]; result: GitResult<{ diff: string; binary?: boolean; truncated?: boolean }> }
+  'git:show': { args: [cwd: string, hash: string]; result: GitResult<{ diff: string }> }
+  /** files null commits everything, held to `shown`: the list that was on screen */
+  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]]; result: GitResult<{ hash: string; count: number }> }
+  'git:push': { args: [cwd: string]; result: GitResult<{ output: string; setUpstream: boolean }> }
+  'git:pull': { args: [cwd: string]; result: GitResult<{ output: string }> }
+  'git:fetch': { args: [cwd: string]; result: GitResult<{ output: string }> }
+  'git:branches': { args: [cwd: string, all?: boolean]; result: GitResult<{ branches: GitBranch[] }> }
+  'git:checkout': { args: [cwd: string, branch: string, create?: boolean]; result: GitResult }
+  'git:remote': { args: [cwd: string]; result: GitResult<{ remote: GitRemote }> }
+  'git:prList': { args: [cwd: string]; result: GitResult<{ prs: GitPr[] }> }
+  'fleet:verifyReady': { args: [projectId: string, head: string]; result: NonNullable<FleetReady['evidence']> }
+  'fleet:state': { args: [projectId: string, projectPath?: string]; result: FleetState }
+  'fleet:startLead': { args: [request: StartLeadRequest]; result: FleetMember }
+  'fleet:isolation': { args: [folder: string]; result: 'worktrees' | 'no-commits' | 'no-repo' }
+  'fleet:ack': { args: [reqId: string, answer: { name?: string }]; result: void }
+  'fleet:userMessage': { args: [toId: string, text: string]; result: boolean }
+  'fleet:fromGitHub': { args: [toId: string, text: string]; result: boolean }
+  'fleet:answer': { args: [askId: string, answer: string]; result: boolean }
+  'fleet:checkOff': { args: [projectId: string, off: boolean]; result: boolean }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
+  'fleet:diff': { args: [projectId: string]; result: string }
+  'fleet:mergeReady': { args: [projectId: string, head?: string]; result: { ok: boolean; into?: string; error?: string; commit?: string } }
+  'fleet:revertMerge': { args: [projectId: string, commit: string]; result: { ok: boolean; error?: string } }
+  'fleet:openPr': { args: [projectId: string]; result: { ok: boolean; url?: string; error?: string } }
+  'fleet:done': { args: [projectId: string]; result: boolean }
+  'fleet:discard': { args: [projectId: string, leadId?: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
   /** the board's team rules, told to main whenever they change, so a card can say why it asks */
@@ -63,35 +94,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'dialog:openFile',
   'dialog:openFolder',
   'dialog:saveFile',
-  'fleet:ack',
-  'fleet:answer',
-  'fleet:checkOff',
-  'fleet:diff',
-  'fleet:discard',
-  'fleet:done',
-  'fleet:fromGitHub',
-  'fleet:isolation',
-  'fleet:mergeReady',
-  'fleet:openPr',
-  'fleet:revertMerge',
-  'fleet:startLead',
-  'fleet:state',
-  'fleet:userMessage',
-  'fs:writeBase64',
-  'git:branches',
-  'git:checkout',
-  'git:commit',
-  'git:diff',
-  'git:fetch',
-  'git:init',
-  'git:isRepo',
-  'git:log',
-  'git:prList',
-  'git:pull',
-  'git:push',
-  'git:remote',
-  'git:show',
-  'git:status',
   'journal:append',
   'journal:dir',
   'journal:read',

@@ -1,5 +1,5 @@
 import type { FleetMember } from '@shared/fleet'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { CONSOLE_H, CONSOLE_W, nextName } from '../engine/consoles'
 import { activeLead, confirmTeamFolder, stillInProject } from '../engine/fleet'
@@ -54,7 +54,7 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
   if (!charter || !stillInProject(p.id)) return null
   if (!(await confirmTeamFolder(p.path))) return null
   app.toast(`${pb.name}: starting a Lead…`)
-  const lead = await invoke<FleetMember>('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, title, charter })
+  const lead = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, title, charter })
 
   // extra tiles (live preview, dev server) go to the right of the new Lead once it is on the board
   const tiles = pb.tiles?.(values) ?? []

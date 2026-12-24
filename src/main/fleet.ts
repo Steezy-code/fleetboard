@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest } from '@shared/types'
-import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask } from '@shared/fleet'
+import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
 import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
@@ -594,7 +594,7 @@ export function leadRestartNote(o: { how: string; team: string; task: string; ch
   return `[Fleet] ${o.how}${goal} Team: ${o.team}. Merge any finished work that is not merged yet, call fleet_wait for reports, then carry on.`
 }
 
-export async function startLead(opts: { projectId: string; projectPath: string; goal: string; agentId?: string; /** short display name (playbooks pass one; the goal is the full brief) */ title?: string; /** what the user agreed the job is; without one the Lead is given `goal` as typed */ charter?: Charter }): Promise<FleetMember> {
+export async function startLead(opts: StartLeadRequest): Promise<FleetMember> {
   if (!port) throw new Error('Teams are unavailable: Fleetboard could not start its local team server. The log says why.')
   const agentId = opts.agentId ?? ctx.settings().teamAgent ?? 'claude'
   if (!TEAM_AGENTS.includes(agentId)) throw new Error('This CLI cannot join a team: ' + agentId)
@@ -1410,7 +1410,7 @@ export async function register(c: MainContext) {
   // team state already holds) once it has passed.
   const teamFolder = (p: unknown, what: string): string | null => (typeof p === 'string' && path.isAbsolute(p) && allowedPath(p, what) ? p : null)
   ipc.handle('fleet:state', (_e, projectId: string, projectPath?: string) => state(projectId, teamFolder(projectPath, 'fleet:state') ?? ''))
-  ipc.handle('fleet:startLead', (_e, opts: Parameters<typeof startLead>[0]) => {
+  ipc.handle('fleet:startLead', (_e, opts: StartLeadRequest) => {
     const projectPath = teamFolder(opts?.projectPath, 'fleet:startLead')
     if (!projectPath) throw new Error(outsideMessage(opts?.projectPath))
     return startLead({ ...opts, projectPath })

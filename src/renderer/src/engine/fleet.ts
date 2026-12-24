@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { BoardNode, ConsoleData } from '@shared/types'
 import type { FleetMember, FleetState } from '@shared/fleet'
 import { type Charter, charterMessage } from '@shared/charter'
-import { invoke, on } from '../lib/api'
+import { on, request } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { clearGate, draftCharter, gateCharter } from '../fleet/charter'
@@ -34,7 +34,7 @@ export function activeLead(): FleetMember | undefined {
  * one without a commit: no worktrees), say so and ask.
  */
 export async function confirmTeamFolder(projectPath: string): Promise<boolean> {
-  const kind = await invoke<'worktrees' | 'no-commits' | 'no-repo'>('fleet:isolation', projectPath).catch(() => 'worktrees' as const)
+  const kind = await request('fleet:isolation', projectPath).catch(() => 'worktrees' as const)
   if (kind === 'worktrees') return true
   return useApp.getState().confirm({
     title: 'Let the team work in your files directly?',
@@ -68,14 +68,14 @@ export async function sendGoal(goal: string, charter?: Charter) {
   // read again, so a Lead that came or went meanwhile decides the route, not the one the card was drawn for
   const lead = activeLead()
   if (lead) {
-    await invoke('fleet:userMessage', lead.id, charterMessage(confirmed, goal))
+    await request('fleet:userMessage', lead.id, charterMessage(confirmed, goal))
     app.toast(`Sent to ${lead.name}`, 'ok')
     return lead
   }
   if (!(await confirmTeamFolder(p.path))) return
   app.toast('Starting a Lead for this goal…')
   const { followUpTo: _gone, ...asNewTeam } = confirmed
-  const m = await invoke<FleetMember>('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, charter: asNewTeam })
+  const m = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, charter: asNewTeam })
   return m
 }
 
@@ -151,7 +151,7 @@ export function wireFleet() {
 
   const refresh = async () => {
     const p = useApp.getState().project
-    const s = p ? await invoke<FleetState>('fleet:state', p.id, p.path) : null
+    const s = p ? await request('fleet:state', p.id, p.path) : null
     // another project opened while this was asked: its own refresh is on the way, and this answer is
     // about a team whose buttons would act on the wrong project
     if (useApp.getState().project?.id !== p?.id) return
@@ -172,7 +172,7 @@ export function wireFleet() {
 
   on('fleet:addConsole', ({ reqId, member }: { reqId: string; member: FleetMember }) => {
     const app = useApp.getState()
-    if (!app.project || app.project.id !== member.projectId) return invoke('fleet:ack', reqId, {})
+    if (!app.project || app.project.id !== member.projectId) return request('fleet:ack', reqId, {})
     const name = nameFree(member.name)
     const { wsId, x, y } = placeFor(member)
     const data: ConsoleData & Record<string, any> = {
@@ -187,7 +187,7 @@ export function wireFleet() {
     addNodeTo(wsId, { id: member.id, type: 'console', x, y, w: lead ? CONSOLE_W + 60 : CONSOLE_W, h: lead ? CONSOLE_H + 40 : CONSOLE_H, z: 0, data })
     if (member.leadId) addWireTo(wsId, member.leadId, member.id)
     if (lead && wsId === activeWs()?.id) setTimeout(() => useApp.getState().focusItem(member.id), 120)
-    invoke('fleet:ack', reqId, { name })
+    request('fleet:ack', reqId, { name })
   })
 
   on('fleet:removeConsoles', (ids: string[]) => removeEverywhere(ids))

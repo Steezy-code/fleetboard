@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Modal } from '../ui/Modal'
-import { invoke, errorText } from '../lib/api'
+import { errorText, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { AsciiReveal, AsciiSkeleton } from 'ascii-reveal'
 
@@ -15,7 +15,7 @@ export function FleetDiffPanel({ projectId }: { projectId?: string }) {
     if (!id) { setDiff('Open a board to review team changes.'); return }
     let active = true
     setDiff(null)
-    invoke<string>('fleet:diff', id).then((text) => { if (active) setDiff(text) }, (e) => { if (active) setDiff(errorText(e)) })
+    request('fleet:diff', id).then((text) => { if (active) setDiff(text) }, (e) => { if (active) setDiff(errorText(e)) })
     return () => { active = false }
   }, [id])
   return (

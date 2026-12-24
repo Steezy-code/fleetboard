@@ -2,7 +2,7 @@ import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, Te
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
 import { useApp } from '../state/store'
-import { invoke, request } from '../lib/api'
+import { request } from '../lib/api'
 import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
 import type { FleetState } from '@shared/fleet'
@@ -61,7 +61,7 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
           title={off ? 'Check again (merged work waits for you to run it)' : 'Stop running this check'}
           onClick={(e) => {
             e.stopPropagation()
-            invoke('fleet:checkOff', fleet.projectId, !off)
+            request('fleet:checkOff', fleet.projectId, !off)
           }}
         >
           {off ? <Play size={12} /> : <Pause size={12} />}

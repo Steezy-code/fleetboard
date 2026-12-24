@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { sendToConsole, spawnConsoles } from '../engine/consoles'
 import { maySpendOn } from '../engine/guards'
@@ -226,7 +226,7 @@ export async function fixCi(item: CiItem, opts: { auto?: boolean } = {}): Promis
   if (owner) {
     const note = `${prompt.replace(/\n\nDon't touch my current checkout[^\n]*|\n\nThen commit and push to [^\n]*/, '')}\n\nFix it on ${item.branch} and push.`
     // a CI log is other people's text: to a Lead as GitHub's, not as the user's goal
-    if (owner.lead) await invoke('fleet:fromGitHub', owner.id, note)
+    if (owner.lead) await request('fleet:fromGitHub', owner.id, note)
     else sendToConsole(owner.id, note)
     fixers.set(item.key, owner.id)
     app.toast(`Sent the CI failure on PR #${item.pr!.number} to ${owner.name}`, 'info')
