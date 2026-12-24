@@ -50,7 +50,32 @@ Shared modals and confirmations announce their title and dialog role, contain ke
 
 ## Performance
 
-`FB_E2E_HEADLESS=1 npm run bench` runs 20 and 50 real shell terminals. Other terminals emit output while the test pans/zooms and probes a terminal echo. After a two-second camera warmup, it samples eight seconds of p95/max animation-frame intervals, echo latency (including automation round trips/polling), and renderer JS heap. Set `FB_BENCH_OUT=/tmp/fleetboard-benchmark.jsonl` to retain JSON. Limits are 250 ms p95, 3 seconds echo, and 1 GiB JS heap; these are regression ceilings, not a 60 FPS claim. Run on an otherwise idle machine. The workload uses Bash and skips Windows.
+`npm run bench` runs 20 and 50 real shell terminals (on Linux without Xvfb, `FB_E2E_HEADLESS=1 npm run bench`). Other terminals emit output while the test pans/zooms and probes a terminal echo. After a two-second camera warmup, it samples eight seconds of p95/max animation-frame intervals, echo latency (including automation round trips/polling), and renderer JS heap. Set `FB_BENCH_OUT=/tmp/fleetboard-benchmark.jsonl` to retain JSON. Limits are 250 ms p95, 3 seconds echo, and 1 GiB JS heap; these are regression ceilings, not a 60 FPS claim. Run on an otherwise idle machine. The consoles run a Bash loop on POSIX and a PowerShell one on Windows, where sampling starts five seconds after every terminal has printed.
+
+The JSON line also has:
+
+- `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
+- `savesDuringPan`: board saves during the eight sampled seconds.
+- `saveMs` and `saveMedianMs`: p95 and median time main spends in `store:saveProject`, over at least 100 saves made one after another once everything else is measured, while the terminals still print on Windows. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
+
+### Before the speed work (Windows, 2026-12-24)
+
+Median of five runs, lowest to highest in brackets. Three were planned; p95 frames at 50 terminals differed by 27% across them, so two more were run.
+
+| Terminals | p95 frame interval | Worst frame | Echo response | Renderer JS heap | Save p95 | Save median | Saves during pan | Start to board |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 17.6 ms (16.1–19.7) | 28.8 ms (22.6–61.0) | 528 ms (520–652) | 19 MiB (14–24) | 4.8 ms (4.0–5.3) | 2.7 ms (2.5–3.1) | 0 (0–0) | 1694 ms (1631–1958) |
+| 50 | 28.4 ms (22.3–30.3) | 49.6 ms (32.6–54.2) | 570 ms (534–682) | 33 MiB (25–40) | 5.3 ms (4.5–7.5) | 3.2 ms (3.1–3.5) | 0 (0–0) | 1677 ms (1600–2048) |
+
+To reproduce: `npm run bench`, five times, and take the median of each figure.
+
+Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles.
+
+- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest figure.
+- The window was on screen, as a user has it. Off screen (`FB_E2E_HEADLESS=1`) measured the same within the noise: p95 of 16.1 and 19.1 ms at 20 terminals and 21.9 and 24.4 ms at 50, against 17.7 and 21.8 ms and 23.0 and 22.3 ms on screen, in alternating runs.
+- No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
+- Echo response includes the pause the app leaves between typing a line and pressing Enter.
 
 Offscreen tile contents skip rendering with `content-visibility: hidden` plus overscan. Nodes remain mounted, so PTYs, subscriptions, and buffers stay alive; returning to the tile shows the ongoing session. Focused nodes always render. Console frames also skip React rerenders for scale changes that do not cross the click-to-focus threshold. The default E2E suite skips the opt-in benchmark.
 
@@ -73,6 +98,6 @@ On Linux, with an Intel Core i5-5350U, the final steady-state benchmark measured
 | 20 | 51 ms | 197 ms | 235 ms | 13 MiB |
 | 50 | 95 ms | 918 ms | 224 ms | 25 MiB |
 
-Both cases met the regression ceilings. The long worst frame remains a performance limitation; these figures do not imply smooth 60 FPS. The benchmark uses a controlled shell-output workload and headless Chromium, not 50 live model sessions. Windows and real authenticated agent compatibility were not exercised in this pass. Legacy IPC result types and custom canvas accessibility remain incremental work, as described above.
+Both cases met the regression ceilings. The long worst frame remains a performance limitation; these figures do not imply smooth 60 FPS. The benchmark uses a controlled shell-output workload and headless Chromium, not 50 live model sessions. Windows and real authenticated agent compatibility were not exercised in that pass; the Windows figures are under Performance. Legacy IPC result types and custom canvas accessibility remain incremental work, as described above.
 
 Validation completed: strict and standard typechecking, lint (existing advisory React warnings remain), production build, 805 passing unit tests with 25 skips, and both benchmark cases. A full E2E run passed 113 tests and exposed the phone-script issue; the subsequent 33-test targeted run passed 30 and exposed the HEAD/diff-panel issues. After those fixes, all 11 checks in the affected live-work and smoke files passed. The other targeted phone, recovery, offscreen, board, session, web and approval checks passed. No Windows or authenticated real-agent tests were run.
