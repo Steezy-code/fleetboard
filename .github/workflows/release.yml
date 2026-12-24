@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: write # only the last step uses it (gh release create)
+      id-token: write # only the attestation step uses these two: it signs as this workflow
+      attestations: write
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     # bash for every step, not pwsh: pwsh fails a step only on its last command's exit code, so a failed
@@ -73,10 +75,34 @@ jobs:
           npx electron-vite build
           npx electron-builder --win --x64 --publish never
 
-      # a checksum beside the installer: it is not code-signed, so this is how a download can be checked
-      # against what CI built
+      # The signing slot, off until the repository variable SIGNING_ENABLED is 'true'. It signs nothing
+      # itself: electron-builder signs while it builds, so real signing needs a certificate (or an Azure
+      # Trusted Signing account), its settings under `win` in electron-builder.yml, and its secrets as
+      # env on the step above. This step fails the release if the installer still came out unsigned.
+      # When it is on, take the SmartScreen wording out of the release notes below and the README.
+      - name: The installer is signed
+        if: ${{ vars.SIGNING_ENABLED == 'true' }}
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem release/*.exe)
+          if ($exes.Count -eq 0) { throw 'No installer in release/ to check' }
+          foreach ($exe in $exes) {
+            $status = (Get-AuthenticodeSignature $exe.FullName).Status
+            if ($status -ne 'Valid') { throw "SIGNING_ENABLED is on, but the signature on $($exe.Name) is $status. Set up signing in electron-builder.yml." }
+          }
+
+      # a checksum beside the installer, so a download can be checked against what CI built. After
+      # signing, which changes the file.
       - name: Checksums
         run: (cd release && sha256sum *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      # A signed statement, kept by GitHub, that this workflow built this exact file: unlike the checksum,
+      # it can't be replaced along with the installer. Checked with `gh attestation verify` (README).
+      # Before publishing, so no release goes out without one.
+      - name: Attest the installer's provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.exe
 
       # One call: gh creates it as a draft, uploads, then publishes (which also works with immutable
       # releases on). It fails if a release for this tag exists, so a published installer is never
