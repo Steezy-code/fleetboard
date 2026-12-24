@@ -116,6 +116,16 @@ export const PAGE_JS = `'use strict'
       else toast(REASONS[r.reason] || 'Not sent.', true)
     })
   }
+  function pauseAll() {
+    toast('Pausing…')
+    return api('/api/pause-all', {}).then(function (r) {
+      if (r.httpStatus !== 200) return toast('Not paused.', true)
+      var said = 'Paused ' + r.paused + '.'
+      r.notes.forEach(function (n) { said += ' ' + n + '.' })
+      if (r.others) said += ' ' + r.others + ' not on this board still running.'
+      toast(said, !r.ok || r.others)
+    })
+  }
   function showTail(c) {
     api('/api/tail?id=' + encodeURIComponent(c.id)).then(function (r) {
       document.getElementById('sheet-title').textContent = c.name
@@ -205,6 +215,8 @@ export const PAGE_JS = `'use strict'
     })
     main.appendChild(el('h2', '', 'Consoles'))
     if (!s.consoles.length) main.appendChild(el('div', 'empty', 'No consoles running.'))
+    // no confirm: it ends nothing, and Resume on the computer undoes it
+    if (s.consoles.some(function (c) { return c.status !== 'paused' })) main.appendChild(button('Pause all', '', pauseAll))
     s.consoles.forEach(function (c) {
       var row = el('div', 'row')
       row.appendChild(el('span', 'name', c.name))

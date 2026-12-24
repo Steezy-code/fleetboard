@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowUpCircle, Briefcase, ChevronDown, Folder, Minus, Plus, 
 import type { UpdateCheck } from '../../../main/update'
 import { invoke, on, IS_WIN } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
+import { panicLabel, resumeAfterPanic, usePanic } from '../engine/panic'
 import { UsagePill } from './UsagePill'
 import { closeWorkspaceAsking } from './closeWorkspace'
 
@@ -119,6 +120,7 @@ export function TopBar() {
       </button>
 
       <div className="spacer drag" />
+      <PanicBar />
       <PhoneInboxChip />
 
       {pendingResume > 0 && (
@@ -225,6 +227,24 @@ export function WindowControls() {
       <button className="icon-btn sm close" onClick={() => invoke('win:close')}>
         <X size={14} />
       </button>
+    </div>
+  )
+}
+
+/** After a panic stop, until what it paused is resumed (here or one by one). */
+function PanicBar() {
+  const panic = usePanic()
+  // a string, so the bar re-renders when its words change and not on every camera frame
+  const label = useApp((s) => panicLabel(panic, s))
+  if (!label) return null
+  return (
+    <div className="resume-banner no-drag" role="status">
+      <span>{label}</span>
+      {panic.paused.length > 0 && (
+        <button className="btn sm primary" title="Resume what the panic stop paused. Consoles you had paused before stay paused." onClick={() => void resumeAfterPanic()}>
+          Resume
+        </button>
+      )}
     </div>
   )
 }

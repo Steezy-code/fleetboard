@@ -7,12 +7,14 @@ import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/pr
 import { approvalFor, ASK_COPY } from '@shared/approvals'
 import { closeOnly } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
+import { pauseNotes } from '@shared/stop'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { newSecret, sameSecret } from './localserver'
 import { currentProject } from './store'
-import { answered } from './journal'
+import { answered, pausedAll } from './journal'
 import { answerAsk, fleetState, mergeReady, teamOfConsole } from './fleet'
 import { whyAsked } from './teamrules'
+import { stopBoard } from './stop'
 import { PAGE_CSS, PAGE_HTML, PAGE_JS } from './remote-page'
 
 // The Inbox on a phone. Off until the user turns it on in Settings. It then serves a small page and a
@@ -237,6 +239,22 @@ export function remoteState() {
   }
 }
 
+/**
+ * Pause all, from the phone: every running console of the open board, like Ctrl+Shift+. on it. Done here
+ * rather than asked of the window, which may be what is stuck. It answers once the freezes have landed or
+ * failed. `others` are running and not on that board (another project's), which this leaves alone.
+ */
+async function pauseBoard() {
+  const projectId = currentProject()?.id ?? ''
+  const r = await stopBoard(ctx, projectId)
+  const names = consoleNames()
+  const notes = pauseNotes(r, (ids) => ids.map((id) => names.get(id)?.name ?? 'A console').join(', '))
+  pausedAll('your phone', r, notes)
+  ctx.emit('remote:paused', projectId)
+  const running = ctx.ptys.list().filter((i) => ctx.ptys.status(i.id) !== 'paused' && !r.failed.includes(i.id))
+  return { ok: !notes.length, paused: r.paused.filter((id) => !r.unconfirmed.includes(id)).length, notes, others: running.length }
+}
+
 // ---------------------------------------------------------------- server
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -282,6 +300,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       const ok = answerAsk(body.askId, body.answer.trim().slice(0, 500), { fromOptions: true, projectId: currentProject()?.id ?? '' })
       return send(res, ok ? 200 : 409, { ok })
     }
+    if (url.pathname === '/api/pause-all') return send(res, 200, await pauseBoard())
     if (url.pathname === '/api/merge') {
       if (typeof body.projectId !== 'string' || body.confirm !== true) return send(res, 400, { error: 'confirm the merge' })
       // the project the phone was shown, and the card it confirmed

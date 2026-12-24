@@ -26,6 +26,7 @@ import * as fleet from './fleet'
 import { stopFleetTicks } from './fleet'
 import * as remote from './remote'
 import { dirs } from './paths'
+import * as stop from './stop'
 import { THEMES, themeById, type Theme } from '@shared/themes'
 import { toRendererPath } from './platform'
 import { catchStrayErrors, logError, logRepeated } from './errors'
@@ -184,7 +185,7 @@ function createWindow() {
         type: 'error',
         title: 'Fleetboard keeps crashing',
         message: `The window crashed ${crashes.length} times in a minute (${details.reason}).`,
-        detail: 'Your consoles are still running. Restart Fleetboard to see them again.'
+        detail: 'Your consoles were not closed. Restart Fleetboard to see them again.'
       })
       return
     }
@@ -280,7 +281,7 @@ function registerCore() {
   ctx.ipc.on('pty:resize', (_e, id: string, cols: number, rows: number) => ptys.resize(id, cols, rows))
   ctx.ipc.handle('pty:kill', (_e, id: string) => ptys.kill(id))
   ctx.ipc.handle('pty:pause', (_e, id: string) => ptys.pause(id))
-  ctx.ipc.handle('pty:resume', (_e, id: string) => ptys.resume(id))
+  ctx.ipc.handle('pty:resume', (_e, id: string) => stop.resumeOne(ctx, id))
   ctx.ipc.handle('pty:buffer', (_e, id: string) => ptys.buffer(id))
   ctx.ipc.handle('pty:tail', (_e, id: string, chars?: number) => ptys.tail(id, chars))
   ctx.ipc.handle('pty:prompt', (_e, id: string) => ptys.screen(id)?.prompt ?? null)
@@ -454,7 +455,7 @@ app.whenReady().then(async () => {
   await step('core', registerCore)
   // every module that takes IPC, in one list, so this reads as the map it looks like. skills used to
   // be registered from inside profiles, which made its handlers appear to come from nowhere.
-  const modules = { store, recovery, fsops, cli, agents, git, usage, profiles, skills, goal, knowledge, ci, sweep, starter, journal, update }
+  const modules = { store, recovery, fsops, cli, agents, git, usage, profiles, skills, goal, knowledge, ci, sweep, starter, journal, update, stop }
   for (const [name, m] of Object.entries(modules)) await step(name, () => m.register(ctx))
   // these two start servers, so they are awaited rather than listed
   await step('teams', () => fleet.register(ctx))

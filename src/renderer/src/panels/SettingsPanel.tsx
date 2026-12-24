@@ -41,6 +41,7 @@ const SHORTCUTS: [string, string][] = [
   ['1 – 9 (empty bar)', 'Answer the Inbox card in front'],
   ['Tab / Shift+Tab', 'Next / previous Inbox item (in the command bar)'],
   ['Ctrl+I', 'Show all Inbox items'],
+  ['Ctrl + Shift + .', 'Pause every running console on the board, in every workspace (Resume is in the top bar)'],
   ['V', 'Select tool'],
   ['P', 'Pen'],
   ['R', 'Shapes'],

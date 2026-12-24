@@ -50,7 +50,7 @@ Then install your agent CLIs in Windows as usual (Claude Code, Codex, Gemini…)
 
 What's different on Windows:
 - Shell consoles are PowerShell (PowerShell 7 when installed, else Windows PowerShell).
-- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and it is a real freeze: a paused agent is not quietly still working. Closing a console ends everything it started, paused or not.
+- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and it is a real freeze: a paused agent is not quietly still working. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part". Closing a console ends everything it started, paused or not.
 - The window uses the system's own minimize / maximize / close buttons, with Snap Layouts.
 - Claude Code's status hooks run through a small script (with Node when it's installed, else PowerShell).
 - Teams link dependencies into their worktrees with junctions, which need no admin rights.
@@ -103,7 +103,7 @@ Under the hood each team console is connected to a local MCP server (`fleet_plan
 
 ## The Inbox on your phone
 
-Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), and a read-only view of each console. Scan the QR code to open it.
+Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), a read-only view of each console, and **Pause all** (resume from the computer). Scan the QR code to open it.
 
 - **Off until you turn it on.** While it is on, the top bar shows a **Phone** badge.
 - **Tailscale** (recommended): listens on this computer's Tailscale address only; the connection is encrypted and works from anywhere on your tailnet. **Wi-Fi**: your local network address, plain HTTP (anyone who can see that network's traffic could copy the link). **This PC**: 127.0.0.1, to try it. It follows the address: when Tailscale connects after the app started, or Wi-Fi hands out a new one, it moves there (the QR code in Settings updates).
@@ -180,6 +180,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |

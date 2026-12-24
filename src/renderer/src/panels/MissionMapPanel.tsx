@@ -5,7 +5,7 @@ import type { ConsoleStatus, PtyInfo } from '@shared/types'
 import { ROLE_TINT } from '@shared/types'
 import { request } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, killConsoles, pauseAll, resumeAll } from '../engine/consoles'
+import { agentColor, agentLabel, killConsoles, pauseConsoles, resumeAll } from '../engine/consoles'
 import { Modal } from '../ui/Modal'
 import {
   BUCKET_LABEL,
@@ -457,7 +457,7 @@ function Details({
           </button>
           <div className="row">
             {live && (
-              <button className="btn sm grow" onClick={() => (status === 'paused' ? request('pty:resume', c.id) : request('pty:pause', c.id))}>
+              <button className="btn sm grow" onClick={() => void (status === 'paused' ? resumeAll : pauseConsoles)([c.id])}>
                 {status === 'paused' ? <Play size={12} /> : <Pause size={12} />}
                 {status === 'paused' ? 'Resume' : 'Pause'}
               </button>
@@ -507,7 +507,7 @@ function Details({
             <Frame size={14} /> Frame the team on the board
           </button>
           <div className="row">
-            <button className="btn sm grow" disabled={!t.memberIds.length} onClick={() => (paused ? resumeAll(t.memberIds) : pauseAll(t.memberIds))}>
+            <button className="btn sm grow" disabled={!t.memberIds.length} onClick={() => (paused ? resumeAll(t.memberIds) : pauseConsoles(t.memberIds))}>
               {paused ? <Play size={12} /> : <Pause size={12} />}
               {paused ? 'Resume team' : 'Pause team'}
             </button>

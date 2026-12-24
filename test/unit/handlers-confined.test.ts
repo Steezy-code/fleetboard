@@ -46,6 +46,7 @@ const EXEMPT: Record<string, string> = {
   'store:projectId p': 'this is how the project root is named: declareProject() takes only an existing folder, and projectRoot() refuses one too broad to be a project',
   'store:saveProject p': 'a board, written to dirs.projects under an id saveProject() checks; its path field is not opened, and projectRoot() refuses one too broad to be a project',
   'pty:teamRules rules': 'a list of { leadId, command, fingerprint }, kept in memory to word an approval card; none is a path and nothing is opened',
+  'stop:pauseAll known': 'console ids, looked up among the running consoles',
   'store:setSettings patch':'settings, merged into app.json; no field of it is opened here',
   'store:setGlobal value': 'stored in app.json under a key; mainOwnedGlobal() keeps the grants themselves out of reach. One key names folders, sweepRoots: it lets the morning sweep run read-only git commands in the repositories under folders the user chose in the Sweep panel, wherever they are, and that is allowed on purpose',
   'skills:read file': 'insideRoots() holds it to the skills folders; the personal one (~/.claude/skills) is outside what allowedPath allows',

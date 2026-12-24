@@ -2,7 +2,7 @@ import { LayoutGrid, Lightbulb, Map as MapIcon, Minus, Plus, Scan } from 'lucide
 import { useHelm } from '../voice/helm/helm'
 import { zoomToSelection } from '../board/Board'
 import { useApp, activeWs } from '../state/store'
-import { consoleNodes, pauseAll, resumeAll, spawnConsoles } from '../engine/consoles'
+import { consoleNodes, pauseConsoles, resumeAll, spawnConsoles } from '../engine/consoles'
 import { CommandBar } from '../voice/CommandBar'
 import { BranchBadge } from './BranchBadge'
 import { CiBadge } from './CiBadge'
@@ -76,11 +76,11 @@ export function BottomBar() {
         <button className="chip" onClick={() => app.openPanel('presets')}>
           Presets
         </button>
-        <button className="chip" onClick={() => pauseAll()} disabled={!consoleNodes().length}>
-          Pause all
+        <button className="chip" onClick={() => pauseConsoles(consoleNodes().map((n) => n.id))} disabled={!consoleNodes().length}>
+          Pause workspace
         </button>
-        <button className="chip" onClick={() => resumeAll()}>
-          Resume all
+        <button className="chip" onClick={() => resumeAll(consoleNodes().map((n) => n.id))}>
+          Resume workspace
         </button>
         <button className="chip" onClick={() => app.openPanel('memory')}>
           Memory

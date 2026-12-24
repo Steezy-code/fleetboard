@@ -1,0 +1,257 @@
+// Pause tells the truth: a console counts as paused only when its processes were frozen. It used to say
+// so whatever happened, and a second press then did nothing, because it was "paused" already.
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-pause-'))
+process.env.FLEETBOARD_HOME = home
+const { PtyManager } = await import('../../src/main/pty')
+const stop = await import('../../src/main/stop')
+const { StatusTracker } = await import('../../src/main/status')
+const { TermScreen } = await import('../../src/main/screen')
+const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
+
+const sent: unknown[][] = []
+const ptys = new PtyManager(() => ({ isDestroyed: () => false, send: (...a: unknown[]) => sent.push(a) }) as any, () => DEFAULT_SETTINGS)
+// a session leader like a pty's child is, so that it has a process group of its own on POSIX
+const real = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true })
+after(() => {
+  real.kill('SIGKILL')
+  clearInterval((ptys as any).tick)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+/** a console over a process of ours; NOBODY is one that cannot be frozen */
+const put = (id: string, pid: number) =>
+  (ptys as any).sessions.set(id, { id, agentId: 'shell', proc: { pid }, screen: new TermScreen(80, 24), tracker: new StatusTracker(Date.now(), false), activity: null, activityAt: 0, outputAt: 0, turn: 0, tree: { root: pid, held: [] } })
+const NOBODY = process.platform === 'win32' ? 4 : 1 // System: it may not be opened. On POSIX, never signalled
+/** Hold every freeze and thaw until the test says how it went. */
+async function gated(run: (g: { freezes: ((did: string) => void)[]; thaws: ((ok: boolean) => void)[] }) => Promise<void>) {
+  const g = { freezes: [] as ((did: string) => void)[], thaws: [] as ((ok: boolean) => void)[] }
+  const p = ptys as any
+  const own = { freeze: p.freeze, thaw: p.thaw }
+  p.freeze = (ss: unknown[]) => ss.map(() => new Promise((r) => g.freezes.push(r)))
+  p.thaw = (ss: unknown[]) => ss.map(() => new Promise((r) => g.thaws.push(r)))
+  try {
+    await run(g)
+  } finally {
+    Object.assign(p, own)
+  }
+}
+const settle = () => new Promise((r) => setTimeout(r, 5))
+const said = (id: string) => sent.filter((a) => a[0] === 'pty:status' && a[1] === id).map((a) => a[2])
+
+test('a freeze that fails is an error, the console is not paused, and pressing again tries again', async () => {
+  put('gone', NOBODY)
+  for (let press = 0; press < 2; press++) {
+    sent.length = 0
+    await assert.rejects(ptys.pause('gone'), /could not be paused/)
+    assert.notEqual(ptys.status('gone'), 'paused')
+    assert.equal(said('gone')[0], 'paused', 'it was tried')
+    assert.notEqual(said('gone').at(-1), 'paused', 'and the tile was told it did not work')
+  }
+})
+
+test('an id that is not running is a failure, not a success', async () => {
+  await assert.rejects(ptys.pause('nobody'), /could not be paused/)
+})
+
+test('of several paused at once, each says how it went; Resume resumes the ones that are paused', async () => {
+  put('real', real.pid!)
+  assert.deepEqual(await ptys.pauseMany(['real', 'gone']), ['ok', 'failed'])
+  assert.equal(ptys.status('real'), 'paused')
+  assert.deepEqual(await ptys.pauseMany(['real']), ['ok'], 'paused already is not a failure')
+  assert.deepEqual(await ptys.resumeMany(['real', 'gone']), [])
+  assert.notEqual(ptys.status('real'), 'paused')
+})
+
+test('a slow pause that fails does not undo a pause asked for since', () =>
+  gated(async (g) => {
+    const first = ptys.pauseMany(['real'])
+    const thaw = ptys.resumeMany(['real'])
+    const second = ptys.pauseMany(['real'])
+    g.freezes[1]!('ok')
+    g.thaws[0]!(true)
+    g.freezes[0]!('failed')
+    assert.deepEqual(await second, ['ok'])
+    await Promise.all([first, thaw])
+    assert.equal(ptys.status('real'), 'paused')
+  }))
+
+test('a resume that fails leaves the console paused, so that Resume can be pressed again', () =>
+  gated(async (g) => {
+    const r = ptys.resumeMany(['real'])
+    g.thaws[0]!(false)
+    assert.deepEqual(await r, ['real'])
+    assert.equal(ptys.status('real'), 'paused')
+    assert.equal(ptys.list().find((i) => i.id === 'real')?.doubt, 'unconfirmed', 'some of it may run already')
+  }))
+
+for (const doubt of ['partial', 'unconfirmed'] as const)
+  test(`a freeze that is ${doubt} keeps the console paused, says so, can be tried again, and Resume clears it`, () =>
+    gated(async (g) => {
+      put('half', NOBODY)
+      sent.length = 0
+      const told = () => sent.filter((a) => a[0] === 'pty:doubt').map((a) => a[2])
+      const one = ptys.pause('half')
+      g.freezes[0]!(doubt)
+      assert.equal(await one, doubt)
+      assert.equal(ptys.status('half'), 'paused')
+      assert.equal(ptys.list().find((i) => i.id === 'half')?.doubt, doubt, 'for a window that is loaded again')
+      const two = ptys.pause('half')
+      assert.equal(g.freezes.length, 2, 'a second press tries again')
+      g.freezes[1]!(doubt)
+      await two
+      const back = ptys.resumeMany(['half'])
+      g.thaws[0]!(true)
+      assert.deepEqual(await back, [])
+      assert.deepEqual(told(), [doubt, null, doubt, null])
+      assert.notEqual(ptys.status('half'), 'paused')
+    }))
+
+test('a console that ends during the freeze is reported as ended, and what was frozen of it is let go', () =>
+  gated(async (g) => {
+    put('brief', NOBODY)
+    const s = (ptys as any).sessions.get('brief')
+    const one = ptys.pause('brief')
+    ;(ptys as any).sessions.delete('brief')
+    s.tree.held.push({ pid: NOBODY })
+    g.freezes[0]!('ok')
+    assert.equal(await one, 'ended', 'not an error: it is not running')
+    assert.equal(g.thaws.length, 1)
+  }))
+
+// ---------------------------------------------------------------- with the panic stop (main/stop.ts) over it
+
+const ctx = { ptys, emit: () => {} } as any
+const board = ['a', 'b']
+const fresh = () => {
+  for (const id of (ptys as any).sessions.keys()) stop.release(ctx, id)
+  ;(ptys as any).sessions.clear()
+  board.forEach((id) => put(id, NOBODY))
+}
+
+test('a stop pressed while a tile’s Resume is still thawing keeps that console on its list', () =>
+  gated(async (g) => {
+    fresh()
+    const hand = ptys.pause('a')
+    g.freezes[0]!('ok')
+    await hand
+    const older = stop.resumeOne(ctx, 'a')
+    await settle()
+    const pressed = stop.stopBoard(ctx, 'p', board)
+    g.freezes[1]!('ok')
+    g.freezes[2]!('ok')
+    assert.deepEqual((await pressed).paused, board)
+    g.thaws[0]!(true)
+    await older
+    assert.deepEqual(stop.stopState('p').paused, board, 'the older Resume did not take it off')
+    assert.equal(ptys.status('a'), 'paused')
+  }))
+
+test('a tile’s Resume that fails puts the console back on the stop’s list, as it was', () =>
+  gated(async (g) => {
+    fresh()
+    const pressed = stop.stopBoard(ctx, 'p', board)
+    g.freezes[0]!('partial')
+    g.freezes[1]!('ok')
+    await pressed
+    const r = stop.resumeOne(ctx, 'a')
+    await settle()
+    assert.deepEqual(stop.stopState('p').paused, ['b'])
+    g.thaws[0]!(false)
+    await assert.rejects(r, /could not be fully resumed/)
+    assert.deepEqual(stop.stopState('p').paused.sort(), board)
+    // it may run already, so the next stop does not take it for paused
+    const again = stop.stopBoard(ctx, 'p', board)
+    assert.equal(g.freezes.length, 3)
+    g.freezes[2]!('ok')
+    assert.deepEqual(await again, { paused: ['a'], partial: [], unconfirmed: [], failed: [] })
+  }))
+
+test('a pause by hand still on its way when the stop is pressed is judged by how it ends', () =>
+  gated(async (g) => {
+    fresh()
+    const hand = ptys.pause('a').catch((e) => e.message)
+    const pressed = stop.stopBoard(ctx, 'p', board)
+    g.freezes[1]!('ok')
+    await settle()
+    assert.ok(stop.stopState('p').pausing, 'it waits for the one in flight')
+    g.freezes[0]!('failed')
+    assert.deepEqual(await pressed, { paused: ['b'], partial: [], unconfirmed: [], failed: ['a'] })
+    assert.match(await hand, /could not be paused/)
+    assert.deepEqual(stop.stopState('p').failed, ['a'])
+  }))
+
+test('a stop with a console in part, one not confirmed and one that ended: the first two stay its to resume, and a second press tries them again', () =>
+  gated(async (g) => {
+    fresh()
+    put('c', NOBODY)
+    const all = [...board, 'c']
+    const pressed = stop.stopBoard(ctx, 'p', all)
+    ;(ptys as any).sessions.delete('c')
+    ;(['partial', 'unconfirmed', 'failed'] as const).forEach((d, i) => g.freezes[i]!(d))
+    assert.deepEqual(await pressed, { paused: board, partial: ['a'], unconfirmed: ['b'], failed: [] })
+    const again = stop.stopBoard(ctx, 'p', all)
+    g.freezes[3]!('partial')
+    g.freezes[4]!('ok')
+    await again
+    assert.deepEqual(stop.stopState('p'), { paused: board, failed: [], pausing: false })
+    const back = stop.resumeBoard(ctx, 'p')
+    g.thaws.forEach((t) => t(true))
+    assert.deepEqual(await back, [])
+    assert.deepEqual(stop.stopState('p').paused, [])
+  }))
+
+for (const doubt of ['partial', 'unconfirmed'] as const)
+  test(`a console the user had paused, ${doubt}, is named by the stop but stays the user's to resume`, () =>
+    gated(async (g) => {
+      fresh()
+      const hand = ptys.pause('a')
+      g.freezes[0]!(doubt)
+      await hand
+      const pressed = stop.stopBoard(ctx, 'p', board)
+      g.freezes[1]!(doubt)
+      g.freezes[2]!('ok')
+      assert.deepEqual(await pressed, { paused: ['b'], partial: [], unconfirmed: [], failed: [], [doubt]: ['a'] })
+      assert.deepEqual(stop.stopState('p').paused, ['b'])
+      // and one whose first freeze is still on its way
+      fresh()
+      const flying = ptys.pause('a')
+      const second = stop.stopBoard(ctx, 'p', board)
+      g.freezes[3]!(doubt)
+      g.freezes[4]!('ok')
+      assert.deepEqual((await second)[doubt], ['a'])
+      await flying
+    }))
+
+test('quitting ends a frozen process that its console no longer leads to', { skip: process.platform !== 'win32' }, async () => {
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+  const idle = 'setInterval(() => {}, 1000)'
+  const deep = `const { spawn } = require('node:child_process'); const p = spawn(process.execPath, ['-e', '${idle}'], { stdio: 'ignore', detached: true, windowsHide: true }); console.log(JSON.stringify([process.pid, p.pid])); ${idle}`
+  const top = `const p = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(deep)}], { stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true }); ${idle}`
+  const root = spawn(process.execPath, ['-e', top], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  const [mid, orphan] = JSON.parse(await new Promise<string>((r) => root.stdout!.once('data', (d) => r(String(d))))) as [number, number]
+  const own = new PtyManager(() => null as any, () => DEFAULT_SETTINGS)
+  try {
+    ;(own as any).sessions.set('q', { ...(ptys as any).sessions.get('a'), id: 'q', proc: { pid: root.pid }, tracker: new StatusTracker(Date.now(), false), turn: 0, frozen: undefined, doubt: undefined, tree: { root: root.pid, held: [] } })
+    assert.equal(await own.pause('q'), 'ok')
+    process.kill(mid)
+    await settle()
+    assert.ok(alive(orphan))
+    await own.dispose()
+    assert.ok(!alive(root.pid!) && !alive(orphan))
+  } finally {
+    for (const pid of [root.pid!, orphan]) if (alive(pid)) process.kill(pid)
+  }
+})

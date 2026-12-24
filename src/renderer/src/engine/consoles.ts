@@ -1,4 +1,5 @@
 import type { BoardNode, ConsoleData, Role } from '@shared/types'
+import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult } from '@shared/stop'
 import { agentById } from '@shared/agents'
 import { request, on } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
@@ -17,7 +18,22 @@ export function wireConsoleEvents() {
   if (wired) return
   wired = true
   const app = useApp.getState
-  on('pty:status', (id: string, status) => app().setStatus(id, status))
+  on('pty:status', (id: string, status) => {
+    // Main starts consoles itself (a Lead's workers), and one in a workspace that is not on screen has
+    // no tile to say it runs: a console that reports is running.
+    if (status !== 'exited' && !isLive(id)) {
+      app().setLive(id, true)
+      // how it was started is main's to say; in the meantime it counts as not approving on its own
+      void request('pty:info', id).then((info) => info && isLive(id) && app().setLive(id, true, info.autoApproves), () => {})
+    }
+    app().setStatus(id, status)
+  })
+  on('pty:doubt', (id: string, doubt: Doubt | null) =>
+    useApp.setState((s) => {
+      const { [id]: _was, ...rest } = s.doubts
+      return { doubts: doubt ? { ...rest, [id]: doubt } : rest }
+    })
+  )
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
@@ -183,8 +199,38 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
   return true
 }
 
-export const pauseAll = (ids = consoleNodes().map((n) => n.id)) => Promise.all(ids.filter(isLive).map((id) => request('pty:pause', id)))
-export const resumeAll = (ids = consoleNodes().map((n) => n.id)) => Promise.all(ids.filter(isLive).map((id) => request('pty:resume', id)))
+export const consoleNames = (ids: string[]) => ids.map((id) => allConsoles().find((c) => c.id === id)?.data.name ?? 'A console').join(', ')
+
+/** Pause these consoles: one tile, a team, a workspace, whatever was named. What did not wholly take is said here. */
+export async function pauseConsoles(ids: string[]): Promise<PauseResult> {
+  const live = ids.filter(isLive)
+  const done = await Promise.allSettled(live.map((id) => request('pty:pause', id)))
+  const how = done.map((d) => (d.status === 'rejected' ? 'failed' : d.value))
+  const those = (...hows: Freeze[]) => live.filter((_, i) => hows.includes(how[i]!))
+  const r: PauseResult = { paused: those('ok', 'partial', 'unconfirmed'), partial: those('partial'), unconfirmed: those('unconfirmed'), failed: those('failed') }
+  const notes = pauseNotes(r, consoleNames)
+  if (notes.length) useApp.getState().toast(`Pause: ${notes.join('. ')}.`, 'warn')
+  return r
+}
+/** Resume these; the ones that failed, which the user is told of here. */
+export async function resumeAll(ids: string[]): Promise<string[]> {
+  const live = ids.filter(isLive)
+  const done = await Promise.allSettled(live.map((id) => request('pty:resume', id)))
+  const failed = live.filter((_, i) => done[i]?.status === 'rejected')
+  if (failed.length) useApp.getState().toast(`${consoleNames(failed)} could not be fully resumed. Try Resume again.`, 'warn')
+  return failed
+}
+
+/**
+ * Pause every running console in every workspace of the open board, once they have all stopped or
+ * failed to. Main decides which run (main/stop.ts): the board here can be behind. One already paused is
+ * in neither list: whoever paused it decides when it goes on.
+ */
+export async function pauseAll(): Promise<PauseResult> {
+  const project = useApp.getState().project
+  if (!project) return NOTHING_PAUSED
+  return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
+}
 
 /** Plain-text tail of a console's output. */
 export const consoleTail = (id: string, chars = 8000) => request('pty:tail', id, chars)
