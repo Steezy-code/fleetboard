@@ -243,7 +243,7 @@
   border-color: var(--accent);
 }
 .pill.untested {
-  color: var(--warn);
+  color: var(--warn-text);
   border-color: color-mix(in srgb, var(--warn) 40%, transparent);
   white-space: nowrap;
   flex: none;

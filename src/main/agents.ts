@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import type { AgentAvailability } from '@shared/types'
 import { AGENTS } from '@shared/agents'
 import type { MainContext } from './context'
 import { loginEnv, which } from './env'
-import { killTree, launch, launchOptions } from './platform'
+import { IS_WIN, killTree, launch, launchOptions } from './platform'
 
 let cache: AgentAvailability[] | null = null
 
@@ -13,15 +13,20 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
     const env = await loginEnv()
     const l = launch(bin, ['--version'], env)
     return await new Promise((resolve) => {
-      const child = execFile(l.file, l.args, { env, ...launchOptions(l) }, (err, out) => {
+      // detached on POSIX (its own process group), so that giving up ends whatever it started too
+      const child = spawn(l.file, l.args, { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'ignore'], ...launchOptions(l) })
+      let out = ''
+      const done = (v: string | null) => {
         clearTimeout(timer)
-        resolve(err ? null : String(out).trim().split('\n')[0]!.trim().slice(0, 60) || null)
-      })
-      // not execFile's own timeout: that ends only the wrapper (cmd.exe), and then waits for what it started
+        resolve(v)
+      }
       const timer = setTimeout(() => {
         killTree(child.pid)
-        resolve(null)
+        done(null)
       }, timeoutMs)
+      child.stdout.on('data', (d) => out.length < 4096 && (out += d))
+      child.on('error', () => done(null))
+      child.on('close', (code) => done(code === 0 ? out.trim().split('\n')[0]!.trim().slice(0, 60) || null : null))
     })
   } catch {
     return null

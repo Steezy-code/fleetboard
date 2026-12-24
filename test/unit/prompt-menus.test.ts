@@ -9,7 +9,7 @@ import type { Prompt } from '../../src/shared/prompt'
 const prompts = new Map<string, Prompt | null>()
 async function promptAt(file: string, mark: string) {
   if (!prompts.size) {
-    for (const f of ['claude-session.cast', 'shell-session.cast', 'gemini-first.cast', 'codex-first.cast', 'codex-session.cast', 'claude-automode.cast', 'gemini-session.cast', 'codex-approval.cast']) {
+    for (const f of ['claude-session.cast', 'shell-session.cast', 'gemini-first.cast', 'codex-first.cast', 'codex-session.cast', 'claude-automode.cast', 'gemini-session.cast', 'codex-approval.cast', 'codex-approval-0.166.cast']) {
       for (const m of (await replay(loadCast(f))).marks) prompts.set(`${f}|${m.mark}`, m.prompt)
     }
   }
@@ -74,8 +74,8 @@ test('Gemini: shell approval, with the command in a nested frame', async () => {
   assert.deepEqual(card?.options.map((o) => o.tone), ['allow', 'always', 'deny'])
 })
 
-test('Codex: command approval; the Inbox card shows the command', async () => {
-  const p = await promptAt('codex-approval.cast', 'needs-you: command approval')
+for (const cast of ['codex-approval.cast', 'codex-approval-0.166.cast']) test(`Codex: command approval; the Inbox card shows the command (${cast})`, async () => {
+  const p = await promptAt(cast, 'needs-you: command approval')
   assert.deepEqual(menu(p), [
     '* Yes, proceed (y)',
     "Yes, and don't ask again for commands that start with `touch made-by-codex.txt` (p)",

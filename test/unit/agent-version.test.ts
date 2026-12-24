@@ -38,6 +38,14 @@ test('probe: a CLI that never answers is given up on, whatever it started', asyn
   assert.ok(Date.now() - from < 5000, `took ${Date.now() - from} ms`)
 })
 
+test('probe: giving up ends what the CLI started, not only the CLI', async () => {
+  // the CLI's own child writes a file 2 seconds in, unless it was ended with it
+  const file = cli('cmd /c "ping -n 3 127.0.0.1 >nul & echo x>%~dp0left"', '(sleep 2; echo x > "$(dirname "$0")/left") &\nwait')
+  assert.equal(await probeVersion(file, 500), null)
+  await new Promise((r) => setTimeout(r, 3500))
+  assert.equal(fs.existsSync(path.join(path.dirname(file), 'left')), false)
+})
+
 // server rendering reads the store's initial state
 const chip = (agentId: string, version?: string | null) => {
   useApp.getInitialState().agents = version === undefined ? [] : [{ id: agentId, path: `/bin/${agentId}`, version }]

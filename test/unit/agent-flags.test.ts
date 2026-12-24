@@ -69,6 +69,8 @@ for (const id of Object.keys(TESTED)) {
   const bin = which(agent.bin)
   test(`${agent.name}: the installed version is one the recordings cover`, { skip: !bin && `${agent.bin} is not installed` }, () => {
     const installed = run(bin!, ['--version']).trim()
-    assert.notEqual(versionState(id, installed), 'newer', `${agent.bin} is ${installed}, TESTED is ${TESTED[id]}: re-record casts, then bump TESTED`)
+    const state = versionState(id, installed)
+    assert.notEqual(state, 'unknown', `${agent.bin} is installed, but its --version has no version in it: ${JSON.stringify(installed)}`)
+    assert.notEqual(state, 'newer', `${agent.bin} is ${installed}, TESTED is ${TESTED[id]}: re-record casts, then bump TESTED`)
   })
 }

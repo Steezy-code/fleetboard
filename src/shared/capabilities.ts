@@ -20,9 +20,14 @@ export function capabilitiesOf(id: string) {
 }
 
 /**
- * The newest version (major.minor) of each integrated CLI whose real screens the status model was run
- * against: the recordings in test/fixtures/casts, which show the version they were made with. Raise one
- * only after recording that version (test/tools/record.mjs) and seeing its casts pass.
+ * The newest version (major.minor) of each integrated CLI that any cast in test/fixtures/casts was
+ * recorded with. It does not mean every screen was recorded on that version. What each value rests on:
+ * - claude: casts on 2.1.303.
+ * - codex: command approvals on 0.166.0. Sign-in, folder trust and typing were last recorded on 0.163.0.
+ *   The Windows sandbox-setup menu ("Set up default sandbox") is not recorded on any version.
+ * - gemini: casts on 0.64.0.
+ * Raise one only after recording that version (test/tools/record.mjs) and seeing its casts pass, and
+ * say here which screens were recorded.
  */
 export const TESTED: Record<string, string> = { claude: '2.1', codex: '0.166', gemini: '0.64' }
 
