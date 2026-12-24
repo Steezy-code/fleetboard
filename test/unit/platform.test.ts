@@ -2,10 +2,11 @@
 // lookup whatever the variable's case. (Process trees and PowerShell consoles are covered by CI on Windows.)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cmdQuote, findExecutable, launch, pathOf, shimScript } from '../../src/main/platform'
+import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimScript } from '../../src/main/platform'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-platform-'))
 
@@ -130,4 +131,14 @@ test('any other launch takes such text as it is', () => {
   assert.deepEqual(launch(exe, text, process.env), { file: exe, args: text })
   // the npm wrapper of the first test: node runs its script
   if (process.platform === 'win32') assert.deepEqual(launch(path.join(dir, 'claude.cmd'), text, process.env).args.slice(1), text)
+})
+
+test('what is not refused reaches a .cmd as written, by the one line both ways of starting it use', windows, () => {
+  const text = 'a & b | c < d > e ^ f (g) "h" caf\u00E9, it\u2019s 5'
+  const l = launch(agent, ['-p', text, 'x" & echo PWNED>PWNED.txt & rem '], process.env)
+  assert.deepEqual(l.args, [l.line])
+  const r = spawnSync(l.file, l.args, { cwd: dir, env: process.env, ...launchOptions(l) })
+  assert.equal(r.status, 0)
+  assert.match(fs.readFileSync(seen, 'latin1'), /^-p "a & b \| c < d > e \^ f \(g\) ""h"" caf., it.s 5" "x"" & echo PWNED>PWNED\.txt & rem "/)
+  assert.ok(!fs.existsSync(path.join(dir, 'PWNED.txt')))
 })

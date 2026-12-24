@@ -69,6 +69,8 @@ export function findExecutable(bin: string, env: Record<string, string | undefin
 export interface Launch {
   file: string
   args: string[]
+  /** cmd.exe's arguments as the one line it must be given, with nothing quoted again. `args` is then this line alone. */
+  line?: string
 }
 
 /**
@@ -129,7 +131,8 @@ export function launch(file: string, args: string[], env: Record<string, string 
     throw new Error(`${name} is installed as a ${ext.toLowerCase()} file, and the text passed to it or its own path contains a character (% or !, a curly quote, or a line break) that Windows would change before the program sees it. Install ${name} with npm or as a .exe to run it from here.`)
   }
   const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
-  return { file: comspec, args: ['/d', '/s', '/c', `"${[file, ...args].map(cmdQuote).join(' ')}"`] }
+  const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
+  return { file: comspec, args: [line], line }
 }
 
 /**
@@ -151,7 +154,7 @@ const FOLDS = /\u0308|\u030E|[\u00A1\u01C3\u066A\u2030\u00A8\u02B9\u02BA\u201C-\
 const changedByCmd = (text: string) => /[%!\r\n\0]/.test(text.normalize('NFKC')) || FOLDS.test(text)
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
-export const launchOptions = (l: Launch) => (IS_WIN && /cmd\.exe$/i.test(l.file) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
+export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || /cmd\.exe$/i.test(l.file)) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
 
 /**
  * The user's home as agent CLIs see it: $HOME on POSIX; on Windows the profile folder (USERPROFILE),
