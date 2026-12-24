@@ -183,8 +183,23 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
   return true
 }
 
-export const pauseAll = (ids = consoleNodes().map((n) => n.id)) => Promise.all(ids.filter(isLive).map((id) => request('pty:pause', id)))
-export const resumeAll = (ids = consoleNodes().map((n) => n.id)) => Promise.all(ids.filter(isLive).map((id) => request('pty:resume', id)))
+/** Pause these consoles: a team, a workspace, whatever was named. */
+export const pauseConsoles = (ids: string[]) => Promise.all(ids.filter(isLive).map((id) => request('pty:pause', id)))
+export const resumeAll = (ids: string[]) => Promise.all(ids.filter(isLive).map((id) => request('pty:resume', id)))
+
+/**
+ * Pause every running console in every workspace of the open board. One already paused is in neither
+ * list: whoever paused it decides when it goes on.
+ *
+ * `failed` is what main refused or could not be asked. An empty one is not proof that the rest froze:
+ * on Windows the freeze itself reports nothing back (main/suspend.ts).
+ */
+export async function pauseAll(): Promise<{ paused: string[]; failed: string[] }> {
+  const { statuses } = useApp.getState()
+  const ids = allConsoles().map((c) => c.id).filter((id) => isLive(id) && statuses[id] !== 'paused')
+  const done = await Promise.allSettled(ids.map((id) => request('pty:pause', id)))
+  return { paused: ids.filter((_, i) => done[i]?.status === 'fulfilled'), failed: ids.filter((_, i) => done[i]?.status === 'rejected') }
+}
 
 /** Plain-text tail of a console's output. */
 export const consoleTail = (id: string, chars = 8000) => request('pty:tail', id, chars)

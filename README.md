@@ -101,7 +101,7 @@ Under the hood each team console is connected to a local MCP server (`fleet_plan
 
 ## The Inbox on your phone
 
-Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), and a read-only view of each console. Scan the QR code to open it.
+Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), a read-only view of each console, and **Pause all** (resume from the computer). Scan the QR code to open it.
 
 - **Off until you turn it on.** While it is on, the top bar shows a **Phone** badge.
 - **Tailscale** (recommended): listens on this computer's Tailscale address only; the connection is encrypted and works from anywhere on your tailnet. **Wi-Fi**: your local network address, plain HTTP (anyone who can see that network's traffic could copy the link). **This PC**: 127.0.0.1, to try it. It follows the address: when Tailscale connects after the app started, or Wi-Fi hands out a new one, it moves there (the QR code in Settings updates).
@@ -178,6 +178,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |

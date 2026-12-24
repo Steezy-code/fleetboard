@@ -94,6 +94,7 @@ src/renderer/src/
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()
+  engine/panic.ts        panic stop: pauseAll() from the shortcut, voice or phone, and the ids its Resume brings back
   engine/engines.ts      registerEngine(fn) — background engines started once at boot
   board/                 Board (pan/zoom/marquee/drop), NodeFrame, GroupFrame, Wires, InkLayer, BoardOverlays
   nodes/registry.tsx     NODE_DEFS: node type → component; nodes/*Node.tsx

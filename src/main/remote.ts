@@ -10,7 +10,7 @@ import { qrSvg } from '@shared/qr'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { newSecret, sameSecret } from './localserver'
 import { currentProject } from './store'
-import { answered } from './journal'
+import { answered, pausedAll } from './journal'
 import { answerAsk, fleetState, mergeReady } from './fleet'
 import { PAGE_CSS, PAGE_HTML, PAGE_JS } from './remote-page'
 
@@ -235,6 +235,29 @@ export function remoteState() {
   }
 }
 
+/**
+ * Pause all, from the phone: every running console of the open board, like Ctrl+Shift+. on it. Done here
+ * rather than asked of the window, which may be what is stuck; the window is told, for its Resume.
+ * `others` are running and not on that board (another project's), which this leaves alone.
+ */
+function pauseBoard() {
+  const board = consoleNames()
+  const running = ctx.ptys.list().map((i) => i.id).filter((id) => ctx.ptys.status(id) !== 'paused')
+  const paused: string[] = []
+  const failed: string[] = []
+  for (const id of running.filter((id) => board.has(id))) {
+    try {
+      ctx.ptys.pause(id)
+      paused.push(id)
+    } catch {
+      failed.push(id)
+    }
+  }
+  pausedAll('your phone', paused, failed)
+  ctx.emit('remote:paused', paused, failed)
+  return { ok: !failed.length, paused: paused.length, failed: failed.length, others: running.length - paused.length - failed.length }
+}
+
 // ---------------------------------------------------------------- server
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -280,6 +303,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       const ok = answerAsk(body.askId, body.answer.trim().slice(0, 500), { fromOptions: true, projectId: currentProject()?.id ?? '' })
       return send(res, ok ? 200 : 409, { ok })
     }
+    if (url.pathname === '/api/pause-all') return send(res, 200, pauseBoard())
     if (url.pathname === '/api/merge') {
       if (typeof body.projectId !== 'string' || body.confirm !== true) return send(res, 400, { error: 'confirm the merge' })
       // the project the phone was shown, and the card it confirmed

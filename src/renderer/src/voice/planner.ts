@@ -215,6 +215,12 @@ function ruleFocus(t: string): LocalPlan | null {
   return { actions: [{ type: 'focus', target }], say: '' }
 }
 
+/** The panic stop: the whole board, every workspace ("pause everyone" is the one in front of the user). */
+function ruleStopAll(t: string): LocalPlan | null {
+  if (!/^(panic( stop)?|(stop|halt) (everything|everyone|everybody|all|all of them|all (the )?(agents|consoles|terminals)))$/.test(t)) return null
+  return { actions: [{ type: 'pauseAll' }], say: '' }
+}
+
 function rulePauseResume(t: string): LocalPlan | null {
   const m = /^(pause|freeze|hold|suspend|resume|unpause|un-pause|continue|unfreeze|wake up)\s+(.+)$/.exec(t)
   if (!m) return null
@@ -380,6 +386,7 @@ function ruleTell(t: string, original: string): LocalPlan | null {
 }
 
 const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
+  ruleStopAll,
   ruleWorkspace,
   ruleZoom,
   rulePanel,
@@ -461,6 +468,7 @@ export const ACTION_SCHEMA = `Action schema (use console ids or exact console na
 - {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console>?"}
 - {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true}
 - {"type":"pause","targets":[...]} / {"type":"resume","targets":[...]} / {"type":"kill","targets":[...]}
+- {"type":"pauseAll"} (pauses every console in every workspace; only for "stop everything")
 - {"type":"group","targets":[...consoles],"name":"<team name>","role":"<role>"}
 - {"type":"ungroup","team":"<team>"} / {"type":"deleteTeam","team":"<team>"}
 - {"type":"orchestrator"} (adds an orchestrator node) / {"type":"wire","from":"orchestrator|<id/name>","to":"<team or console>"}
@@ -658,6 +666,16 @@ export async function runCommand(raw: string, source: Source) {
   thread().add('user', text, source)
   setVoice({ transcript: text, reply: '', captionUntil: Date.now() + 8000 })
   const light = text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+  // 0. "stop everything" comes before whatever else its "stop" could mean: a no to a waiting plan, or
+  // quiet, please
+  const stop = parseLocal(text)
+  if (stop?.actions.every((a) => a.type === 'pauseAll')) {
+    stopSpeaking()
+    useVoice.getState().cancelThinking?.()
+    setVoice({ pending: null })
+    return plan(stop.actions, stop.say, text, false)
+  }
 
   // 1. confirmation
   if (livePending()) {

@@ -12,3 +12,44 @@ test('the phone page’s app.js parses, and says what a check ran without', () =
   assert.doesNotThrow(() => new Script(PAGE_JS))
   assert.match(PAGE_JS, /'Ran without: ' \+ withheld\.join\(', '\)/)
 })
+
+test('Pause all on the phone is one tap: it asks nothing, and is offered only while something runs', async () => {
+  const element = (tag: string): any => ({
+    tag, className: '', textContent: '', children: [] as any[], on: {} as Record<string, () => void>,
+    appendChild(c: any) { this.children.push(c) },
+    addEventListener(type: string, fn: () => void) { this.on[type] = fn },
+    querySelectorAll: () => []
+  })
+  const run = async (status: string) => {
+    const byId = new Map<string, any>()
+    const posts: { path: string; body: string }[] = []
+    const state = { project: { id: 'p', name: 'p' }, consoles: [{ id: 'a', name: 'Maya', status }], approvals: [], asks: [], ready: null }
+    new Script(PAGE_JS).runInNewContext({
+      location: { hash: '#secret', pathname: '/' },
+      history: { replaceState() {} },
+      sessionStorage: { setItem() {}, getItem: () => 'secret' },
+      document: {
+        hidden: false,
+        addEventListener() {},
+        createElement: element,
+        createTextNode: (t: string) => ({ textContent: t }),
+        getElementById: (id: string) => byId.get(id) ?? byId.set(id, element(id)).get(id)
+      },
+      confirm: () => assert.fail('it asked'),
+      setTimeout: () => 0,
+      clearTimeout() {},
+      fetch: async (path: string, o: any) => {
+        if (o.method === 'POST') posts.push({ path, body: o.body })
+        return { status: 200, json: async () => (path === '/api/state' ? state : { ok: true, paused: 1, failed: 0, others: 2 }) }
+      }
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    return { button: byId.get('main').children.find((c: any) => c.textContent === 'Pause all'), posts, toast: () => byId.get('toast')?.textContent }
+  }
+  const page = await run('working')
+  page.button.on.click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(page.posts, [{ path: '/api/pause-all', body: '{}' }])
+  assert.equal(page.toast(), 'Paused 1. 2 on another board still running.')
+  assert.equal((await run('paused')).button, undefined, 'nothing left to pause')
+})

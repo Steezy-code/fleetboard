@@ -156,6 +156,7 @@ export const EVENT_CHANNELS = [
   "pty:status",
   "pty:write",
   "remote:changed",
+  "remote:paused",
   "remote:status",
   "store:recovered",
   "sweep:progress",

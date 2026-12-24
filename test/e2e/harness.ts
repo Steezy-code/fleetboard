@@ -432,6 +432,13 @@ export class App {
     if (!ok) throw new Error(`nothing to click: ${selector}${text ? ` "${text}"` : ''}`)
   }
 
+  /** A real key press, to whatever has the focus. modifiers: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift, added up. */
+  async press(key: string, code: string, keyCode: number, modifiers = 0) {
+    const k = { key, code, windowsVirtualKeyCode: keyCode, modifiers }
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k })
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k })
+  }
+
   texts(selector: string) {
     return this.eval((selector) => [...document.querySelectorAll<HTMLElement>(selector)].map((e) => e.innerText), selector)
   }

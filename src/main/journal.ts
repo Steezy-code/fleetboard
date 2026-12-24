@@ -172,6 +172,10 @@ export function register(ctx: MainContext) {
   })
 }
 
+/** Every console of the board paused at once, from the phone. */
+export const pausedAll = (by: string, paused: string[], failed: string[]) =>
+  append({ kind: 'console.pause', text: `${by} paused ${paused.length} console${paused.length === 1 ? '' : 's'}${failed.length ? `; ${failed.length} could not be paused` : ''}`, detail: { by, paused, failed } })
+
 /** A prompt answered on the user's behalf: the entry that matters most for trusting the rest. */
 export const answered = (by: string, consoleId: string, what: string) =>
   append({ kind: 'prompt.answer', text: `${by} answered "${what}"`, detail: { consoleId, by } })

@@ -179,3 +179,44 @@ test('on Wi-Fi a link lasts a day; on Tailscale it lasts until New link', async 
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, old, 'Tailscale is encrypted: its link is kept')
   remoteStatus()
 })
+
+test('Pause all from the phone pauses the open board, needs the secret and its own origin, and is in the Night log', async () => {
+  const { register } = await import('../../src/main/remote')
+  const { saveProject } = await import('../../src/main/store')
+  const { read } = await import('../../src/main/journal')
+  const node = (id: string) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: id, agentId: 'claude' } })
+  const ws = (id: string, ids: string[]) => ({ id, name: id, nodes: ids.map(node), groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} })
+  saveProject({ schema: 1, id: 'pause-all', name: 'p', path: process.env.FLEETBOARD_HOME!, activeWorkspaceId: 'w1', lastOpened: 0, extras: {}, workspaces: [ws('w1', ['a', 'mine', 'stuck']), ws('w2', ['b'])] } as any)
+  const status = new Map([['a', 'working'], ['mine', 'paused'], ['stuck', 'idle'], ['b', 'needs-you'], ['elsewhere', 'working']])
+  const ptys = {
+    list: () => [...status.keys()].map((id) => ({ id })),
+    status: (id: string) => status.get(id) ?? null,
+    pause: (id: string) => {
+      if (id === 'stuck') throw new Error('no')
+      status.set(id, 'paused')
+    }
+  }
+  const handlers = new Map<string, (...a: any[]) => any>()
+  const events: unknown[][] = []
+  await register({ ipc: { handle: (ch: string, fn: any) => handlers.set(ch, fn) }, emit: (...e: unknown[]) => events.push(e), ptys } as any)
+  const u = new URL((await handlers.get('remote:enable')!({}, 'local')).url)
+  const post = (secret: string, more: Record<string, string> = {}) =>
+    fetch(`${u.origin}/api/pause-all`, { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', ...more }, body: '{}' })
+  try {
+    assert.equal((await post('f'.repeat(48))).status, 401)
+    assert.equal((await post(u.hash.slice(1), { Origin: 'http://evil.example' })).status, 403)
+    assert.equal(status.get('a'), 'working', 'refused means nothing was paused')
+
+    const r = await post(u.hash.slice(1))
+    assert.equal(r.status, 200)
+    assert.deepEqual(await r.json(), { ok: false, paused: 2, failed: 1, others: 1 })
+    assert.equal(status.get('a'), 'paused')
+    assert.equal(status.get('b'), 'paused', 'the other workspace too')
+    assert.equal(status.get('elsewhere'), 'working', 'not another project’s')
+    assert.deepEqual(events.find(([ch]) => ch === 'remote:paused'), ['remote:paused', ['a', 'b'], ['stuck']], 'the board is told which, for its Resume')
+    const logged = read().filter((e) => e.kind === 'console.pause')
+    assert.deepEqual(logged.map((e) => e.text), ['your phone paused 2 consoles; 1 could not be paused'])
+  } finally {
+    await handlers.get('remote:disable')!({})
+  }
+})
