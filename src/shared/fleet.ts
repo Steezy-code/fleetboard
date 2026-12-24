@@ -138,11 +138,23 @@ export interface Overlap {
   tasks: string[]
 }
 
+/**
+ * Entries come from a model and are compared in the main process and on every card, so there is a
+ * limit to them. One over the length is dropped, not cut: a shortened path names a different file.
+ */
+const withinLimits = (files: string[]) => files.filter((f) => f.trim() && f.length <= 300).slice(0, 50)
+
 /** An ownership entry as a path from the repo root; the root itself (`.`, `/`) is every file. */
 const claimPath = (raw: string) => {
-  const p = norm(norm(raw.trim()).replace(/^\/+/, ''))
+  const p = norm(norm(raw.trim()).replace(/\/{2,}/g, '/').replace(/^\//, ''))
   return p === '' || p === '.' ? '**' : p
 }
+
+/** Is this a glob that is cheap to match? `covers` backtracks, and each `*` in a name multiplies its work. */
+const cheapGlob = (p: string) => /[*?]/.test(p) && p.replace(/[^*?]/g, '').length <= 3 && !/\*[^*/]+\*[^*/]+\*/.test(p)
+
+/** glob comparisons one call makes before it stops: far beyond a real plan, and under a second or two at worst */
+const GLOB_TRIES = 10_000
 
 /**
  * The paths more than one task claims: the same path, or one beneath a folder (or matching a glob)
@@ -151,17 +163,35 @@ const claimPath = (raw: string) => {
  *
  * ponytail: a glob is matched against the other entries as written, never against the repo's files,
  * so two globs that only partly intersect (`src/a*` and `src/*.ts`) or a bare `*.ts` against a folder
- * go unnoticed. Expand them over `git ls-files` if Leads turn out to plan in globs.
+ * go unnoticed. Expand them over `git ls-files` if Leads turn out to plan in globs. A glob with more
+ * than 3 wildcards, or three `*` in one name, is compared as plain text, and globs stop being matched
+ * after GLOB_TRIES; a matcher that does not backtrack would lift both. An absolute path is taken as
+ * one from the repo root, so `C:/repo/src/a.ts` never meets `src/a.ts`: nothing here knows the root.
  */
 export function overlaps(tasks: { id: string; files: string[] }[], platform: string): Overlap[] {
-  const fold = platform === 'win32'
-  const claims = tasks.map((t) => ({ id: t.id, paths: t.files.filter((f) => f.trim()).map(claimPath) }))
-  const seen = new Map<string, Overlap>()
-  for (const file of claims.flatMap((c) => c.paths)) {
-    const key = fold ? file.toLowerCase() : file
-    if (!seen.has(key)) seen.set(key, { file, tasks: claims.filter((c) => c.paths.some((p) => covers(file, p, fold))).map((c) => c.id) })
-  }
-  return [...seen.values()].filter((o) => o.tasks.length > 1)
+  const key = (p: string) => (platform === 'win32' ? p.toLowerCase() : p)
+  /** each path claimed, as first spelled */
+  const files = new Map<string, string>()
+  /** who claims exactly this path; the whole repo is '', which every path is beneath */
+  const claimed = new Map<string, Set<number>>()
+  const globs: { glob: string; task: number }[] = []
+  tasks.forEach((t, task) => {
+    for (const p of new Set(withinLimits(t.files).map(claimPath))) {
+      const k = key(p)
+      if (!files.has(k)) files.set(k, p)
+      const at = p === '**' ? '' : k
+      claimed.set(at, (claimed.get(at) ?? new Set()).add(task))
+      if (at && cheapGlob(k)) globs.push({ glob: k, task })
+    }
+  })
+  let tries = GLOB_TRIES
+  return [...files].flatMap(([k, file]) => {
+    const on = new Set(claimed.get(''))
+    // the path itself, then every folder above it
+    for (let end = k.length; end > 0; end = k.lastIndexOf('/', end - 1)) for (const task of claimed.get(k.slice(0, end)) ?? []) on.add(task)
+    for (const { glob, task } of globs) if (!on.has(task) && tries-- > 0 && covers(k, glob, false)) on.add(task)
+    return on.size > 1 ? [{ file, tasks: tasks.filter((_, i) => on.has(i)).map((t) => t.id) }] : []
+  })
 }
 
 /** What the open tasks on the plan claim: what the worker on it was given, or what the Lead planned before there is one. */
@@ -174,14 +204,21 @@ export function planClaims(tasks: FleetTask[], members: Record<string, FleetMemb
   })
 }
 
-/** The files fleet_plan names for its i-th task. The argument comes from a model, so any shape may arrive. */
-export function plannedOwns(owns: unknown, i: number): string[] {
-  const mine: unknown = Array.isArray(owns) ? owns[i] : undefined
-  return (Array.isArray(mine) ? mine : [mine]).filter((f): f is string => typeof f === 'string')
+/** The files fleet_plan names for the i-th of its `count` tasks. The argument comes from a model, so any shape may arrive. */
+export function plannedOwns(owns: unknown, i: number, count: number): string[] {
+  if (!Array.isArray(owns)) return []
+  // one task, and a flat list: they are all its files
+  const mine: unknown = count === 1 && owns.every((f) => typeof f === 'string') ? owns : owns[i]
+  return withinLimits((Array.isArray(mine) ? mine : [mine]).filter((f): f is string => typeof f === 'string'))
 }
 
+/** A path as it is shown: on one line, with nothing invisible in it, and a long one without its middle. */
+const shownPath = (p: string) => {
+  const line = p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
+  return line.length > 120 ? `${line.slice(0, 50)}…${line.slice(-69)}` : line
+}
 const capped = (lines: string[], max: number) => (lines.length > max ? [...lines.slice(0, max), `and ${lines.length - max} more`] : lines)
-const bothOwn = (o: Overlap) => `${o.tasks.length === 2 ? 'both' : 'all'} own ${o.file}`
+const bothOwn = (o: Overlap) => `${o.tasks.length === 2 ? 'both' : 'all'} own ${shownPath(o.file)}`
 
 /** The plan card's lines, one per shared file. */
 export const overlapLines = (found: Overlap[]) => capped(found.map((o) => `${o.tasks.length} tasks ${bothOwn(o)}`), 3)

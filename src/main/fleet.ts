@@ -918,9 +918,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
   switch (name) {
     case 'fleet_plan': {
       const estimates: unknown[] = Array.isArray(a.estimates) ? a.estimates : []
-      s.tasks = (a.tasks ?? []).map((t: string, i: number): FleetTask => {
+      s.tasks = (a.tasks ?? []).map((t: string, i: number, all: string[]): FleetTask => {
         const estimate = estimateOf(estimates[i])
-        const owns = plannedOwns(a.owns, i)
+        const owns = plannedOwns(a.owns, i, all.length)
         return { id: uid('t'), title: String(t), status: 'todo', ...(estimate ? { estimate } : {}), ...(owns.length ? { owns } : {}) }
       })
       ctx.emit('fleet:plan', { leadId: m.id })

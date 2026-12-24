@@ -94,10 +94,10 @@ test('planClaims: open tasks only, and a running worker counts for what it was r
 })
 
 test('plannedOwns: the files a plan names are read whatever shape the model sent them in', () => {
-  assert.deepEqual([0, 1, 2].map((i) => plannedOwns([['a.ts', 'b/'], 'c.ts'], i)), [['a.ts', 'b/'], ['c.ts'], []])
-  assert.deepEqual(plannedOwns('a.ts', 0), [])
-  assert.deepEqual(plannedOwns(undefined, 0), [])
-  assert.deepEqual(plannedOwns([[null, 7, { path: 'x' }, 'a.ts']], 0), ['a.ts'])
+  assert.deepEqual([0, 1, 2].map((i) => plannedOwns([['a.ts', 'b/'], 'c.ts'], i, 3)), [['a.ts', 'b/'], ['c.ts'], []])
+  assert.deepEqual(plannedOwns('a.ts', 0, 1), [])
+  assert.deepEqual(plannedOwns(undefined, 0, 1), [])
+  assert.deepEqual(plannedOwns([[null, 7, { path: 'x' }, 'a.ts']], 0, 1), ['a.ts'])
 })
 
 test('overlapLines: the card counts tasks and stops at three files', () => {
@@ -118,4 +118,70 @@ test('overlapNote: a fact and a request for the Lead, and nothing when nothing o
   assert.doesNotMatch(note, /\buser\b|\bmust\b/i)
   const many = overlapNote(Array.from({ length: 12 }, (_, i) => ({ file: `f${i}.ts`, tasks: ['task 1', 'task 2'] })))
   assert.match(many, /f9\.ts\n- and 2 more\n/)
+})
+
+/** Generous, for a loaded machine: what it guards against took seconds to minutes. */
+const quick = (what: string, run: () => void) => {
+  const from = performance.now()
+  run()
+  const ms = performance.now() - from
+  assert.ok(ms < 500, `${what} took ${Math.round(ms)} ms`)
+}
+
+test('overlaps: three stars in one name are compared as text, not matched slowly', () => {
+  quick('hostile three-star globs', () => {
+    const globs = Array.from({ length: 50 }, (_, i) => `*a*a*b${i}`)
+    const paths = Array.from({ length: 50 }, (_, i) => 'a'.repeat(290) + i)
+    assert.deepEqual(two(globs, paths), [])
+  })
+})
+
+test('overlaps: 50 entries against 50 is quick, whatever they are', () => {
+  const of = (f: (i: number) => string) => Array.from({ length: 50 }, (_, i) => f(i))
+  quick('plain paths', () => assert.equal(two(of((i) => `src/${i}.ts`), of((i) => `src/${i}.ts`)).length, 50))
+  quick('globs', () => assert.equal(two(of((i) => `src/${i}/**/*.ts`), of((i) => `src/${i}/a/b.ts`)).length, 50))
+})
+
+test('overlaps: a glob of many wildcards is only the same as itself', () => {
+  const glob = '**/'.repeat(12) + 'zz'
+  quick('a 12-repeat glob', () => assert.deepEqual(two([glob], ['a/'.repeat(30) + 'b']), []))
+  assert.deepEqual(two([glob], [glob]), both(glob))
+  assert.deepEqual(two(['src/**/*.ts'], ['src/a/b.ts']), both('src/a/b.ts'), 'three is still a glob')
+  assert.deepEqual(two(['src/*/*/*.ts'], ['src/a/b/c.ts']), both('src/a/b/c.ts'), 'one in each folder is too')
+})
+
+test('overlaps: 50 entries a task, and none over 300 characters, wherever the list came from', () => {
+  const filler = Array.from({ length: 50 }, (_, i) => `f${i}.ts`)
+  assert.deepEqual(two([...filler, 'late.ts'], ['late.ts']), [])
+  const long = 'x'.repeat(301)
+  assert.deepEqual(two([long], [long]), [])
+  quick('an oversized list', () => two(Array.from({ length: 5000 }, (_, i) => `a${i}`), Array.from({ length: 5000 }, (_, i) => `b${i}`)))
+})
+
+test('overlaps: repeated slashes are one', () => {
+  assert.deepEqual(two(['src//a.ts'], ['src/a.ts']), both('src/a.ts'))
+  assert.deepEqual(two(['src\\\\a.ts'], ['.//src///a.ts']), both('src/a.ts'))
+})
+
+test('plannedOwns: capped like overlaps, and dropped rather than cut short', () => {
+  const got = plannedOwns([['x'.repeat(301), ' ', ...Array.from({ length: 60 }, (_, i) => `f${i}.ts`)]], 0, 2)
+  assert.equal(got.length, 50)
+  assert.equal(got[0], 'f0.ts')
+})
+
+test('plannedOwns: a flat list for a plan of one task is all that task\'s', () => {
+  assert.deepEqual(plannedOwns(['a.ts', 'b.ts'], 0, 1), ['a.ts', 'b.ts'])
+  assert.deepEqual(plannedOwns(['a.ts', 'b.ts'], 0, 2), ['a.ts'])
+  assert.deepEqual(plannedOwns([['a.ts'], 'b.ts'], 0, 1), ['a.ts'], 'a mixed list is still one entry per task')
+})
+
+test('a path is shown on one line, and a long one shortened in the middle', () => {
+  const tasks = ['task 1', 'task 2']
+  for (const shown of [overlapLines([{ file: 'a\nb\u202e\u0007.ts', tasks }])[0], overlapNote([{ file: 'a\nb\u202e\u0007.ts', tasks }])]) assert.match(shown, /own a\uFFFDb\uFFFD\uFFFD\.ts/)
+  const long = 'src/' + 'd/'.repeat(140) + 'name.ts'
+  for (const shown of [overlapLines([{ file: long, tasks }])[0], overlapNote([{ file: long, tasks }])]) {
+    assert.ok(!shown.includes(long))
+    assert.match(shown, /own src\/.*….*\/name\.ts/)
+  }
+  assert.ok(overlapLines([{ file: long, tasks }])[0].length < 150)
 })

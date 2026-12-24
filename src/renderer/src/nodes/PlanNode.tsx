@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, TerminalSquare, TriangleAlert } from 'lucide-react'
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
@@ -82,7 +83,8 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const now = useNow()
   // the job's own clock runs from the Lead's start to the Ready card, against the charter's estimate
   const job: Timed | null = lead ? { startedAt: lead.createdAt, endedAt: fleet?.ready?.leadId === lead.id ? fleet.ready.at : undefined, estimate: fleet?.charter?.estimate } : null
-  const shared = overlapLines(overlaps(planClaims(tasks, fleet?.members ?? {}), fb.platform))
+  // the clock and every console's status redraw this card; only the plan and the team change the answer
+  const shared = useMemo(() => overlapLines(overlaps(planClaims(fleet?.tasks ?? [], fleet?.members ?? {}), fb.platform)), [fleet?.tasks, fleet?.members])
   const ranWithout = withheldLine(fleet?.check?.runs.at(-1))
   return (
     <div className="plan-body scrollable">
@@ -103,8 +105,8 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
         <div className="plan-overlap" title="Work on the same file can conflict when it is merged">
           <TriangleAlert size={12} />
           <div>
-            {shared.map((line) => (
-              <div key={line}>{line}</div>
+            {shared.map((line, i) => (
+              <div key={i}>{line}</div>
             ))}
           </div>
         </div>
