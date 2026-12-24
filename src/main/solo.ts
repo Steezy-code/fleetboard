@@ -42,6 +42,17 @@ export async function removable(projectPath: string, dir: string): Promise<boole
   return head.ok && containedIn(projectPath, head.stdout.trim(), 'HEAD')
 }
 
+/**
+ * The folder of a worktree createSolo made, or null when there is none of that name. A link there is
+ * none: what it leads to could be a worktree the user made, which git would remove as readily.
+ */
+function madeHere(projectId: string, name: string): string | null {
+  const root = path.join(treesDir, projectId)
+  const dir = path.join(root, name)
+  const real = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory()
+  return name.startsWith(PREFIX) && real(root) && real(dir) && fs.existsSync(path.join(dir, '.git')) ? dir : null
+}
+
 /** Remove this project's leftover solo worktrees that no console uses and that hold no work. Returns how many went. */
 export async function sweepSolo(projectPath: string, projectId: string, inUse: string[]): Promise<number> {
   const root = path.join(treesDir, projectId)
@@ -49,8 +60,8 @@ export async function sweepSolo(projectPath: string, projectId: string, inUse: s
   const used = inUse.map(fold)
   let gone = 0
   for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
-    const dir = path.join(root, name)
-    if (!name.startsWith(PREFIX) || !fs.existsSync(path.join(dir, '.git'))) continue
+    const dir = madeHere(projectId, name)
+    if (!dir) continue
     if (used.some((u) => u === fold(dir) || u.startsWith(fold(dir) + path.sep))) continue
     if (await removeOne(projectPath, dir)) gone++
   }
@@ -73,10 +84,8 @@ async function removeOne(projectPath: string, dir: string): Promise<boolean> {
 
 /** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. */
 async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; branch: string }> {
-  const root = path.join(treesDir, projectId)
-  const name = path.relative(root, path.resolve(cwd)).split(path.sep)[0] ?? ''
-  const dir = path.join(root, name)
-  if (!name.startsWith(PREFIX) || !fs.existsSync(path.join(dir, '.git'))) throw new Error('That console has no worktree of its own.')
+  const dir = madeHere(projectId, path.relative(path.join(treesDir, projectId), cwd).split(path.sep)[0] ?? '')
+  if (!dir) throw new Error('That console has no worktree of its own.')
   const branch = (await git(dir, ['branch', '--show-current'])).stdout.trim()
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
   return { dir, branch }
@@ -149,14 +158,16 @@ export async function prSolo(projectPath: string, projectId: string, cwd: string
 }
 
 export function register({ ipc }: MainContext) {
-  const folder = (p: string, what: string) => {
-    if (!path.isAbsolute(p) || !allowedPath(p, what)) throw new Error(outsideMessage(p))
-    return p
+  /** The folder as it was checked. A relative one is refused: a project and a worktree are never named that way. */
+  const folder = (p: string, what: string): string => {
+    const abs = path.isAbsolute(p) ? allowedPath(p, what) : null
+    if (!abs) throw new Error(outsideMessage(p))
+    return abs
   }
   ipc.handle('solo:create', (_e, projectPath: string, projectId: string, name: string) => createSolo(folder(projectPath, 'solo:create'), projectId, name))
   ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, inUse))
-  ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, cwd))
-  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, cwd, head, into))
-  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, cwd, head, into, title, body))
-  ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => removeOne(folder(projectPath, 'solo:remove'), (await soloOf(projectId, cwd)).dir))
+  ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
+  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), head, into))
+  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), head, into, title, body))
+  ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => removeOne(folder(projectPath, 'solo:remove'), (await soloOf(projectId, folder(cwd, 'solo:remove'))).dir))
 }

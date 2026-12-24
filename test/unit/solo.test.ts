@@ -5,10 +5,11 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ipcMain } from '../support/electron-stub'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
-const { createSolo, existingPr, mergeSolo, previewSolo, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, existingPr, mergeSolo, previewSolo, register, sweepSolo } = await import('../../src/main/solo')
 
 const repo = path.join(tmp, 'repo')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8' }).trim()
@@ -119,4 +120,49 @@ test('a branch that has a pull request already is not a failure', () => {
   const url = 'https://github.com/o/r/pull/7'
   assert.equal(existingPr(`a pull request for branch "solo/x" into branch "main" already exists:\n${url}`), url)
   assert.equal(existingPr(`GraphQL: No commits between main and solo/x (see ${url})`), undefined)
+})
+
+test('a link in the worktrees folder is not a worktree of this app: what it leads to stays', async () => {
+  // the user's own worktree of the same repository, clean and merged: everything that lets one go
+  const own = path.join(tmp, 'own')
+  g(repo, 'worktree', 'add', '-q', '-b', 'own', own, 'HEAD')
+  const trees = path.join(process.env.FLEETBOARD_HOME!, 'worktrees')
+  fs.symlinkSync(own, path.join(trees, 'proj', 'solo-link'), 'junction')
+  await sweep()
+  assert.ok(fs.existsSync(path.join(own, 'app', 'a.txt')), 'the sweep left it')
+  await assert.rejects(previewSolo(repo, 'proj', path.join(trees, 'proj', 'solo-link')), /no worktree of its own/)
+  // the same through the folder above: a project's folder that is itself a link
+  const other = path.join(tmp, 'other')
+  fs.mkdirSync(other)
+  g(repo, 'worktree', 'add', '-q', '-b', 'own2', path.join(other, 'solo-mine'), 'HEAD')
+  fs.symlinkSync(other, path.join(trees, 'linked'), 'junction')
+  await sweepSolo(repo, 'linked', [])
+  assert.ok(fs.existsSync(path.join(other, 'solo-mine', 'app', 'a.txt')))
+  await assert.rejects(previewSolo(repo, 'linked', path.join(trees, 'linked', 'solo-mine')), /no worktree of its own/)
+})
+
+test('the handlers take the project and the worktree only as folders Fleetboard may use', async () => {
+  const roots = await import('../../src/main/roots')
+  const { validateIpc } = await import('../../src/shared/ipc')
+  register({ ipc: ipcMain } as any)
+  roots.declareProject(repo)
+  const w = await ipcMain.invoke('solo:create', repo, 'proj', 'Maya')
+  const { head } = await ipcMain.invoke('solo:preview', repo, 'proj', w.cwd)
+  const outside = path.join(tmp, 'outside')
+  fs.mkdirSync(outside)
+  g(outside, 'init', '-q')
+  const secret = path.join(process.env.FLEETBOARD_HOME!, 'profiles', 'claude-1')
+  const calls = (project: string, cwd: string): [string, ...unknown[]][] => [
+    ['solo:preview', project, 'proj', cwd],
+    ['solo:merge', project, 'proj', cwd, head, 'main'],
+    ['solo:pr', project, 'proj', cwd, head, 'main', 'title', ''],
+    ['solo:remove', project, 'proj', cwd]
+  ]
+  for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret, path.relative(process.cwd(), w.cwd)].flatMap((cwd) => calls(repo, cwd))])
+    await assert.rejects(ipcMain.invoke(ch, ...args), /Outside the folders Fleetboard may use/, `${ch} ${args[2]}`)
+  // a project id is a folder name here: one that climbs out never reaches a handler
+  for (const id of ['..', '../proj', 'a/b', 'a\\b', '', 'proj\n']) assert.throws(() => validateIpc('solo:sweep', [repo, id, []]), Error, JSON.stringify(id))
+  assert.ok(fs.existsSync(w.cwd))
+  assert.equal(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), true)
+  assert.equal(fs.existsSync(w.cwd), false)
 })
