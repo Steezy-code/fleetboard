@@ -8,7 +8,11 @@ Ready cards label the Lead's prose as **agent-reported**. Fleetboard's own compl
 
 The Ready card's **Run completion check** runs the charter's agreed command again in the integration worktree. It refuses a changed card or a branch that moved. A check does not make a worker's prose independently verified: worker rows say reported and merged. Merge remains a user decision, including when there is no observed check.
 
-Checks can execute repository code, which agents may just have edited, so they run without the shell's credentials: variables whose names look like tokens, secrets, passwords or keys, and the SSH and GPG agent sockets, are withheld. The result names them ("Ran without: GH_TOKEN"), since a check that needs one will fail without it. This goes by name only and is not a sandbox: a credential under another name (a password inside `DATABASE_URL`) still reaches the check, and a check can still use the network and read files, including credential files. Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
+Checks can execute repository code, which agents may just have edited, so they run without the shell's credentials: a variable is withheld when its name contains, in any case, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `_AUTH` (but not `_AUTHOR`, so `GIT_AUTHOR_NAME` is kept, and so is a name like `HTTP_AUTHORIZATION`), `API_KEY` or `APIKEY`, `ACCESS_KEY` or `PRIVATE_KEY`, or is `SSH_AUTH_SOCK` or `GPG_AGENT_INFO`. The Ready card, the plan and the phone name what was withheld ("Ran without: GH_TOKEN"), and so does a loop's note when its goal command fails, since a check that needs one will fail without it.
+
+This goes by name only and is not a sandbox. A credential under any other name (`GITHUB_PAT`, `STRIPE_KEY`, `DB_PASS`, a password inside `DATABASE_URL`) still reaches the check, and a check can still use the network and read files, including credential files. On Linux and macOS the check runs in a login shell, whose profile would export the same names again, so the shell unsets them before the command. That has limits: a variable the profile marks readonly cannot be unset (bash runs the check with it still set; sh stops the check with an error), shells without POSIX `unset` semantics (csh/tcsh, nushell) are not covered, and if reading the login environment failed, names exported only by the profile are neither unset nor listed.
+
+Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
 
 ## Integration capabilities
 

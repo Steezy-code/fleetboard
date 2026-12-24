@@ -6,6 +6,7 @@ import { agentLabel, consoleTail, isLive, onConsoleData, sendToConsole } from '.
 import type { ConsoleStatus } from '@shared/types'
 import { stripAnsi } from '@shared/ansi'
 import { readOnlyAgent } from '@shared/agents'
+import { withheldLine } from '@shared/live'
 
 // Loops: recurring instructions typed into consoles on a schedule, when an agent goes idle, or when
 // its output matches. Stored per project in extras.loops; run by startLoops() (registered engine).
@@ -302,7 +303,9 @@ export async function checkGoal(l: Loop, consoleIds: string[]): Promise<{ met: b
     if (r.code === 0) return { met: true, note: `\`${s.command}\` passed` }
     if (r.error) return { met: false, failed: true, note: `\`${s.command}\` could not run: ${r.error}` }
     if (r.timedOut) return { met: false, failed: true, note: `\`${s.command}\` took too long and was stopped` }
-    return { met: false, note: `\`${s.command}\` failed (exit ${r.code})${last ? `: ${last}` : ''}` }
+    // it may have failed only because it was not given a token: said, or the loop would run on with no hint why
+    const without = withheldLine(r)
+    return { met: false, note: `\`${s.command}\` failed (exit ${r.code})${last ? `: ${last}` : ''}${without ? ` · ${without}` : ''}` }
   }
   const names = new Map(allConsoles().map((c) => [c.id, c.data.name as string]))
   const tails = await Promise.all(consoleIds.slice(0, 6).map(async (id) => `### ${names.get(id) ?? id}\n${(await consoleTail(id, 3000)).trim()}`))

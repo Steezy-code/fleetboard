@@ -149,6 +149,15 @@ test('a command goal is run by the app, never by a model, and its exit code deci
   assert.equal(modelAsked, false, 'no model was asked')
 })
 
+test('a command goal that fails says which credentials it ran without, since that may be why', async () => {
+  let tail = 'gh: set GH_TOKEN\n'
+  ipc.handle('goal:check', () => ({ code: 4, tail, withheld: ['GH_TOKEN', 'NPM_TOKEN'] }))
+  const l = loops.newLoop({ instruction: 'fix the PR', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, goal: true, goalKind: 'command', command: 'gh pr checks' } })
+  assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` failed (exit 4): gh: set GH_TOKEN · Ran without: GH_TOKEN, NPM_TOKEN')
+  tail = ''
+  assert.equal((await loops.checkGoal(l, [])).note, '`gh pr checks` failed (exit 4) · Ran without: GH_TOKEN, NPM_TOKEN')
+})
+
 test('a goal judged met stops the loop before it sends again', async () => {
   ipc.handle('cli:run', () => ({ code: 0, text: 'MET\nAll tests pass now.' }))
   ipc.handle('pty:tail', () => '42 passing')

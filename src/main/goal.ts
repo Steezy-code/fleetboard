@@ -23,7 +23,8 @@ export interface GoalCheck {
 
 const TAIL = 4000
 
-const CREDENTIAL = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_AUTH|API_?KEY|ACCESS_KEY|PRIVATE_KEY)/i
+// _AUTH(?!OR): GIT_AUTHOR_NAME is who a check commits as, not a credential
+const CREDENTIAL = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_AUTH(?!OR)|API_?KEY|ACCESS_KEY|PRIVATE_KEY)/i
 const AGENT_SOCKET = /^(SSH_AUTH_SOCK|GPG_AGENT_INFO)$/i
 
 /**
@@ -45,6 +46,10 @@ export function checkEnv(env: Record<string, string>): { env: Record<string, str
  * On POSIX a check runs in a login shell, which reads the profile again: a token exported there would
  * be back by the time the command ran. So the shell drops the same names first. In fish they are set
  * empty instead, since erasing one could erase the user's own universal variable for good.
+ *
+ * Not covered: a variable the profile marks readonly cannot be unset (bash runs the command with it
+ * still set; in sh mode the check exits 1 without running it), and shells without POSIX `unset`
+ * semantics (csh/tcsh, nushell).
  */
 function dropFirst(command: string, names: string[], shell: string): string {
   const safe = names.filter((n) => /^[A-Za-z_]\w*$/.test(n))

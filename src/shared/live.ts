@@ -227,7 +227,7 @@ const describe = (r: CheckRun) =>
   r.code === 0 ? 'passing' : r.code === null ? (r.timedOut ? 'timed out' : r.error ? 'could not run' : 'stopped') : r.failing ? `${r.failing} failing` : 'failing'
 
 /** "Ran without: GH_TOKEN, NPM_TOKEN": a check that needed one fails for that reason, so it is said beside the result. '' when it had them all. */
-export const withheldLine = (r: CheckRun | undefined) => (r?.withheld?.length ? `Ran without: ${r.withheld.join(', ')}` : '')
+export const withheldLine = (r: { withheld?: string[] } | undefined) => (r?.withheld?.length ? `Ran without: ${r.withheld.join(', ')}` : '')
 
 /** "3 failing, down from 11" · "passing, from 11 failing" · "failing" · "running…" · "off" · "not a command, not run" */
 export function checkTrend(c: DoneWhenCheck | undefined, doneWhen: string): string {

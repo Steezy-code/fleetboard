@@ -68,6 +68,11 @@ test('checkEnv withholds credentials and keeps the rest', () => {
   assert.deepEqual(r.withheld.sort(), ['ANTHROPIC_API_KEY', 'AWS_SECRET_ACCESS_KEY', 'FB_MCP_TOKEN', 'GH_TOKEN', 'MY_PASSWORD', 'NPM_CONFIG__AUTH', 'SSH_AUTH_SOCK'])
 })
 
+test('who a check commits as is not a credential, though GIT_AUTHOR_NAME has _AUTH in it', () => {
+  const who = { GIT_AUTHOR_NAME: 'Ada', GIT_AUTHOR_EMAIL: 'ada@example.com', GIT_COMMITTER_NAME: 'Ada' }
+  assert.deepEqual(checkEnv({ ...who, NPM_CONFIG__AUTH: 'd', HTTP_AUTH: 'e' }), { env: who, withheld: ['NPM_CONFIG__AUTH', 'HTTP_AUTH'] })
+})
+
 test('checkEnv reads names whatever their case, and keeps what Windows needs to run anything', () => {
   const needed = { Path: 'p', SystemRoot: 'r', PATHEXT: '.EXE', ComSpec: 'c', TEMP: 't', USERPROFILE: 'u', APPDATA: 'a', LOCALAPPDATA: 'l' }
   const r = checkEnv({ ...needed, gh_token: 'a', Npm_Config__Auth: 'b', ssh_auth_sock: 's', gpg_agent_info: 'g' })
