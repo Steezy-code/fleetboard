@@ -14,6 +14,7 @@ src/shared/recovery.ts   BoardPreview / SnapshotInfo, and portableBoard(): valid
                          start processes (launch mode, command, profile)
 src/shared/ipc.ts, ipc-contract.ts  channel payload validation; the typed IpcContract and UNTYPED_CHANNELS
 src/main/                Electron main process
+  startup.ts             imported first by index.ts: what must be so before anything can start a program
   index.ts               window, core IPC (pty:*, pdf:fromHtml, win:*, app:*), registers modules
   context.ts             MainContext passed to each module's register(ctx)
   ipc.ts                 guardedIpc: only our window's top frame may call a handler; payloads checked by shared/ipc.ts

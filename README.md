@@ -180,7 +180,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |
