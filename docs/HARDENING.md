@@ -78,6 +78,23 @@ Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti
 - No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
 - Echo response includes the pause the app leaves between typing a line and pressing Enter.
 
+### Measured, not changed: the camera in the board's state
+
+A camera step writes the camera into the open project, so everything that selects the whole project renders again. The plan was to keep cameras apart from the project. The counts say it would win very little, so it was not done. At 50 terminals, 480 camera steps with zoom, three runs:
+
+| Rendered | Times | Why |
+|---|---:|---|
+| All components | 8,388 (8,388–8,575) | about 17 a step; none in 480 frames with the camera still |
+| `Board`, `InkLayer`, `Minimap`, `ZoomControl` with its four icons | 480 each | they draw the camera: the world's transform, the ink's, the view box, the percentage |
+| `WirePreview` | 480 | a child of `Board`; draws nothing unless the connector is armed |
+| `FocusBar` | 480 | selects the workspace; draws nothing outside focus mode |
+| Console tiles, all 50 together | 98 (98–109) | a tile renders when it goes off screen or comes back, not on each step |
+
+- Only `WirePreview` and `FocusBar` render without needing the camera: 960 of 8,388, 11%, and both return nothing.
+- In a separate probe with 50 idle terminals, all the script a camera step runs (the store, every selector, React and the DOM writes) took a median of 1.4–1.6 ms with zoom and 1.2 ms without, p95 at most 2.8 ms. The p95 frame with 50 printing terminals was 22.6–25.6 ms in these runs. Moving the camera out of the project would save a small part of that script.
+- The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers.
+- Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
+
 Offscreen tile contents skip rendering with `content-visibility: hidden` plus overscan. Nodes remain mounted, so PTYs, subscriptions, and buffers stay alive; returning to the tile shows the ongoing session. Focused nodes always render. Console frames also skip React rerenders for scale changes that do not cross the click-to-focus threshold. The default E2E suite skips the opt-in benchmark.
 
 The E2E runner now actually bypasses Xvfb when `FB_E2E_HEADLESS=1`, matching the documented workflow, and reports missing executables rather than silently failing.
