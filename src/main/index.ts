@@ -382,6 +382,7 @@ if (app.isPackaged) {
   delete process.env.ELECTRON_RENDERER_URL
   delete process.env.FLEETBOARD_DEVTOOLS
   delete process.env.FB_E2E_HEADLESS
+  delete process.env.FB_BENCH
 }
 
 // A separate state folder (FLEETBOARD_HOME) is a separate Fleetboard: give it its own Electron profile

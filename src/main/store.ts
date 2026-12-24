@@ -314,6 +314,13 @@ export function saveProject(p: Project) {
   }
 }
 
+/** Save the board; how long that held this process, in ms. */
+function timedSave(p: Project): number {
+  const start = performance.now()
+  saveProject(p)
+  return performance.now() - start
+}
+
 /**
  * What a crash or a full disk leaves behind: a temporary file from a write that never got renamed,
  * and the set-aside copies of unreadable files. Kept a while for rescue by hand, then cleared, so
@@ -411,7 +418,12 @@ export function register(ctx: MainContext) {
       )
     return loadProject(id)
   }
-  ipc.handle('store:saveProject', (_e, p: Project) => saveProject(p))
+  // FB_BENCH: `npm run bench` reads each save's end and duration from this process's output
+  const bench = process.env.FB_BENCH === '1'
+  ipc.handle('store:saveProject', (_e, p: Project) => {
+    const ms = timedSave(p)
+    if (bench) console.log(`[bench] save ${Date.now()} ${ms.toFixed(2)}`)
+  })
   ipc.handle('store:forgetProject', (_e, id: string) => {
     app.projects = app.projects.filter((m) => m.id !== id)
     saveApp()

@@ -46,6 +46,7 @@ async function readLoginEnv(): Promise<Record<string, string>> {
   // the app's own dev and test switches: never a console's
   delete base.ELECTRON_RENDERER_URL
   delete base.FLEETBOARD_DEVTOOLS
+  delete base.FB_BENCH
   delete base.ELECTRON_NO_ATTACH_CONSOLE
   cached = base
   return base

@@ -209,6 +209,8 @@ class Cdp {
 export class App {
   /** uncaught exceptions and console.error calls in the app window, in order */
   readonly rendererErrors: string[] = []
+  /** Date.now() as the process was started */
+  startedAt = 0
 
   private constructor(
     readonly sb: Sandbox,
@@ -289,7 +291,8 @@ export class App {
     // FB_E2E_HEADLESS=1: no window on screen (Chromium's headless platform), for running without a virtual display
     const headless = process.env.FB_E2E_HEADLESS ? ['--ozone-platform=headless'] : []
     const args = ['--no-sandbox', '--remote-debugging-port=0', ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
-    const proc = await App.launchRetrying(() => spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }))
+    let startedAt = 0
+    const proc = await App.launchRetrying(() => (startedAt = Date.now(), spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })))
     let output = ''
     const wsUrl = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`app did not start:\n${output.slice(-3000)}`)), 30_000)
@@ -309,21 +312,22 @@ export class App {
     const port = new URL(wsUrl).port
     // the window's page target appears shortly after the browser endpoint
     let pageWs = ''
-    for (let i = 0; i < 100 && !pageWs; i++) {
+    for (let i = 0; i < 400 && !pageWs; i++) {
       const list = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[]
       pageWs = list.find((t) => t.type === 'page' && /renderer\/index\.html/.test(t.url))?.webSocketDebuggerUrl ?? ''
-      if (!pageWs) await new Promise((r) => setTimeout(r, 100))
+      if (!pageWs) await new Promise((r) => setTimeout(r, 25))
     }
     if (!pageWs) throw new Error('no app window')
     const cdp = await Cdp.connect(pageWs)
     const app = new App(sb, proc, cdp, () => output, port)
+    app.startedAt = startedAt
     cdp.events.push((method, params) => {
       if (method === 'Runtime.exceptionThrown') app.rendererErrors.push(params.exceptionDetails?.exception?.description ?? params.exceptionDetails?.text ?? 'exception')
       if (method === 'Runtime.consoleAPICalled' && (params.type === 'error' || params.type === 'assert'))
         app.rendererErrors.push((params.args ?? []).map((a: any) => a.value ?? a.description ?? a.type).join(' '))
     })
     await cdp.send('Runtime.enable')
-    await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard), { label: 'app ready' })
+    await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard), { label: 'app ready', every: 25 })
     return app
   }
 
