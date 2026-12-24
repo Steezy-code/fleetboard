@@ -234,9 +234,11 @@ const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
  * folder named `a‟ & ver›x.txt & rem` came back as `a" & ver>x.txt & rem` and ran. Punctuation, symbols,
  * spaces and controls outside ASCII are where the codepages put such characters; combining marks and
  * modifier letters hold more of them (U+0308 and U+02BA become a double quote), so a letter written with
- * a separate accent is refused too. U+01C3 is a letter that becomes !.
+ * a separate accent is refused too. Two letters are refused by name: U+01C0 becomes | and U+01C3 becomes !.
+ * One that does is accepted: U+0161 (š) becomes | under codepage 860, the Portuguese DOS one, and nowhere
+ * else, and it is an everyday letter of Czech, Slovak, Slovenian, Croatian and other names.
  */
-const PLAIN_PATH = /^(?:(?![%!\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
+const PLAIN_PATH = /^(?:(?![%!\u01C0\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
 export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || path.win32.basename(l.file).toLowerCase() === 'cmd.exe') ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
