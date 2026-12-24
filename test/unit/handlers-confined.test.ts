@@ -8,8 +8,8 @@
 // NOT_A_PATH, so a new name is asked about too.
 //
 // What it does not prove: that the handler then acts on the path allowedPath returned rather than on the
-// one it was given, or, for an object, that every path field in it was checked. The confinement tests of
-// each module cover those by calling the handler.
+// one it was given (only that it reads the answer somewhere after asking), or, for an object, that every
+// path field in it was checked. The confinement tests of each module cover those by calling the handler.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -47,7 +47,7 @@ const EXEMPT: Record<string, string> = {
   'store:saveProject p': 'a board, written to dirs.projects under an id saveProject() checks; its path field is not opened, and projectRoot() refuses one too broad to be a project',
   'pty:teamRules rules': 'a list of { leadId, command, fingerprint }, kept in memory to word an approval card; none is a path and nothing is opened',
   'store:setSettings patch':'settings, merged into app.json; no field of it is opened here',
-  'store:setGlobal value': 'stored in app.json under a key; mainOwnedGlobal() keeps the grants themselves out of reach. One key names folders, sweepRoots: it lets the morning sweep run read-only git commands in the repositories under folders the user chose in the Sweep panel, wherever they are, and that is allowed on purpose',
+  'store:setGlobal value': 'stored in app.json under a key; mainOwnedGlobal() keeps the grants themselves out of reach. One key names folders, sweepRoots: it lets the morning sweep run git in the repositories under folders the user chose in the Sweep panel, wherever they are, and that is allowed on purpose. Those commands only read, except that the panel’s opt-in "Fetch remotes" runs git fetch in those repositories, which contacts their remotes and updates their remote-tracking branches',
   'skills:read file': 'insideRoots() holds it to the skills folders; the personal one (~/.claude/skills) is outside what allowedPath allows',
   'skills:save file': 'insideRoots() holds it to the skills folders; the personal one (~/.claude/skills) is outside what allowedPath allows',
   'skills:delete dir': 'insideRoots() holds it to the skills folders; the personal one (~/.claude/skills) is outside what allowedPath allows',
@@ -91,11 +91,11 @@ function paramName(p: Node): string | null {
   return p.type === 'Identifier' ? p.name : null
 }
 
-/** The expression reads this variable (a property that happens to share its name does not count). */
-function mentions(expr: Node, name: string): boolean {
+/** The expression, or the part of it from `after` on, reads this variable (a property that happens to share its name does not count). */
+function mentions(expr: Node, name: string, after = 0): boolean {
   let hit = false
   visit(expr, (n, parent) => {
-    if (n.type !== 'Identifier' || n.name !== name) return
+    if (n.type !== 'Identifier' || n.name !== name || n.start < after) return
     if (parent?.type === 'MemberExpression' && parent.property === n && !parent.computed) return
     if (parent?.type === 'Property' && parent.key === n && parent.value !== n && !parent.shorthand) return
     hit = true
@@ -115,11 +115,23 @@ function handlersIn(file: string, text: string, method: 'handle' | 'on'): Handle
     if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && isFn(n.init)) add(n.id.name, n.init)
   })
 
+  /** This call's answer goes into a variable that nothing after it in the function reads. */
+  const ignored = (fn: Node, call: Node): boolean => {
+    let into: Node | null = null
+    // the innermost declaration around the call: visit goes from the outside in
+    visit(fn.body, (n) => {
+      if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init && n.init.start <= call.start && call.end <= n.init.end) into = n
+    })
+    if (!into) return false
+    const { id, end } = into as Node
+    return !mentions(fn.body, id.name, end)
+  }
+
   /** This function, or one in the same file it passes the parameter to, asks about it and uses the answer. */
   const confines = (fn: Node, name: string, seen: Node[] = []): boolean => {
     let ok = false
     visit(fn.body, (n, parent) => {
-      if (ok || n.type !== 'CallExpression' || n.callee.type !== 'Identifier' || parent?.type === 'ExpressionStatement') return
+      if (ok || n.type !== 'CallExpression' || n.callee.type !== 'Identifier' || parent?.type === 'ExpressionStatement' || ignored(fn, n)) return
       const at = n.arguments.findIndex((a: Node) => mentions(a, name))
       if (at < 0) return
       if (CONFINES.has(n.callee.name)) {
@@ -190,9 +202,12 @@ test('the check itself notices an unconfined path in each shape handlers come in
   assert.deepEqual(openIn(`ctx.ipc.handle('a', (_e, cwd: string) => run(cwd))`), [['cwd']])
   assert.deepEqual(openIn(`ipc.handle('a', async (_e, id: string, req: Req) => { await run(req.cwd) })`), [['req']])
   assert.deepEqual(openIn(`async function status(cwd: string) { return run(cwd) }\nipc.handle('a', safe(status))`), [['cwd']])
-  assert.deepEqual(openIn(`ipc.handle('a', (_e, file: string, dir: string) => { const abs = allowedPath(dir, 'a'); return read(file) })`), [['file']], 'checking one path does not cover another')
+  assert.deepEqual(openIn(`ipc.handle('a', (_e, file: string, dir: string) => { const abs = allowedPath(dir, 'a'); return abs && read(file) })`), [['file']], 'checking one path does not cover another')
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { allowedPath(dir, 'a'); return read(dir) })`), [['dir']], 'an answer nobody looks at is not a check')
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { const abs = allowedPath(other, dir); return read(dir) })`), [['dir']], 'nor is naming it in the log label')
+  assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { const abs = allowedPath(dir, 'a'); return read(dir) })`), [['dir']], 'nor is keeping it and never reading it')
+  assert.deepEqual(openIn(`const folder = (p: unknown) => allowedPath(p, 'a')\nipc.handle('a', (_e, dir: string) => { const abs = folder(dir); return read(dir) })`), [['dir']], 'a helper’s answer included')
+  assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { const abs = allowedPath(dir, 'a'); return read({ abs: dir }) })`), [['dir']], 'a property of the same name is not a read')
   // confined, directly and through a helper of the same file
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir = '') => { const abs = allowedPath(dir, 'a'); return abs ? read(abs) : null })`), [[]])
   assert.deepEqual(openIn(`const folder = (p: unknown) => allowedPath(p, 'a')\nipc.handle('a', (_e, o: O) => read(folder(o?.dir)))`), [[]])
