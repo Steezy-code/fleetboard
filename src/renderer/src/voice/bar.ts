@@ -5,7 +5,7 @@ import { isLive, spawnConsoles, typeInto } from '../engine/consoles'
 import { useHelm } from './helm/helm'
 import { useThread } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
-import { runCommand, saysStopAll } from './planner'
+import { onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
 // Who the bar talks to. As in Claude Code, what you type goes to Claude: the console that is selected,
@@ -46,6 +46,9 @@ export function startOne(prompt?: string, keys = false) {
     if (keys) typeInto(id)
   }, 60)
 }
+
+/** With a question or a charter in front, whether these words answer it: "@name …" does not, nor does the panic stop. */
+export const isReply = (t: string) => !t.startsWith('@') && !onlyStopAll(t)
 
 export async function tellClaude(text: string) {
   // the board's panic stop, whoever the bar talks to

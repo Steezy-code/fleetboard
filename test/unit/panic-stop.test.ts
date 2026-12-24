@@ -17,7 +17,7 @@ const { wireConsoleEvents, pauseConsoles, resumeAll, spawnIsolated } = await imp
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
-const { tellClaude } = await import('@/voice/bar')
+const { isReply, tellClaude } = await import('@/voice/bar')
 const { parseLocal, runCommand } = await import('@/voice/planner')
 const { confirmReasons } = await import('@/voice/actions')
 const { useVoice } = await import('@/voice/thread')
@@ -335,6 +335,17 @@ test('"stop everything" typed while the bar talks to one Claude stops the board,
   }
   assert.equal(nodesOf().length, before, 'no console was started for it')
   assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
+})
+
+test('"stop everything" is the board’s stop with a question or a charter in front as well; words around it make it a reply', () => {
+  for (const t of ['stop everything', 'Stop everything!', ' halt all agents. ', 'panic']) assert.equal(isReply(t), false, t)
+  for (const t of ['yes, stop everything', 'stop everything that writes to the database', 'please stop everything in CI', 'do not stop everything', 'stop', 'no', 'pause the worker'])
+    assert.equal(isReply(t), true, t)
+  assert.equal(isReply('@Maya stop everything'), false, 'said to somebody else, as before')
+  // what the bar does with it: past the reply, where both ways on lead to the stop
+  const bar = fs.readFileSync('src/renderer/src/voice/CommandBar.tsx', 'utf8')
+  assert.match(bar, /if \(f\?\.replyTo && isReply\(t\)\) \{/)
+  assert.equal(bar.match(/replyTo\.send\(/g)?.length, 1, 'the only place a reply is sent from')
 })
 
 test('the shortcut works in a window of consoles too: the same handler takes the key there', async () => {

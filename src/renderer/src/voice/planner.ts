@@ -215,9 +215,11 @@ function ruleFocus(t: string): LocalPlan | null {
   return { actions: [{ type: 'focus', target }], say: '' }
 }
 
+const STOP_ALL = /^(panic( stop)?|(stop|halt) (everything|everyone|everybody|all|all of them|all (the )?(agents|consoles|terminals)))$/
+
 /** The panic stop: the whole board, every workspace ("pause everyone" is the one in front of the user). */
 function ruleStopAll(t: string): LocalPlan | null {
-  if (!/^(panic( stop)?|(stop|halt) (everything|everyone|everybody|all|all of them|all (the )?(agents|consoles|terminals)))$/.test(t)) return null
+  if (!STOP_ALL.test(t)) return null
   return { actions: [{ type: 'pauseAll' }], say: '' }
 }
 
@@ -400,7 +402,10 @@ const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleFocus
 ]
 
-/** The words of the panic stop, and nothing else with them. */
+/** The words of the panic stop exactly, for where any other words are an answer: "yes, stop everything" is one. */
+export const onlyStopAll = (text: string) => STOP_ALL.test(text.trim().toLowerCase().replace(/[.!]+$/, ''))
+
+/** The words of the panic stop, and no other command with them; a "please" or a "now" is as good as nothing. */
 export const saysStopAll = (text: string) => !!parseLocal(text)?.actions.every((a) => a.type === 'pauseAll')
 
 /** Try the local rules. Compound commands ("spawn 3 codex then group them as reviewers") work when every part does. */

@@ -6,7 +6,7 @@ import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentColor, agentLabel } from '../engine/consoles'
 import { STATUS_TEXT } from '../orchestration/fleet'
 import { nameOf, norm } from './actions'
-import { barConsole, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
+import { barConsole, isReply, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
 import { ModelPicker } from './ModelPicker'
 import { parseSlash, slashOptions } from './slash'
 import { cancelPending, runCommand } from './planner'
@@ -295,7 +295,7 @@ export function CommandInput({
     const f = primary && !useHelm.getState().card ? frontItem() : null
     // "/data" can be the answer to it: then only a command known here is one
     if (primary && (!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return void useBar.setState({ once: false })
-    if (f?.replyTo && !t.startsWith('@')) {
+    if (f?.replyTo && isReply(t)) {
       useThread.getState().add('user', `→ ${f.replyTo.label}: ${t}`, 'typed', t)
       const sent = Promise.resolve(f.replyTo.send(t))
       // only a reply that leaves at once is reported as sent: a charter is edited in front of you,
