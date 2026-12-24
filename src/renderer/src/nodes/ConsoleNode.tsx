@@ -9,6 +9,7 @@ import { request, errorText, invoke } from '../lib/api'
 import { useApp } from '../state/store'
 import { agentColor, agentLabel, onConsoleData, spawnConsoles, startConsole } from '../engine/consoles'
 import type { NodeProps } from './types'
+import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
 import { useActivity } from '../engine/activity'
 import { diffLabel } from '@shared/live'
@@ -233,6 +234,7 @@ export function ConsoleHeader({ node }: NodeProps<ConsoleData>) {
         </span>
       )}
       <span className="node-sub">{agentLabel(node.data.agentId)}</span>
+      <VersionChip agentId={node.data.agentId} />
       <FleetBadge id={node.id} />
       {yolo && agentById(node.data.agentId)?.yoloArgs && <span className="pill yolo">yolo</span>}
       {!yolo && node.data.acceptEdits && agentById(node.data.agentId)?.editsArgs && <span className="pill">edits</span>}
