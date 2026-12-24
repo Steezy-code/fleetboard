@@ -998,7 +998,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (ref) delete ref.owner
         await dismiss(s, w, 'merged')
         changed(s)
-        return fail(`${w.name} could not start: ${String(e?.message ?? e).slice(0, 300)}`)
+        const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`
+        trouble(s, why)
+        return fail(why)
       }
       post(s, { from: m.id, to: id, kind: 'brief', text: briefFor(w, m, s.charter?.wontTouch) })
       return text(

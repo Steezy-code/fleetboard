@@ -265,6 +265,19 @@ test('a judge that errors gives no verdict: three of those stop the loop like an
   assert.equal(loop(l.id).ended?.reason, 'unchecked')
 })
 
+test('a judge that could not start says why in full, with what to do about it', async () => {
+  const why = 'agent starts through a .cmd file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of agent that is a .exe or a Node script to run it from here.'
+  ipc.handle('cli:run', () => ({ code: 1, text: why }))
+  ipc.handle('pty:tail', () => '42 passing')
+  const l = loops.newLoop({ instruction: 'keep fixing', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, goal: true, goalKind: 'judge', goalText: 'tests pass' } })
+  loops.upsertLoop(l)
+  loops.runLoopNow(l.id)
+  loops.runLoopNow(l.id)
+  await mock.timers.tick(0)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(loop(l.id).lastCheck?.note, `the judge could not answer: ${why}`)
+})
+
 test('saving an edited loop keeps what the engine did while the editor was open', () => {
   const l = loops.newLoop({ name: 'tests', instruction: 'run the tests' })
   loops.upsertLoop(l)
