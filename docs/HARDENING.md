@@ -95,6 +95,39 @@ A camera step writes the camera into the open project, so everything that select
 - The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers.
 - Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
 
+### Measured, not changed: saving the board off the main thread
+
+A save holds main, which also carries every console's output. The plan was to write and flush the file asynchronously and to stop indenting it. That was measured on bigger boards than the benchmark's and not done: the disk is the small part, and the plan could not have halved the pause.
+
+The boards are made up, from the app's own types: 40% consoles, the rest mostly notes, long text, Kanban, checklists and plans, with groups, wires, pen strokes of 80–150 points, saved documents of 8–20 KB, memory, and the voice thread. `saveProject` itself, 100 saves of each, 400 ms apart, in Electron's Node with nothing else on the thread:
+
+| Tiles | Pen points | Documents | File | Whole save | Read back | Stringify | Encode, write, flush, rename |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 4,800 | 5 | 1.2 MiB | 21 ms (48) | 5 ms (8) | 6 ms (15) | 10 ms (16) |
+| 500 | 24,000 | 15 | 4.0 MiB | 48 ms (114) | 13 ms (39) | 16 ms (33) | 18 ms (46) |
+| 1,000 | 60,000 | 40 | 9.2 MiB | 109 ms (151) | 29 ms (37) | 42 ms (53) | 36 ms (67) |
+
+Medians, p95 in brackets. Saves 20 ms apart gave medians within 5 ms of these and lower p95s for the whole save (20, 56 and 129 ms).
+
+- Most of the last column is turning the text into UTF-8, which stays on main with asynchronous writes too. What they would take away is the disk alone, timed apart in six further rounds of 100 saves: at 1,000 tiles a median of 10–12 ms and a p95 of 14–37 ms, at 500 tiles 6–7 ms and 9–21 ms, at 200 tiles 4 ms and 4–10 ms. The flush (`fsync`) is about half of that median and most of the p95, and single flushes took up to 200 ms.
+- The read back is `schemaOf`, which checks that no newer Fleetboard wrote the file. It remembers the answer by the file's size and time, but the save has just changed both, so every save reads and parses the whole of the previous one: 100 of 100.
+
+Adding up the separately timed parts of each save, three rounds of 100 at 1,000 tiles, change against the save as it is:
+
+| Version | Median | p95 |
+|---|---:|---:|
+| Asynchronous write only | −9% | −7 to −14% |
+| The plan: asynchronous write and compact JSON | −43 to −46% | −42 to −49% |
+| No read back, still synchronous | −28 to −30% | −26 to −30% |
+| No read back and compact JSON, still synchronous | −57 to −59% | −58 to −62% |
+| All three | −63 to −65% | −63 to −66% |
+
+- These count the disk as costing main nothing once asynchronous, so the plan's figures are its best case. It had to halve the pause to be kept, and did not in any round.
+- Asynchronous writes would also need strict ordering, and a flush on every way out of the app, to be as safe as now.
+- Remembering the schema of the file just saved, with compact JSON, would do more with no change to how the file is written. It is not done here. The disk's share, somewhat shorter for the smaller file, would remain.
+- A save comes 350 ms after the last change, not during steady typing or dragging. It also copies a snapshot at most every five minutes (2–4 ms, plus clearing old ones) and rewrites `app.json` only when the board's entry in it changes. Receiving the board from the window costs main an estimated 9–18 ms more at 1,000 tiles, which `saveMs` does not include.
+- Same machine as above, not idle (23–54% load in the six rounds). The state folder was on a WD Blue SN570, an NVMe SSD, with NTFS and Defender's real-time protection on. A hard disk or a synced folder was not measured.
+
 Offscreen tile contents skip rendering with `content-visibility: hidden` plus overscan. Nodes remain mounted, so PTYs, subscriptions, and buffers stay alive; returning to the tile shows the ongoing session. Focused nodes always render. Console frames also skip React rerenders for scale changes that do not cross the click-to-focus threshold. The default E2E suite skips the opt-in benchmark.
 
 The E2E runner now actually bypasses Xvfb when `FB_E2E_HEADLESS=1`, matching the documented workflow, and reports missing executables rather than silently failing.
