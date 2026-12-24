@@ -3,6 +3,7 @@
 // is queued, so no message waits for a console that is gone.
 import { after, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -11,7 +12,7 @@ import type { FleetMember } from '../../src/shared/fleet'
 import { emptyFleet } from '../../src/shared/fleet'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-'))
-const { fleetState, register, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
+const { fleetState, mergeReady, register, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
 const { PtyManager } = await import('../../src/main/pty')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
@@ -20,6 +21,25 @@ const saved = emptyFleet('p', '/repo')
 saved.members = Object.fromEntries([member('live', 'working'), member('paused', 'working'), member('stopped', 'working'), member('starting', 'working'), member('gone', 'closed')].map((m) => [m.id, m]))
 fs.mkdirSync(path.dirname(stateFileFor('p')), { recursive: true })
 fs.writeFileSync(stateFileFor('p'), JSON.stringify(saved))
+
+// a team with work ready, whose user has the same file open with changes not committed yet
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-repo-'))
+const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd: repo, encoding: 'utf8' }).trim()
+const write = (text: string) => fs.writeFileSync(path.join(repo, 'a.txt'), text)
+g('init', '-q', '-b', 'main')
+for (const [k, v] of [['user.name', 't'], ['user.email', 't@t.invalid'], ['merge.autoStash', 'true']] as const) g('config', k, v)
+write('one')
+g('add', '.')
+g('commit', '-qm', 'one')
+g('switch', '-qc', 'fleet/x')
+write('theirs')
+g('commit', '-qam', 'theirs')
+const merging = emptyFleet('m', repo)
+merging.members = { lead: { ...member('lead', 'working'), projectId: 'm', cwd: repo, branch: 'fleet/x' } }
+merging.ready = { leadId: 'lead', head: g('rev-parse', 'HEAD'), files: [], commits: 1 } as any
+g('switch', '-q', 'main')
+write('being written')
+fs.writeFileSync(stateFileFor('m'), JSON.stringify(merging))
 
 // the team server register() starts is left running by the app's quit; it must not hold this process open
 const createServer = http.createServer
@@ -62,6 +82,15 @@ for (const [channel, from] of [['fleet:userMessage', 'user'], ['fleet:fromGitHub
     assert.deepEqual(queued(), [])
   })
 }
+
+test('a team’s merge over uncommitted work is refused, also where git is set to stash that work first', async () => {
+  const r = await mergeReady('m')
+  assert.equal(r.ok, false)
+  assert.match(r.error!, /overwritten by merge/)
+  assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'being written')
+  assert.equal(g('stash', 'list'), '')
+  assert.ok(fleetState('m')!.ready, 'the work is still offered')
+})
 
 test('a console counts as starting from the moment it is asked for until it runs or fails', async () => {
   // a CLI that is not installed: the start gets as far as looking for it, and nothing is launched

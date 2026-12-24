@@ -150,12 +150,18 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   const local = await ignoredInTheWay(projectPath, d.files)
   if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
-  if (!r.ok) {
-    // undo only a merge this started (a conflict); one git refused to start left nothing to undo
-    if (await unfinishedOperation(projectPath)) await git(projectPath, ['merge', '--abort'])
-    throw new Error(`Not merged, and your checkout is as it was: ${r.err}`)
-  }
+  if (!r.ok) throw new Error(await notMerged(projectPath, r.err))
   return { into }
+}
+
+/** Undo a merge that failed, and what to tell the user. */
+export async function notMerged(projectPath: string, err: string): Promise<string> {
+  // undo only a merge this started (a conflict); one git refused to start left nothing to undo
+  if (await unfinishedOperation(projectPath)) {
+    const undo = await git(projectPath, ['merge', '--abort'])
+    if (!undo.ok) return `Not merged, and your checkout is still in the middle of the merge, which could not be undone (${undo.err}). Run "git merge --abort" there yourself. The merge failed with: ${err}`
+  }
+  return `Not merged, and your checkout is as it was: ${err}`
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */
