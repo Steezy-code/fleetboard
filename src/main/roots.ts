@@ -75,6 +75,14 @@ export function declareProject(p: unknown): string | null {
   return null
 }
 
+/**
+ * Back to a folder declaredProject() gave earlier: the one being opened was refused (store:loadProject),
+ * and the page stays on the board it had.
+ */
+export function restoreDeclared(was: string | null): void {
+  declared = was
+}
+
 let cache: Grant[] | null = null
 
 function grants(): Grant[] {
@@ -264,8 +272,15 @@ export function mainOwnedGlobal(key: unknown): boolean {
   return key === GRANTS_KEY
 }
 
-/** The message a write or an open is refused with. */
-export const outsideMessage = (p: unknown) => `Outside the folders Fleetboard may use: ${String(p)}`
+/**
+ * The message a write or an open is refused with. `toRunIn`: something was to start in this folder, so
+ * it also says how to allow it, except for the app's private parts, which opening does not allow.
+ */
+export function outsideMessage(p: unknown, toRunIn = false): string {
+  const said = `Outside the folders Fleetboard may use: ${String(p)}`
+  const abs = toRunIn ? absolutePath(p) : null
+  return abs && !privatePath(abs) ? `${said}. To allow this folder, open it once with "Open folder…" in the project menu.` : said
+}
 
 /** Tests only: forget every grant, in memory and on disk. */
 export function resetGrantsForTest(): void {

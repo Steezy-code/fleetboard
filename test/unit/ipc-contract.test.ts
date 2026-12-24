@@ -41,3 +41,11 @@ test('a typed channel is called through request(), not invoke()', () => {
     for (const m of src.matchAll(/\binvoke(?:<[^()]*?>)?\(\s*'([a-z]+:[A-Za-z]+)'/g)) assert.ok(!typed.includes(m[1]!), `${file}: ${m[1]} is typed: call it with request()`)
   }
 })
+
+test('the rules main is told about are checked: names of commands and fingerprints, nothing else', () => {
+  validateIpc('pty:teamRules', [[]])
+  validateIpc('pty:teamRules', [[{ leadId: 'l', command: 'npm test', fingerprint: 'f', at: 1 }]])
+  for (const bad of [undefined, 'npm test', [null], [{ leadId: 'l', command: 'npm test' }]]) assert.throws(() => validateIpc('pty:teamRules', [bad]))
+  validateIpc('pty:askReason', ['id', 'npm test'])
+  assert.throws(() => validateIpc('pty:askReason', ['id']))
+})

@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { App, makeRepo, makeSandbox } from './harness'
 
 test('first-team guide drafts without starting work, and persists dismissal', async () => {
@@ -48,6 +50,20 @@ test('snapshot replacement previews content, preserves current board, and reject
     assert.ok(retained.length > snapshots.length)
     await assert.rejects(() => app.invoke('recovery:apply', preview.token), /expired/)
     assert.deepEqual(app.rendererErrors, [])
+  } finally { await app.close() }
+})
+
+test('a console starts only in a folder Fleetboard may use', async () => {
+  const sb = makeSandbox(); const repo = makeRepo(sb, 'repo', { 'README.md': '# repo' })
+  const outside = path.join(sb.home, 'outside'); fs.mkdirSync(outside, { recursive: true })
+  const app = await App.launch({ sandbox: sb })
+  try {
+    await app.openProject(repo)
+    // the folder is the console tile's own data, so a board file can name any
+    const start = (id: string, cwd: string) => app.invoke('pty:spawn', { id, agentId: 'shell', cwd, cols: 80, rows: 24 })
+    await assert.rejects(() => start('out', outside), /Outside the folders.*open it once with "Open folder…"/)
+    assert.equal((await app.invoke('pty:list')).length, 0, 'nothing started')
+    assert.equal((await start('in', repo)).id, 'in')
   } finally { await app.close() }
 })
 

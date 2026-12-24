@@ -65,6 +65,7 @@ export const INVOKE_CHANNELS = [
   "profiles:saveCurrent",
   "pty:answer",
   "pty:answerByRule",
+  "pty:askReason",
   "pty:buffer",
   "pty:deliver",
   "pty:info",
@@ -76,6 +77,7 @@ export const INVOKE_CHANNELS = [
   "pty:ruleFingerprint",
   "pty:spawn",
   "pty:tail",
+  "pty:teamRules",
   "recovery:apply",
   "recovery:export",
   "recovery:import",
@@ -181,7 +183,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
   let ok = args.length <= 8
   switch (channel) {
     case 'pty:spawn': ok &&= obj(a) && str(a.id) && str(a.agentId) && str(a.cwd); break
-    case 'pty:write': case 'pty:deliver': case 'fs:writeBase64': case 'goal:check':
+    case 'pty:write': case 'pty:deliver': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
     case 'fleet:verifyReady': case 'fleet:userMessage': case 'fleet:fromGitHub': case 'fleet:answer':
     case 'pdf:fromHtml': ok &&= str(a) && str(b); break
     case 'pty:paste': ok &&= str(a) && str(b) && typeof c === 'boolean'; break
@@ -194,6 +196,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'store:setSettings': ok &&= obj(a); break
     case 'store:setGlobal': ok &&= str(a) && !['__proto__', 'constructor', 'prototype'].includes(String(a)); break
     case 'remote:enable': ok &&= ['tailscale', 'lan', 'local'].includes(String(a)); break
+    case 'pty:teamRules': ok &&= Array.isArray(a) && a.every((r) => obj(r) && str(r.leadId) && str(r.command) && str(r.fingerprint)); break
     case 'pty:answer': case 'pty:answerByRule': ok &&= str(a) && obj(b) && (str(b.option) || typeof b.yes === 'boolean' || b.enter === true) && (b.seen === undefined || str(b.seen)) && (channel !== 'pty:answerByRule' || (str(c) && str(d) && str(e))); break
   }
   if (!ok) throw new Error(`Invalid arguments for ${channel}`)

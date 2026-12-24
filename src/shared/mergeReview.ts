@@ -5,6 +5,7 @@
 // are all still there to check the lead's Ready card against.
 
 import type { FleetMember, FleetReady, FleetState } from './fleet'
+import { succeeded } from './live'
 
 /** A worker's done_when, and whether its own report backs it up. */
 export interface Claim {
@@ -219,5 +220,5 @@ export function verificationOf(r: FleetReady): 'passed' | 'failed' | 'stale' | '
   const e = r.evidence
   if (!e) return 'unobserved'
   if (!r.head || e.run.head !== r.head || e.run.stable !== true) return 'stale'
-  return e.run.code === 0 && !e.run.timedOut && !e.run.error && !e.run.failing ? 'passed' : 'failed'
+  return succeeded(e.run) ? 'passed' : 'failed'
 }

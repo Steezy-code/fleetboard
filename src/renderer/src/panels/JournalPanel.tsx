@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
 import { invoke } from '../lib/api'
 import { Drawer } from '../ui/Modal'
 
@@ -19,6 +19,7 @@ interface Entry {
 
 const ICONS: Record<string, typeof Repeat> = {
   loop: Repeat,
+  check: ClipboardCheck,
   prompt: ShieldAlert,
   fleet: GitMerge,
   guard: AlertTriangle,
@@ -85,7 +86,7 @@ export default function JournalPanel() {
       ) : !shown.length ? (
         <div className="muted small" style={{ lineHeight: 1.5 }}>
           {group === 'all'
-            ? 'Nothing yet. Loops, goal verdicts, a team’s merges and anything answered on your behalf are written down here as they happen.'
+            ? 'Nothing yet. Loops, goal verdicts, a team’s checks and merges and anything answered on your behalf are written down here as they happen.'
             : 'Nothing of that kind in the last week.'}
         </div>
       ) : (

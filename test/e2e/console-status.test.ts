@@ -43,6 +43,7 @@ test('a permission dialog: needs-you, an Inbox card with the right buttons, answ
 
   const card = await app.waitFor(async () => (await app.texts('.it-card[data-kind="approval"]')).find((t) => t.includes('Do you want to proceed?')), { label: 'Inbox card' })
   assert.match(card, /rm -rf build/)
+  assert.match(card, /This console is not in a team\./, 'and why it needs you')
   const buttons = await app.texts('.it-card[data-kind="approval"] .it-actions button')
   assert.deepEqual(buttons, ['Allow once', 'Always allow this command', 'Deny'])
 

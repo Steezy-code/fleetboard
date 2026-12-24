@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import type { Project, ProjectMeta, Recovery, Settings, Workspace } from '@shared/types'
 import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '@shared/types'
 import type { MainContext } from './context'
-import { declareProject, declaredProject, mainOwnedGlobal } from './roots'
+import { declareProject, declaredProject, mainOwnedGlobal, restoreDeclared } from './roots'
 import { dirs, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 
@@ -215,6 +215,13 @@ let current: Project | null = null
  *  filesystem handlers allow (roots.ts). Set when a board is opened and on every save. */
 export const currentProject = () => current
 
+/** The last open that was not refused: what a refused one goes back to. */
+let settled: { declared: string | null; current: Project | null } = { declared: null, current: null }
+/** Opens between store:projectId and the answer to their store:loadProject: board id → folder. */
+const opening = new Map<string, string | null>()
+/** The board named last, while its open is still going: only its refusal moves the root back. */
+let latest: string | null = null
+
 export function loadProject(id: string): Project | null {
   if (!/^[\w-]+$/.test(id)) return null
   const onDisk = schemaOf(projectFile(id))
@@ -355,25 +362,48 @@ export function register(ctx: MainContext) {
   ipc.handle('store:projectId', (_e, p: string) => {
     // the first thing openProject does, and the only point before any read where the folder being
     // opened is named — a brand-new folder has no saved board to take it from (see roots.ts)
-    const opening = declareProject(p)
+    const was = { declared: declaredProject(), current }
+    const folder = declareProject(p)
     // A different folder is being opened, so the board loaded before is not "the open one" any more.
     // For a folder with a saved board loadProject makes that one current next; for a brand-new folder
     // nothing does until its first save, and projectRoot() preferred the old board's folder over the
     // declared one meanwhile: a team could not be started, nor a file read, in a folder just opened.
-    if (opening && current && fold(path.resolve(current.path)) !== fold(opening)) current = null
-    return projectIdFor(p)
+    if (folder && current && fold(path.resolve(current.path)) !== fold(folder)) current = null
+    const id = projectIdFor(p)
+    if (latest === null) settled = was
+    latest = id
+    opening.set(id, folder)
+    return id
   })
   ipc.handle('store:loadProject', (_e, id: string) => {
+    try {
+      const p = openBoard(String(id))
+      settled = { declared: opening.get(String(id)) ?? declaredProject(), current: p }
+      return p
+    } catch (e) {
+      // Refused, so the page stays on the board it had. That one is the open project again, or nothing
+      // could be read or started in it until it was reopened, and the refused folder would be allowed.
+      if (latest === String(id)) {
+        restoreDeclared(settled.declared)
+        current = settled.current
+      }
+      throw e
+    } finally {
+      opening.delete(String(id))
+      if (latest === String(id)) latest = null
+    }
+  })
+  const openBoard = (id: string) => {
     // A board this build must not touch is not the same answer as "there is no board yet", and the
     // renderer used to get null for both: it then made an empty board *with the same id*, which every
     // save refused, so the user was left looking at a blank board that could never keep anything.
-    const schema = schemaOf(projectFile(String(id)))
+    const schema = schemaOf(projectFile(id))
     if (tooNew(schema))
       throw new Error(
         `This board was saved by a newer version of Fleetboard (board format ${schema}; this one reads ${SCHEMA_VERSION}). It was left untouched and not opened. Update Fleetboard to open it.`
       )
-    return loadProject(String(id))
-  })
+    return loadProject(id)
+  }
   ipc.handle('store:saveProject', (_e, p: Project) => saveProject(p))
   ipc.handle('store:forgetProject', (_e, id: string) => {
     app.projects = app.projects.filter((m) => m.id !== id)

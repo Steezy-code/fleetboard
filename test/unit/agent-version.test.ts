@@ -1,0 +1,66 @@
+// What Fleetboard knows about the installed CLI's version, from the probe to the chip that says so.
+import '../support/renderer-env'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { probeVersion } from '../../src/main/agents'
+import { IS_WIN } from '../../src/main/platform'
+import { TESTED } from '../../src/shared/capabilities'
+
+const { useApp } = await import('@/state/store')
+const { VersionChip } = await import('@/chrome/VersionChip')
+
+/** A stand-in CLI that is started the way an installed one is: a .cmd on Windows, a script elsewhere. */
+function cli(win: string, posix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-ver-'))
+  const file = path.join(dir, IS_WIN ? 'cli.cmd' : 'cli')
+  fs.writeFileSync(file, IS_WIN ? `@echo off\r\n${win}\r\n` : `#!/bin/sh\n${posix}\n`, { mode: 0o755 })
+  return file
+}
+
+test('probe: the first line the CLI prints', async () => {
+  assert.equal(await probeVersion(cli('echo 2.1.314 (Claude Code)\r\necho more', 'echo "2.1.314 (Claude Code)"\necho more')), '2.1.314 (Claude Code)')
+})
+
+test('probe: a CLI that fails, says nothing or cannot start is null, never an error', async () => {
+  assert.equal(await probeVersion(cli('exit /b 3', 'exit 3')), null)
+  assert.equal(await probeVersion(cli('rem', ':')), null)
+  assert.equal(await probeVersion(path.join(os.tmpdir(), 'fb-no-such-cli')), null)
+})
+
+test('probe: a CLI that never answers is given up on, whatever it started', async () => {
+  const from = Date.now()
+  assert.equal(await probeVersion(cli('ping -n 20 127.0.0.1', 'sleep 20 & wait'), 500), null)
+  assert.ok(Date.now() - from < 5000, `took ${Date.now() - from} ms`)
+})
+
+test('probe: giving up ends what the CLI started, not only the CLI', async () => {
+  // the CLI's own child writes a file 2 seconds in, unless it was ended with it
+  const file = cli('cmd /c "ping -n 3 127.0.0.1 >nul & echo x>%~dp0left"', '(sleep 2; echo x > "$(dirname "$0")/left") &\nwait')
+  assert.equal(await probeVersion(file, 500), null)
+  await new Promise((r) => setTimeout(r, 3500))
+  assert.equal(fs.existsSync(path.join(path.dirname(file), 'left')), false)
+})
+
+// server rendering reads the store's initial state
+const chip = (agentId: string, version?: string | null) => {
+  useApp.getInitialState().agents = version === undefined ? [] : [{ id: agentId, path: `/bin/${agentId}`, version }]
+  return renderToStaticMarkup(createElement(VersionChip, { agentId }))
+}
+
+test('chip: shown for a newer CLI, with what to do about it', () => {
+  const html = chip('claude', '99.0.0 (Claude Code)')
+  assert.match(html, />Newer than tested</)
+  assert.ok(html.includes(`title="Fleetboard was checked against ${TESTED.claude}. Read the terminal before approving."`), html)
+})
+
+test('chip: nothing for a tested, unknown or not yet probed version, or a CLI that is not integrated', () => {
+  assert.equal(chip('claude', `${TESTED.claude}.310`), '')
+  assert.equal(chip('claude', null), '')
+  assert.equal(chip('claude'), '')
+  assert.equal(chip('aider', '99.0.0'), '')
+})

@@ -4,6 +4,7 @@ import { useMotion } from '../ui/motion'
 import { arrivedKeys, eventDuration } from '@shared/motion'
 import { request, errorText } from '../lib/api'
 import { useApp } from '../state/store'
+import { ASK_COPY } from '@shared/approvals'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
 import { verificationOf } from '@shared/mergeReview'
@@ -16,6 +17,7 @@ import { billed, type Spent } from '@shared/spend'
 import { agentColor } from '../engine/consoles'
 import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
+import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
 import { ago, charterHead, cycleFront, frontItem, openConsole, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
@@ -108,7 +110,8 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const need = items.filter(blocks).length
   const Icon = iconOf(item)
   const tone = toneOf(item)
-  const dot = item.consoleId ? agentColor((allConsoles().find((c) => c.id === item.consoleId)?.data.agentId as string) ?? '') : undefined
+  const agentId = (item.consoleId && (allConsoles().find((c) => c.id === item.consoleId)?.data.agentId as string)) || ''
+  const dot = item.consoleId ? agentColor(agentId) : undefined
 
   return (
     <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
@@ -186,6 +189,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
                 .join(' · ')}
             </div>
           </div>
+          {item.kind === 'approval' && <VersionChip agentId={agentId} />}
           {item.consoleId && (
             <button className="icon-btn sm" title="Open the console full screen" onClick={() => openConsole(item.consoleId!)}>
               <Maximize2 size={13} />
@@ -321,6 +325,7 @@ function Body({ item }: { item: InboxItem }) {
               <span>{ap.detail}</span>
             </div>
           )}
+          {item.why && <div className="it-note muted">{ASK_COPY[item.why]}</div>}
           {item.note && <div className="it-meta">{item.note}</div>}
           {!ap && <div className="it-meta">Its question isn't one Fleetboard can read. Open the console to answer it.</div>}
           {item.team && item.rules.length > 0 && <TeamRules lead={item.team} rules={item.rules} />}

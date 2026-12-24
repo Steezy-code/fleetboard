@@ -202,6 +202,7 @@ export const PAGE_JS = `'use strict'
       card.appendChild(who)
       card.appendChild(el('div', 'title', a.title))
       if (a.detail) card.appendChild(el('pre', '', a.detail))
+      if (a.why) card.appendChild(el('div', 'muted', a.why))
       var acts = el('div', 'actions')
       a.options.forEach(function (o) {
         acts.appendChild(button(o.label, o.tone === 'allow' ? 'primary' : o.tone === 'deny' ? 'ghost' : '', function () { return answer(a.consoleId, o.answer) }))

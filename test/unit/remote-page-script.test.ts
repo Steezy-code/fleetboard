@@ -53,3 +53,7 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
   assert.equal(page.toast(), 'Paused 1. 2 on another board still running.')
   assert.equal((await run('paused')).button, undefined, 'nothing left to pause')
 })
+
+test('an approval card on the phone says why it is asking, right under the command', () => {
+  assert.match(PAGE_JS, /if \(a\.detail\)[^\n]*\n\s*if \(a\.why\) card\.appendChild\(el\('div', 'muted', a\.why\)\)/)
+})
