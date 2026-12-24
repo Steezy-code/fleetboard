@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
-import { useFleet } from '../engine/fleet'
+import { delivered, useFleet } from '../engine/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
@@ -275,14 +275,21 @@ function fetchSpend(key: string, cwds: string[]) {
 async function replyToLead(lead: FleetMember, text: string) {
   const confirmed = await gateCharter(coerceCharter(null, text), lead)
   if (!confirmed) return
-  await request('fleet:userMessage', lead.id, charterMessage(confirmed, text))
+  if (!delivered(await request('fleet:userMessage', lead.id, charterMessage(confirmed, text)), lead.name)) return
   useApp.getState().toast(`Sent to ${lead.name}`, 'ok')
 }
 
 /** Ask a member that has gone quiet for a status, in its own console. */
-const nudge = (id: string, who: string) => {
-  request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`)
+async function nudge(id: string, who: string) {
+  if (!delivered(await request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`), who)) return
   useApp.getState().toast(`Asked ${who} for a status`, 'ok')
+}
+
+/** The user's answer to a Lead's question. False, and said so, when the question is gone or was answered elsewhere (the phone). */
+async function answerLead(askId: string, text: string): Promise<boolean> {
+  const ok = await request('fleet:answer', askId, text)
+  if (!ok) useApp.getState().toast('That question is no longer waiting for an answer, so nothing was sent.', 'warn')
+  return ok
 }
 
 async function openPr(projectId: string, ready: FleetReady) {
@@ -298,7 +305,7 @@ async function openPr(projectId: string, ready: FleetReady) {
 export async function discardTeam(projectId: string, leadId?: string) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Discard the team’s work?', body: 'Deletes the team’s branches and worktrees and closes its consoles.', confirm: 'Discard', danger: true }))) return
-  await request('fleet:discard', projectId, leadId)
+  if (!(await request('fleet:discard', projectId, leadId))) app.toast('That team is no longer there, so nothing was discarded.', 'warn')
 }
 
 // ---------------------------------------------------------------- the charter nothing has started on
@@ -437,7 +444,7 @@ function build() {
     const lead = fleet?.members[a.from]
     const done = fleet?.tasks.filter((t) => t.status === 'done').length ?? 0
     const total = fleet?.tasks.length ?? 0
-    const send = (text: string) => request('fleet:answer', a.id, text)
+    const send = (text: string) => answerLead(a.id, text)
     items.push({
       kind: 'ask',
       key,

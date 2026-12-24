@@ -53,6 +53,12 @@ export function stillInProject(projectId: string): boolean {
   return false
 }
 
+/** Whether main took a message for a team member. When it did not, the user is told, so nothing may then say "Sent". */
+export function delivered(ok: boolean, name: string): boolean {
+  if (!ok) useApp.getState().toast(`${name} is no longer running, so nothing was sent.`, 'warn')
+  return ok
+}
+
 /**
  * Give work to the team: message the current lead, or start one. Nothing is sent and nothing starts
  * until the user has seen the charter. Oracle writes one along with the goal it routes here; a goal
@@ -68,7 +74,7 @@ export async function sendGoal(goal: string, charter?: Charter) {
   // read again, so a Lead that came or went meanwhile decides the route, not the one the card was drawn for
   const lead = activeLead()
   if (lead) {
-    await request('fleet:userMessage', lead.id, charterMessage(confirmed, goal))
+    if (!delivered(await request('fleet:userMessage', lead.id, charterMessage(confirmed, goal)), lead.name)) return
     app.toast(`Sent to ${lead.name}`, 'ok')
     return lead
   }

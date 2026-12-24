@@ -9,7 +9,7 @@ import { coerceCharter, type Charter } from '@shared/charter'
 const { useApp } = await import('@/state/store')
 const { clearGate, openGate, useCharter } = await import('@/fleet/charter')
 const { useFleet } = await import('@/engine/fleet')
-const { charterHead, fullCard, refreshInbox, runAction, useInbox } = await import('@/fleet/inboxModel')
+const { charterHead, discardTeam, fullCard, refreshInbox, runAction, useInbox } = await import('@/fleet/inboxModel')
 
 const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
 
@@ -282,6 +282,68 @@ describe('the Ready card', () => {
     assert.equal(item.kind === 'ready' && item.review?.blocked, false)
     assert.equal(labels(item)[0], 'Merge')
     assert.equal(item.actions[0]?.primary, true)
+  })
+})
+
+// ---------------------------------------------------------------- "Sent" means the agent will get it
+
+describe('a message main did not take is never reported as sent', () => {
+  let toasts: string[] = []
+  beforeEach(() => {
+    toasts = []
+    useApp.setState({ toast: (t: string) => void toasts.push(t), confirm: async () => true } as any)
+  })
+  const press = async (kind: string, label: string) => {
+    const item = (await list()).find((i) => i.kind === kind && labels(i).includes(label))
+    assert.ok(item, `a ${kind} card with ${label}`)
+    await runAction(item, labels(item).indexOf(label))
+  }
+  const ready = { leadId: lead.id, branch: 'fleet/x', summary: 'did it', commits: 2, files: ['src/a.ts'], at: 5 }
+
+  for (const [taken, said] of [[true, 'Sent to Rowan'], [false, 'Rowan is no longer running, so nothing was sent.']] as const) {
+    test(`a reply on a Ready card, ${taken ? 'taken' : 'refused'}`, async () => {
+      ipc.handle('fleet:userMessage', () => taken)
+      fleet({ members: { [lead.id]: lead }, ready })
+      const item = (await list()).find((i) => i.kind === 'ready')
+      const sent = item!.replyTo!.send('also cover the empty case')
+      await new Promise((r) => setTimeout(r, 10))
+      useCharter.getState().confirm()
+      await sent
+      assert.equal(ipc.callsTo('fleet:userMessage').length, 1)
+      assert.deepEqual(toasts, [said])
+    })
+  }
+
+  for (const [taken, said] of [[true, 'Asked Rowan for a status'], [false, 'Rowan is no longer running, so nothing was sent.']] as const) {
+    test(`asking a silent member for a status, ${taken ? 'taken' : 'refused'}`, async () => {
+      ipc.handle('fleet:userMessage', () => taken)
+      // a card of its own for each run: a notice acted on is not shown again
+      const quiet = { ...lead, id: `quiet-${taken}`, createdAt: Date.now() - 3 * 3600_000 }
+      fleet({ members: { [quiet.id]: quiet } })
+      await press('notice', 'Ask for a status')
+      assert.deepEqual(toasts, [said])
+    })
+  }
+
+  test("an answer to a question that is gone says so, and tells the bar it was not sent", async () => {
+    ipc.handle('fleet:answer', () => false)
+    fleet({ members: { [lead.id]: lead }, asks: [{ id: 'a1', from: lead.id, question: 'which?', options: ['x'], at: 1 }] })
+    const item = (await list()).find((i) => i.kind === 'ask')!
+    assert.equal(await item.replyTo!.send('the second'), false)
+    await press('ask', 'x')
+    assert.deepEqual(toasts, Array(2).fill('That question is no longer waiting for an answer, so nothing was sent.'))
+    ipc.handle('fleet:answer', () => true)
+    assert.equal(await item.replyTo!.send('the second'), true)
+    assert.equal(toasts.length, 2, 'the bar says it was sent, not this')
+  })
+
+  test('discarding a team that is gone says nothing was discarded', async () => {
+    ipc.handle('fleet:discard', () => false)
+    await discardTeam('p', lead.id)
+    assert.deepEqual(toasts, ['That team is no longer there, so nothing was discarded.'])
+    ipc.handle('fleet:discard', () => true)
+    await discardTeam('p', lead.id)
+    assert.equal(toasts.length, 1)
   })
 })
 
