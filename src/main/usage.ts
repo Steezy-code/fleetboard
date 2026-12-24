@@ -71,7 +71,10 @@ export interface UsageLimits {
   lastActivity: number | null
 }
 
-/** compact event: [time ms, model index, input, output, cacheCreate, cacheRead, sessionIndex, dedupe id] */
+/**
+ * compact event: [time ms, model index, input, output, cacheCreate, cacheRead, sessionIndex, dedupe id].
+ * The id of an old copy is shortened to `#` and its hash (see fold).
+ */
 type Ev = [number, number, number, number, number, number, number, string]
 
 /** What a parser has read of a file so far; given back to it to read on from there. */
@@ -144,15 +147,18 @@ let saveTimer: NodeJS.Timeout | null = null
 /** how often the cache file is rewritten at most: it is a cache, and losing one costs only a rescan */
 const SAVE_EVERY_MS = 5 * 60_000
 
+const isShort = (e: Ev) => e[7].startsWith('#')
+
 /**
- * What tells a message apart in every log that holds it (a resumed session's log repeats its history),
- * or null for an event that is only ever itself.
+ * Whether an event's id tells its message apart in every log that holds it (a resumed session's log
+ * repeats its history); one that has none is only ever itself.
  */
-const messageId = (agent: UsageAgent, e: Ev) => ((agent === 'claude' && e[7] !== ':') || (agent === 'gemini' && e[7].startsWith('gm:')) ? e[7] : null)
+const isMessage = (agent: UsageAgent, e: Ev) => (agent === 'claude' && e[7] !== ':') || (agent === 'gemini' && e[7].startsWith('gm:')) || isShort(e)
 
 const hashes = new WeakMap<Ev, string>()
 /** 66 bits of a message id: an id is as long as the rest of an event, and only ever compared */
 function hashOf(e: Ev): string {
+  if (isShort(e)) return e[7].slice(1)
   let h = hashes.get(e)
   if (h === undefined) hashes.set(e, (h = createHash('sha1').update(e[7]).digest('base64').slice(0, 11)))
   return h
@@ -175,13 +181,17 @@ function joinRuns(runs: Run[]): Run[] {
  * were active, and (the ends of those runs) when the agent was first and last used.
  *
  * `taken`: messages that another log counts. A copy of one stays an event, which is skipped while the
- * other log is there and counts once it is not; inside a sum it could not be told apart.
+ * other log is there and counts once it is not; inside a sum it could not be told apart. All of it is
+ * needed then but the id, most of its size, which is only compared: the hash is enough.
+ *
+ * A message written again to its own log after it was folded is not updated (the first usage stands).
+ * Claude Code writes a message's lines within its one reply, not five weeks apart.
  */
 export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>): FileEntry {
   const cut = now - KEEP
-  const copied = (e: Ev) => messageId(entry.agent, e) !== null && !!taken?.has(hashOf(e))
+  const copied = (e: Ev) => isMessage(entry.agent, e) && !!taken?.has(hashOf(e))
+  if (!entry.events.some((e) => e[0] < cut && !(isShort(e) && copied(e)))) return entry
   const own = new Set(entry.ids)
-  if (!entry.events.some((e) => e[0] < cut && !(copied(e) && !own.has(hashOf(e))))) return entry
   const daily = new Map(Object.entries(entry.daily ?? {}).map(([day, models]) => [day, new Map(Object.entries(models))]))
   const runs = new Map(Object.entries(entry.runs ?? {}).map(([session, r]) => [session, [...r]]))
   const events: Ev[] = []
@@ -190,11 +200,11 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
       events.push(e)
       continue
     }
-    if (messageId(entry.agent, e) !== null) {
+    if (isMessage(entry.agent, e)) {
       const id = hashOf(e)
       if (own.has(id)) continue
       if (copied(e)) {
-        events.push(e)
+        events.push(isShort(e) ? e : [e[0], e[1], e[2], e[3], e[4], e[5], e[6], `#${id}`])
         continue
       }
       own.add(id)
@@ -220,12 +230,12 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
 }
 
 /**
- * Whether a log was folded by a clock that ran ahead: something folded is not old after all. The windows
- * and the last 30 days need it one by one again, so the log is read afresh.
+ * Whether a log was folded by a clock that ran ahead: something folded or shortened is not old after
+ * all. The windows and the last 30 days need it one by one again, so the log is read afresh.
  */
 const foldedAhead = (f: FileEntry) => {
   const cut = Date.now() - KEEP
-  return Object.values(f.runs ?? {}).some((runs) => runs.some(([, end]) => end >= cut))
+  return f.events.some((e) => isShort(e) && e[0] >= cut) || Object.values(f.runs ?? {}).some((runs) => runs.some(([, end]) => end >= cut))
 }
 
 /**
@@ -239,7 +249,7 @@ function foldCache() {
   for (const [file, f] of cache) {
     const folded = fold(f, now, taken)
     for (const id of folded.ids ?? []) taken.add(id)
-    for (const e of folded.events) if (messageId(f.agent, e) !== null) taken.add(hashOf(e))
+    for (const e of folded.events) if (isMessage(f.agent, e)) taken.add(hashOf(e))
     if (folded === f) continue
     cache.set(file, folded)
     generation++
@@ -247,9 +257,10 @@ function foldCache() {
 }
 
 /**
- * Write the cache, at most every few minutes. It holds every recent event of every log, rewritten whole
- * and synchronously; after each scan that found something new — every minute while an agent works — that
- * was a stall on the thread carrying the consoles' output, growing with the user's history.
+ * Write the cache, at most every few minutes. It holds every recent event of every log, and the old ones
+ * that repeat another log's (see fold), rewritten whole and synchronously; after each scan that found
+ * something new — every minute while an agent works — that was a stall on the thread carrying the
+ * consoles' output, growing with the user's history.
  */
 function saveCache() {
   if (!cacheDirty) return
@@ -720,14 +731,13 @@ function logOf(agent: UsageAgent): AgentLog {
 
 /** Whether an event is the first of its message, given the logs it is counted with: a folded one was before it. */
 function firstOf(files: Iterable<FileEntry>) {
-  const folded = new Set<string>()
-  for (const f of files) for (const id of f.ids ?? []) folded.add(id)
   const seen = new Set<string>()
+  for (const f of files) for (const id of f.ids ?? []) seen.add(id)
   return (agent: UsageAgent, e: Ev) => {
-    const id = messageId(agent, e)
-    if (id === null) return true
-    if (seen.has(id) || (folded.size > 0 && folded.has(hashOf(e)))) return false
-    seen.add(id)
+    if (!isMessage(agent, e)) return true
+    const h = hashOf(e)
+    if (seen.has(h)) return false
+    seen.add(h)
     return true
   }
 }

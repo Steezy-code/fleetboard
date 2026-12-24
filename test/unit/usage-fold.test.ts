@@ -93,7 +93,8 @@ test('the saved cache holds old messages as daily totals, and recent ones as the
   assert.equal(files[recent].events.length, 2)
   assert.equal(files[recent].daily, undefined)
   // what a.jsonl already folded stays an event in the log that repeats it
-  assert.deepEqual(files[b].events.map((e: any[]) => e[7]), ['m1:rm1', 'm2:rm2'])
+  // under the short id it is folded by
+  assert.deepEqual(files[b].events.map((e: any[]) => e[7]), files[a].ids.map((id: string) => `#${id}`))
 })
 
 // loaded from the folded file, against everything read afresh (a second save is minutes away)
