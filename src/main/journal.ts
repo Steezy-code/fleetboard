@@ -33,7 +33,8 @@ const DIR = path.join(dirs.root, 'journal')
 const MAX_BYTES = 2 * 1024 * 1024
 const KEEP_DAYS = 30
 const MAX_TEXT = 500
-const MAX_DETAIL = 2000
+/** the most JSON a detail may be: a longer one is dropped whole */
+export const MAX_DETAIL = 2000
 
 const fileFor = (at: number) => path.join(DIR, `${dayKey(at)}.jsonl`)
 
