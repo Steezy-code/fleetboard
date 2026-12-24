@@ -98,9 +98,8 @@ export function shimScript(cmdFile: string): string | null {
  * model-written prompts to a CLI installed as a .cmd that is not an npm shim. "" is read as a
  * literal quote both by cmd and by the C runtime that parses argv on the other side.
  *
- * Not neutralised: % inside quotes is expanded by cmd and cannot be escaped on a command line, so
- * an argument naming an existing variable has its value substituted. That reads an environment
- * value into the prompt; it does not end the quoted run, so it cannot start a command.
+ * Not neutralised: % inside quotes is expanded by cmd and cannot be escaped on a command line.
+ * launch() refuses a line that has such an expansion in it (cmdExpansion).
  */
 export function cmdQuote(arg: string): string {
   if (arg && !/[\s"&|<>^%(),;=!]/.test(arg)) return arg
@@ -126,20 +125,51 @@ export function launch(file: string, args: string[], env: Record<string, string 
   }
   // cmd.exe expands %NAME% before anything else reads the line, quotes or not, and no escape survives
   // that on a command line (^ is literal inside quotes). A prompt quoting a PR comment or a terminal
-  // that says %GITHUB_TOKEN% would reach the model as the token itself, so such an argument is refused
-  // here rather than sent. A lone % (100%) is not a variable and passes.
-  const expands = args.find((a) => CMD_VARIABLE.test(a))
-  if (expands !== undefined) throw new Error(`${path.basename(file)} runs through cmd.exe, which would replace ${CMD_VARIABLE.exec(expands)![0]} in its arguments with that variable's value, so it was not started. Install it so it has a .exe or an npm shim, or leave the %…% out.`)
+  // that says %GITHUB_TOKEN% would reach the model as the token itself, so such a line is refused here
+  // rather than sent. A lone % (100%) is not a variable and passes.
+  // Windows adds a few of the app's own variables (SystemRoot, USERNAME…) to a child whose environment lacks them
+  const expands = cmdExpansion([file, ...args], { ...process.env, ...env })
+  if (expands) throw new Error(`${path.basename(file)} runs through cmd.exe, which would replace ${expands} on its command line with that variable's value, so it was not started. Install it so it has a .exe or an npm shim, or leave the ${expands[0]}…${expands[0]} out.`)
   const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
   return { file: comspec, args: ['/d', '/s', '/c', `"${[file, ...args].map(cmdQuote).join(' ')}"`] }
 }
 
 /**
- * What cmd.exe expands on a command line: %NAME% (a name with no spaces, quotes or %), and the forms
- * that take part of the value or replace in it, %NAME:~0, 9% and %NAME:a= b%, where anything but a %
- * may follow the colon.
+ * Refused whatever the environment says: %WORD%, and the forms that take part of a value or replace in
+ * it, %WORD:~0, 9% and %WORD:a= b%, where the word has no space, quote or colon. cmd has variables no environment lists (%CD%, %RANDOM%, %=C:%), and
+ * a batch file can set its own and expand its arguments again.
  */
-export const CMD_VARIABLE = /%[^%\s":]+(?::[^%]*)?%/
+const LOOKS_EXPANDED = /^[^\s":]+(:(~.*|[^=]*=.*)?)?$/s
+
+/**
+ * The first thing in these words cmd.exe would replace with a variable's value, or null. A name is
+ * whatever stands between two % (or a % and a colon), spaces included, and case does not matter; a %
+ * that opens no variable is left alone and the next one is tried. !NAME! counts as well when it names a
+ * variable: cmd expands it only where delayed expansion is on, which a batch file can do for itself.
+ *
+ * The words are looked at together, as cmd does: an expansion can start in one argument and end in the
+ * next. Both as they are quoted for cmd and as plain words, which is how a batch file may pass them on.
+ */
+export function cmdExpansion(words: string[], env: Record<string, string | undefined>): string | null {
+  return expansionIn(words.join(' '), env) ?? expansionIn(words.map(cmdQuote).join(' '), env)
+}
+
+function expansionIn(line: string, env: Record<string, string | undefined>): string | null {
+  const names = new Set(Object.keys(env).map((k) => k.toUpperCase()))
+  const find = (text: string, mark: '%' | '!') => {
+    // every stretch between two neighbouring marks: the one that closes a stretch may open the next
+    const parts = text.split(mark)
+    return parts.slice(1, -1).find((inner) => {
+      const name = inner.toUpperCase()
+      return names.has(name) || names.has(name.split(':')[0]!) || (mark === '%' && LOOKS_EXPANDED.test(inner))
+    })
+  }
+  const percent = find(line, '%')
+  if (percent !== undefined) return `%${percent}%`
+  // a ^ inside !…! is dropped before the name is looked up
+  const delayed = find(line.replaceAll('^', ''), '!')
+  return delayed === undefined ? null : `!${delayed}!`
+}
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
 export const launchOptions = (l: Launch) => (IS_WIN && /cmd\.exe$/i.test(l.file) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
