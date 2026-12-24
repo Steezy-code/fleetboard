@@ -110,19 +110,35 @@ const agent = path.join(dir, 'agent.cmd')
 fs.writeFileSync(agent, `@echo off\r\n>"${seen}" echo %*\r\n`)
 const windows = { skip: process.platform !== 'win32' }
 
-test('text Windows would change on the way to a .cmd is refused, whole, before anything starts', windows, () => {
+test('text Windows could change on the way to a .cmd is refused, whole, before anything starts', windows, () => {
   const refused = [
     '100%', '%PATH%', 'hi!', '!FOO!', '!FAKE_%TOKEN!', '%MY! VAR%',
-    'one\ntwo', 'one\rtwo', 'nul\0',
-    // characters a console codepage turns into % or !
-    '\uFF05', '\u066A', '\uFE6A', '\u2030', '\uFF01', '\uFE57', '\u01C3', '\u203C', '\u00A1',
-    // and into a double quote, which would end the quoting
-    '\u201Cquoted\u201D', '\u201E', '\uFF02', '\u02BA', '\u2033'
+    'one\ntwo', 'one\rtwo', 'nul\0', '\x1b[31m', '\x7f',
+    // characters a console codepage turns into cmd's own: % and !, a double quote, & | > and a line break
+    '\uFF05', '\u066A', '\u2030', '\uFF01', '\u01C3', '\u00A1',
+    '\u201Cquoted\u201D', '\u201F', '\u2036', '\uFF02',
+    '\uFF06', '\uFF5C', '\u2223', '\u00A6', '\u203A', '\uFF1E', '\u25D9',
+    // where cmd splits one argument into two
+    '\u0085', '\u180E',
+    // and any other, whatever it may turn into
+    'caf\u00E9', 'it\u2019s', '\u4F60\u597D', '\u{1F916}'
   ]
-  const why = /^Error: agent is installed as a \.cmd file, and .* that Windows would change before the program sees it\. Install agent with npm or as a \.exe to run it from here\.$/
+  const why = /^Error: agent starts through a \.cmd file, and the text passed to it has a character Windows could change on the way \(anything other than plain English letters, digits and punctuation, or a % or !\)\. Install a version of agent that is a \.exe or a Node script to run it from here\.$/
   for (const bad of refused) for (const args of [[bad], ['-p', 'fine', 'a ' + bad + ' b', '--last']]) assert.throws(() => launch(agent, args, process.env), why, JSON.stringify(bad))
-  assert.throws(() => launch(path.join(dir, '100%', 'agent.cmd'), [], process.env), why, 'its own path')
-  assert.throws(() => launch(path.join(dir, 'agent.BAT'), ['%'], process.env), /installed as a \.bat file/)
+  assert.throws(() => launch(path.join(dir, 'agent.BAT'), ['%'], process.env), /starts through a \.bat file/)
+  launch(agent, [Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('').replace(/[%!]/g, '') + '\t'], process.env)
+})
+
+test('a .cmd in a folder named in any language still starts; one with a % or ! in its path does not', windows, () => {
+  const home = path.join(dir, 'Jos\u00E9 \u4F60')
+  fs.mkdirSync(home)
+  const tool = path.join(home, 'tool.cmd')
+  fs.copyFileSync(agent, tool)
+  fs.rmSync(seen, { force: true })
+  const l = launch(tool, ['--version'], process.env)
+  assert.equal(spawnSync(l.file, l.args, { cwd: dir, env: process.env, ...launchOptions(l) }).status, 0)
+  assert.equal(fs.readFileSync(seen, 'utf8').trim(), '--version')
+  for (const bad of ['100%', 'hi!']) assert.throws(() => launch(path.join(dir, bad, 'agent.cmd'), [], process.env), /^Error: agent starts through a \.cmd file whose path has a % or !, which Windows could change on the way\. Install it in another folder to run it from here\.$/)
 })
 
 test('any other launch takes such text as it is', () => {
@@ -134,11 +150,11 @@ test('any other launch takes such text as it is', () => {
 })
 
 test('what is not refused reaches a .cmd as written, by the one line both ways of starting it use', windows, () => {
-  const text = 'a & b | c < d > e ^ f (g) "h" caf\u00E9, it\u2019s 5'
+  const text = 'a & b | c < d > e ^ f (g) "h" it is, 5'
   const l = launch(agent, ['-p', text, 'x" & echo PWNED>PWNED.txt & rem '], process.env)
   assert.deepEqual(l.args, [l.line])
   const r = spawnSync(l.file, l.args, { cwd: dir, env: process.env, ...launchOptions(l) })
   assert.equal(r.status, 0)
-  assert.match(fs.readFileSync(seen, 'latin1'), /^-p "a & b \| c < d > e \^ f \(g\) ""h"" caf., it.s 5" "x"" & echo PWNED>PWNED\.txt & rem "/)
+  assert.match(fs.readFileSync(seen, 'utf8'), /^-p "a & b \| c < d > e \^ f \(g\) ""h"" it is, 5" "x"" & echo PWNED>PWNED\.txt & rem "/)
   assert.ok(!fs.existsSync(path.join(dir, 'PWNED.txt')))
 })

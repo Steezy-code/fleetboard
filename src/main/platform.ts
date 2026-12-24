@@ -100,11 +100,11 @@ export function shimScript(cmdFile: string): string | null {
  * model-written prompts to a CLI installed as a .cmd that is not an npm shim. "" is read as a
  * literal quote both by cmd and by the C runtime that parses argv on the other side.
  *
- * Not neutralised: % and ! inside quotes, and a line break, which no quoting protects on a command
- * line. launch() refuses text that has one (changedByCmd).
+ * Not neutralised: % and ! inside quotes, a line break, and what a codepage makes of anything outside
+ * ASCII, which no quoting protects on a command line. launch() refuses text that has one (PLAIN).
  */
 export function cmdQuote(arg: string): string {
-  if (arg && !/[\s"&|<>^%(),;=!]/.test(arg)) return arg
+  if (arg && !/[^\x21-\x7e]|["&|<>^%(),;=!]/.test(arg)) return arg
   // backslashes mean something to the C runtime only right before a quote: a run of them there is
   // doubled (it reads 2n as n, then the quote), as is a run before the closing quote. Left single, a
   // \" in a prompt read as an escaped quote, the next one closed the argument early, and the rest of
@@ -125,33 +125,29 @@ export function launch(file: string, args: string[], env: Record<string, string 
     const node = fs.existsSync(local) ? local : (findExecutable('node', env) ?? 'node')
     return { file: node, args: [script, ...args] }
   }
-  if ([file, ...args].some(changedByCmd)) {
-    const ext = path.extname(file)
-    const name = path.basename(file, ext)
-    throw new Error(`${name} is installed as a ${ext.toLowerCase()} file, and the text passed to it or its own path contains a character (% or !, a curly quote, or a line break) that Windows would change before the program sees it. Install ${name} with npm or as a .exe to run it from here.`)
-  }
+  const ext = path.extname(file).toLowerCase()
+  const name = path.basename(file, path.extname(file))
+  // its own path may be in any language: a user folder like C:\Users\José must not stop even --version
+  if (/[%!\r\n\0]/.test(file)) throw new Error(`${name} starts through a ${ext} file whose path has a % or !, which Windows could change on the way. Install it in another folder to run it from here.`)
+  if (!args.every((a) => PLAIN.test(a)))
+    throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
   const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
   const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
   return { file: comspec, args: [line], line }
 }
 
 /**
- * Characters outside ASCII that a Windows codepage turns into !, % or a double quote (from the tables of
- * every codepage Windows PowerShell has), beyond those NFKC turns into % or !. Text a batch file prints and
- * reads back, as in `for /f`, goes through the console's codepage.
- */
-const FOLDS = /\u0308|\u030E|[\u00A1\u01C3\u066A\u2030\u00A8\u02B9\u02BA\u201C-\u201E\u2033\u2035\u275D\u275E\u301D-\u301F\uFF02]/
-
-/**
- * Whether cmd.exe, or the batch file it runs, could hand this on as something else. %NAME% and, with
- * delayed expansion, !NAME! become a variable's value: a prompt quoting a PR comment that says
- * %GITHUB_TOKEN% would reach the model as the token. A line break ends the command line, and every
- * argument after it is lost. A folded quote ends the quoting, and what follows can run as a command.
+ * An argument cmd.exe, and any batch file it runs, hands on as it was: printable ASCII and tabs, without
+ * % and !. Everything else is refused rather than searched for harm:
  *
- * Any occurrence counts, whether or not a variable has that name. How often a line is expanded, and what
- * is dropped from it in between, is up to the batch file, so there is no telling which % is harmless.
+ * %NAME% and, with delayed expansion, !NAME! become a variable's value, so a prompt quoting a PR comment
+ * that says %GITHUB_TOKEN% would reach the model as the token. How often a line is expanded, and what is
+ * dropped from it in between, is up to the batch file. A line break ends the command line, and every
+ * argument after it is lost. And text a batch file prints and reads back goes through the console's
+ * codepage, which turns many characters into ones cmd acts on: a curly quote into a double quote, which
+ * ends the quoting, and what follows can run as a command.
  */
-const changedByCmd = (text: string) => /[%!\r\n\0]/.test(text.normalize('NFKC')) || FOLDS.test(text)
+const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
 export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || /cmd\.exe$/i.test(l.file)) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })

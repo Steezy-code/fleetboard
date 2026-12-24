@@ -56,7 +56,7 @@ for (const [what, args] of Object.entries({
 
 test('text Windows would change is refused, and no console starts', { skip }, async () => {
   fs.rmSync(seen, { force: true })
-  await assert.rejects(ptys.spawn({ id: 'no', agentId: 'fb-echo', cwd: dir, cols: 80, rows: 24, extraArgs: ['one\ntwo', '--disallowedTools', 'Edit'] }), /fb-echo-agent is installed as a \.cmd file/)
+  await assert.rejects(ptys.spawn({ id: 'no', agentId: 'fb-echo', cwd: dir, cols: 80, rows: 24, extraArgs: ['one\ntwo', '--disallowedTools', 'Edit'] }), /fb-echo-agent starts through a \.cmd file/)
   assert.equal(ptys.status('no'), null)
   assert.ok(!fs.existsSync(seen))
 })
