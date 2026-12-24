@@ -73,6 +73,13 @@ test('a folder with a definition file that cannot be read in full matches nothin
   const huge = repo()
   fs.truncateSync(path.join(huge, 'package.json'), 65 * 1024 * 1024)
   assert.equal(definitionFingerprint(huge), null, 'more than the app will read while it waits')
+  // each within the limit, and not together
+  const many = repo()
+  const file = (n: string) => path.join(many, n)
+  fs.writeFileSync(file('.mocharc.a'), Buffer.alloc(33 * 1024 * 1024))
+  assert.ok(definitionFingerprint(many))
+  fs.writeFileSync(file('.mocharc.b'), Buffer.alloc(33 * 1024 * 1024))
+  assert.equal(definitionFingerprint(many), null)
 })
 
 test('a folder that cannot be read matches nothing', () => {

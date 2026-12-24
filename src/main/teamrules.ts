@@ -49,8 +49,8 @@ const DEFINES = [
 /** and the runners' own config files, whatever their extension */
 const RUNNER_CONFIG = /^(vitest|vite|jest|playwright|webpack|rollup|babel|karma|mocha|ava|cypress|eslint|tsup|turbo|nx)\.config\.[cm]?[jt]s$|^\.mocharc(\.[a-z]+)?$|^\.babelrc(\.[a-z]+)?$|^(turbo|nx|lerna)\.json$/
 
-/** The most of any one file that is read, since the app waits while it is: a folder with a bigger one matches nothing. */
-const MAX_FILE = 64 * 1024 * 1024
+/** The most that is read of a folder's definition files together, since the app waits while it is: a folder with more matches nothing. */
+const MAX_TOTAL = 64 * 1024 * 1024
 
 /**
  * One string for the definition files in `cwd` as they are now: which exist, and what they hold.
@@ -66,10 +66,12 @@ export function definitionFingerprint(cwd: string): string | null {
     return null
   }
   const hash = crypto.createHash('sha256')
+  let left = MAX_TOTAL
   for (const name of [...new Set([...DEFINES, ...names])].sort()) {
     let body: Buffer
     try {
-      body = readRegularFile(path.join(cwd, name), MAX_FILE)
+      body = readRegularFile(path.join(cwd, name), left)
+      left -= body.length
     } catch (e: any) {
       if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') continue
       // there but not readable as a file (too big, a FIFO, no permission): what it says is unknown, and
