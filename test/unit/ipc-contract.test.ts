@@ -30,10 +30,10 @@ test('every invoke channel is typed, or one of the frozen legacy ones: a new cha
   for (const c of UNTYPED_CHANNELS) assert.ok(!typed.has(c), `${c} is typed now: take it off UNTYPED_CHANNELS`)
   for (const c of UNTYPED_CHANNELS) assert.ok((INVOKE_CHANNELS as readonly string[]).includes(c), `${c} is no channel any more: take it off UNTYPED_CHANNELS`)
   for (const c of typed) assert.ok((INVOKE_CHANNELS as readonly string[]).includes(c), `${c} is in IpcContract but not on the allowlist (shared/ipc.ts)`)
-  // the channels that touch files are all typed, and stay so
-  assert.deepEqual(UNTYPED_CHANNELS.filter((c) => /^fs:/.test(c)), [])
+  // the channels that touch files and repositories are all typed, and stay so
+  assert.deepEqual(UNTYPED_CHANNELS.filter((c) => /^(fs|git):/.test(c)), [])
   // the list only shrinks
-  assert.ok(UNTYPED_CHANNELS.length <= 80, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
+  assert.ok(UNTYPED_CHANNELS.length <= 66, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
 })
 
 test('a typed channel is called through request(), not invoke()', () => {

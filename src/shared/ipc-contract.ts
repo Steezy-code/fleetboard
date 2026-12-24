@@ -1,4 +1,5 @@
 import type { FleetReady } from './fleet'
+import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { AskReason, RuleBinding } from './approvals'
 import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
@@ -39,6 +40,21 @@ export interface IpcContract {
   /** the first folder it had to make, undefined when they were all there */
   'fs:mkdir': { args: [path: string]; result: string | undefined }
   'fs:stat': { args: [path: string]; result: FileStat | null }
+  'git:isRepo': { args: [cwd: string]; result: boolean }
+  'git:init': { args: [cwd: string]; result: GitResult }
+  'git:status': { args: [cwd: string]; result: GitResult<{ status: GitStatus }> }
+  'git:log': { args: [cwd: string, n?: number]; result: GitResult<{ commits: GitCommit[] }> }
+  'git:diff': { args: [cwd: string, file: string, opts?: { untracked?: boolean; staged?: boolean }]; result: GitResult<{ diff: string; binary?: boolean; truncated?: boolean }> }
+  'git:show': { args: [cwd: string, hash: string]; result: GitResult<{ diff: string }> }
+  /** files null commits everything, held to `shown`: the list that was on screen */
+  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]]; result: GitResult<{ hash: string; count: number }> }
+  'git:push': { args: [cwd: string]; result: GitResult<{ output: string; setUpstream: boolean }> }
+  'git:pull': { args: [cwd: string]; result: GitResult<{ output: string }> }
+  'git:fetch': { args: [cwd: string]; result: GitResult<{ output: string }> }
+  'git:branches': { args: [cwd: string, all?: boolean]; result: GitResult<{ branches: GitBranch[] }> }
+  'git:checkout': { args: [cwd: string, branch: string, create?: boolean]; result: GitResult }
+  'git:remote': { args: [cwd: string]; result: GitResult<{ remote: GitRemote }> }
+  'git:prList': { args: [cwd: string]; result: GitResult<{ prs: GitPr[] }> }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
@@ -78,20 +94,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'fleet:startLead',
   'fleet:state',
   'fleet:userMessage',
-  'git:branches',
-  'git:checkout',
-  'git:commit',
-  'git:diff',
-  'git:fetch',
-  'git:init',
-  'git:isRepo',
-  'git:log',
-  'git:prList',
-  'git:pull',
-  'git:push',
-  'git:remote',
-  'git:show',
-  'git:status',
   'journal:append',
   'journal:dir',
   'journal:read',

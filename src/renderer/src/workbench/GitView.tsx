@@ -67,7 +67,7 @@ export function GitView({ cwd, variant }: { cwd: string; variant: 'node' | 'draw
   useEffect(() => {
     if (!entry.isRepo) return
     let alive = true
-    git<{ remote: GitRemote }>('remote', cwd).then((r) => alive && r.ok && setRemote(r.remote))
+    git('remote', cwd).then((r) => alive && r.ok && setRemote(r.remote))
     return () => {
       alive = false
     }
@@ -78,7 +78,7 @@ export function GitView({ cwd, variant }: { cwd: string; variant: 'node' | 'draw
   useEffect(() => {
     if (!entry.isRepo) return
     let alive = true
-    git<{ commits: GitCommit[] }>('log', cwd, n).then((r) => alive && r.ok && setCommits(r.commits))
+    git('log', cwd, n).then((r) => alive && r.ok && setCommits(r.commits))
     return () => {
       alive = false
     }
@@ -115,7 +115,7 @@ export function GitView({ cwd, variant }: { cwd: string; variant: 'node' | 'draw
     const msg = message.trim() || defaultMessage(selected)
     setBusy('commit')
     // everything ticked commits "all", held to the list on screen (main refuses if more changed since)
-    const c = await git<{ hash: string; count: number }>('commit', cwd, msg, allSelected ? null : selected.map((f) => ({ path: f.path, from: f.from })), allSelected ? files.map((f) => f.path) : undefined)
+    const c = await git('commit', cwd, msg, allSelected ? null : selected.map((f) => ({ path: f.path, from: f.from })), allSelected ? files.map((f) => f.path) : undefined)
     if (!c.ok) {
       toast(c.error, 'error')
       setBusy('')
@@ -136,7 +136,7 @@ export function GitView({ cwd, variant }: { cwd: string; variant: 'node' | 'draw
   async function run(kind: 'push' | 'pull' | 'fetch', okText: string) {
     if (busy) return
     setBusy(kind)
-    const r = await git<{ output?: string }>(kind, cwd)
+    const r = await git(kind, cwd)
     if (r.ok) {
       if (kind !== 'fetch') toast(okText, 'ok')
     } else toast(r.error, 'error')
@@ -146,7 +146,7 @@ export function GitView({ cwd, variant }: { cwd: string; variant: 'node' | 'draw
 
   async function refresh() {
     await refreshGit(cwd)
-    git<{ remote: GitRemote }>('remote', cwd).then((r) => r.ok && setRemote(r.remote))
+    git('remote', cwd).then((r) => r.ok && setRemote(r.remote))
     if (canPush) run('fetch', '')
   }
 
@@ -395,8 +395,8 @@ function DiffViewer({ cwd, viewer, onClose }: { cwd: string; viewer: Viewer; onC
     setError(null)
     const p =
       viewer.kind === 'file'
-        ? git<{ diff: string }>('diff', cwd, viewer.file.path, { untracked: viewer.file.untracked })
-        : git<{ diff: string }>('show', cwd, viewer.commit.hash)
+        ? git('diff', cwd, viewer.file.path, { untracked: viewer.file.untracked })
+        : git('show', cwd, viewer.commit.hash)
     p.then((r) => {
       if (!alive) return
       if (r.ok) setText(r.diff)
@@ -473,7 +473,7 @@ function BranchMenu({
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    git<{ branches: Branch[] }>('branches', cwd).then((r) => setList(r.ok ? r.branches : []))
+    git('branches', cwd).then((r) => setList(r.ok ? r.branches : []))
     const down = (e: PointerEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest('.gv-branch')) onClose()
     }
@@ -533,7 +533,7 @@ function PrList({ cwd }: { cwd: string }) {
   const [prs, setPrs] = useState<GitPr[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    git<{ prs: GitPr[] }>('prList', cwd).then((r) => (r.ok ? setPrs(r.prs) : setError(r.error)))
+    git('prList', cwd).then((r) => (r.ok ? setPrs(r.prs) : setError(r.error)))
   }, [cwd])
   if (error) return <div className="dim small gv-none">{error}</div>
   if (!prs)
