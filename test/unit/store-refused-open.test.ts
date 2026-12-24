@@ -14,7 +14,7 @@ let store: typeof import('../../src/main/store')
 let roots: typeof import('../../src/main/roots')
 
 const folder = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `fb-refused-${name}-`))
-const [a, tooNew, unreadable, fresh] = ['a', 'new', 'locked', 'fresh'].map(folder) as [string, string, string, string]
+const [a, b, tooNew, unreadable, fresh] = ['a', 'b', 'new', 'locked', 'fresh'].map(folder) as [string, string, string, string, string]
 const board = (p: string, schema = 1) => ({
   schema,
   id: store.projectIdFor(p),
@@ -40,7 +40,7 @@ before(async () => {
   roots = await import('../../src/main/roots')
   const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
   store.register({ ipc: ipcMain as never, win: () => null, ptys: null as never, settings: () => DEFAULT_SETTINGS, emit: () => {} })
-  fs.writeFileSync(boardFile(a), JSON.stringify(board(a)))
+  for (const p of [a, b]) fs.writeFileSync(boardFile(p), JSON.stringify(board(p)))
   fs.writeFileSync(boardFile(tooNew), JSON.stringify(board(tooNew, 999)))
   // there, and not readable as a file, on every platform
   fs.mkdirSync(boardFile(unreadable))
@@ -87,4 +87,22 @@ test('two opens at once: a refusal goes back to the last board that did open', a
   assert.equal(await load(fresh), null)
   await assert.rejects(() => load(tooNew))
   only(fresh, [a, tooNew])
+})
+
+test('the later open refused first, then the earlier one succeeds: the earlier one is the project', async () => {
+  // a folder with a saved board, and one with none yet
+  for (const p of [b, fresh]) {
+    await declare(p)
+    await declare(tooNew)
+    await assert.rejects(() => load(tooNew))
+    only(a, [p, tooNew])
+    assert.equal((await load(p))?.path, p === b ? b : undefined)
+    assert.equal(roots.declaredProject(), p)
+    only(p, [a, tooNew])
+    // the page saves the board it left, then the one it opened
+    store.saveProject(board(a) as never)
+    only(p, [a, tooNew])
+    await declare(a)
+    await load(a)
+  }
 })
