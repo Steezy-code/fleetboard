@@ -73,21 +73,38 @@ export interface Launch {
   line?: string
 }
 
+const SHIM_HEAD = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0']
+const SHIM_NODE = ['IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"', ') ELSE (', 'SET "_prog=node"', 'SET PATHEXT=%PATHEXT:;.JS;=;%', ')']
+
 /**
- * npm's Windows wrapper (claude.cmd, gemini.cmd…) ends in `"%_prog%" "%dp0%\node_modules\…\cli.js" %*`:
- * the script it runs with node. Null when the file is not such a wrapper.
+ * What npm's Windows wrapper runs, and whether with node. Its last line is one of
+ *   "%_prog%"  "%dp0%\node_modules\…\cli.js" %*    a script, with or without .js
+ *   "%dp0%\node_modules\…\claude.exe"   %*         a program
+ * Null when the file is not such a wrapper, or what it names is not a file in the wrapper's own folder.
+ *
+ * A .js file is taken from any wrapper that ends this way. The other two only from a file that is npm's
+ * line for line: a wrapper of someone's own may set things up first, which starting the program skips.
  */
-export function shimScript(cmdFile: string): string | null {
+export function shimTarget(cmdFile: string): { file: string; node: boolean } | null {
   let text: string
   try {
     text = fs.readFileSync(cmdFile, 'utf8')
   } catch {
     return null
   }
-  const rel = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const last = lines.pop() ?? ''
+  const npms = (...head: string[]) => lines.join('\n') === head.join('\n')
+  const js = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const exe = npms(...SHIM_HEAD) ? /^"%dp0%\\([^"%]+\.exe)"\s+%\*$/i.exec(last)?.[1] : undefined
+  const bare = npms(...SHIM_HEAD, ...SHIM_NODE) ? /& "%_prog%"\s+"%dp0%\\([^"%]*?[^"%.\\/]+)"\s+%\*$/.exec(last)?.[1] : undefined
+  const rel = js ?? exe ?? bare
   if (!rel) return null
-  const script = path.join(path.dirname(cmdFile), ...rel.split(/[\\/]+/))
-  return fs.existsSync(script) ? script : null
+  const dir = path.resolve(path.dirname(cmdFile))
+  const file = path.join(dir, ...rel.split(/[\\/]+/))
+  const inside = path.relative(dir, file)
+  if (inside.split(path.sep)[0] === '..' || path.isAbsolute(inside) || !isFile(file)) return null
+  return { file, node: rel !== exe }
 }
 
 /**
@@ -114,16 +131,17 @@ export function cmdQuote(arg: string): string {
 
 /**
  * How to start `file` with `args`. On Windows a .cmd/.bat can't be started directly (Node refuses since
- * 20.12, and quoting through cmd.exe mangles multi-line prompts), so an npm wrapper runs its script with
- * node instead; any other batch file goes through cmd.exe.
+ * 20.12, and quoting through cmd.exe mangles multi-line prompts), so for an npm wrapper what it runs is
+ * started instead, with node if it is a script; any other batch file goes through cmd.exe.
  */
 export function launch(file: string, args: string[], env: Record<string, string | undefined>): Launch {
   if (!IS_WIN || !/\.(cmd|bat)$/i.test(file)) return { file, args }
-  const script = shimScript(file)
-  if (script) {
+  const target = shimTarget(file)
+  if (target && !target.node) return { file: target.file, args }
+  if (target) {
     const local = path.join(path.dirname(file), 'node.exe')
     const node = fs.existsSync(local) ? local : (findExecutable('node', env) ?? 'node')
-    return { file: node, args: [script, ...args] }
+    return { file: node, args: [target.file, ...args] }
   }
   const ext = path.extname(file).toLowerCase()
   const name = path.basename(file, path.extname(file))

@@ -6,41 +6,87 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimScript } from '../../src/main/platform'
+import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimTarget } from '../../src/main/platform'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-platform-'))
+const windows = { skip: process.platform !== 'win32' }
 
-test("an npm .cmd wrapper gives the script it runs with node; anything else doesn't", () => {
-  const pkg = path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code')
-  fs.mkdirSync(pkg, { recursive: true })
-  fs.writeFileSync(path.join(pkg, 'cli.js'), '')
-  const shim = path.join(dir, 'claude.cmd')
-  // what npm writes (cmd-shim), CRLF and all
-  fs.writeFileSync(
-    shim,
-    [
-      '@ECHO off',
-      'GOTO start',
-      ':find_dp0',
-      'SET dp0=%~dp0',
-      'EXIT /b',
-      ':start',
-      'SETLOCAL',
-      'CALL :find_dp0',
-      'IF EXIST "%dp0%\\node.exe" (',
-      '  SET "_prog=%dp0%\\node.exe"',
-      ') ELSE (',
-      '  SET "_prog=node"',
-      '  SET PATHEXT=%PATHEXT:;.JS;=;%',
-      ')',
-      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*'
-    ].join('\r\n')
-  )
-  assert.equal(shimScript(shim), path.join(dir, 'node_modules\\@anthropic-ai\\claude-code\\cli.js'.replace(/\\/g, path.sep)))
-  const other = path.join(dir, 'build.cmd')
-  fs.writeFileSync(other, '@echo off\r\nmsbuild %*\r\n')
-  assert.equal(shimScript(other), null)
-  assert.equal(shimScript(path.join(dir, 'missing.cmd')), null)
+/** What npm's cmd-shim writes for a program, and for one it runs with node (generated with npm's own, CRLF and all). */
+const SHIM_HEAD = '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
+const exeShim = (target: string) => SHIM_HEAD + '"%dp0%\\' + target + '"   %*\r\n'
+const nodeShim = (target: string) =>
+  SHIM_HEAD +
+  '\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n' +
+  'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\' + target + '" %*\r\n'
+const shims = path.join(dir, 'npm')
+const shim = (name: string, text: string) => {
+  const file = path.join(shims, name + '.cmd')
+  fs.mkdirSync(shims, { recursive: true })
+  fs.writeFileSync(file, text)
+  return file
+}
+/** An empty file in the folder the shims are in. */
+const target = (...rel: string[]) => {
+  const file = path.join(shims, ...rel)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, '')
+  return file
+}
+
+test("an npm .cmd wrapper gives what it runs, and whether with node; anything else doesn't", () => {
+  const js = target('node_modules', '@x', 'cli', 'cli.js')
+  const bare = target('node_modules', 'cline', 'bin', 'cline')
+  const exe = target('node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+  assert.deepEqual(shimTarget(shim('js', nodeShim('node_modules\\@x\\cli\\cli.js'))), { file: js, node: true })
+  assert.deepEqual(shimTarget(shim('bare', nodeShim('node_modules\\cline\\bin\\cline'))), { file: bare, node: true })
+  assert.deepEqual(shimTarget(shim('exe', exeShim('node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'))), { file: exe, node: false })
+  assert.deepEqual(shimTarget(shim('dots', exeShim('node_modules\\x\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe'))), { file: exe, node: false })
+
+  fs.writeFileSync(path.join(dir, 'outside.exe'), '')
+  fs.writeFileSync(path.join(dir, 'outside.js'), '')
+  fs.mkdirSync(path.join(shims, 'folder.exe'))
+  const plainExe = '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n'
+  for (const [why, text] of [
+    ['outside its folder', exeShim('..\\outside.exe')],
+    ['a script outside its folder', nodeShim('..\\outside.js')],
+    ['outside, the long way round', exeShim('node_modules\\..\\..\\outside.exe')],
+    ['not there', exeShim('node_modules\\gone.exe')],
+    ['a script that is not there', nodeShim('node_modules\\gone')],
+    ['a folder', exeShim('folder.exe')],
+    ['a script without .js for another program', nodeShim('node_modules\\cline\\bin\\cline').replace('_prog=node"', '_prog=python"')],
+    ['a wrapper that does something of its own first', '@echo off\r\nset KEY=1\r\n' + plainExe],
+    ['more after the program', exeShim('node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe') + 'echo done\r\n'],
+    ['not a shim', '@echo off\r\nmsbuild %*\r\n']
+  ] as const) assert.equal(shimTarget(shim('other', text)), null, why)
+  assert.equal(shimTarget(path.join(shims, 'missing.cmd')), null)
+})
+
+test('what an npm wrapper runs is started without cmd.exe, and gets any text as written', windows, () => {
+  const text = ['--append-system-prompt', 'You are w,\n100% of %PATH%! \u201C\u4F60\u597D\u201D \u{1F916}\r\n"x" & echo no ^ | <>', '', 'end\\']
+  const report = "require('fs').writeFileSync(process.env.FB_SEEN, JSON.stringify(process.argv.slice(2)))"
+  const out = path.join(dir, 'argv.json')
+  const env = { ...process.env, FB_SEEN: out }
+  fs.writeFileSync(target('dummy', 'cli.js'), report)
+  fs.writeFileSync(target('dummy', 'cli'), report)
+  // the program is a copy of node, which is given the script to run as its first argument
+  fs.copyFileSync(process.execPath, target('dummy', 'tool.exe'))
+  const script = path.join(shims, 'dummy', 'cli.js')
+  for (const [file, before] of [
+    [shim('t-js', nodeShim('dummy\\cli.js')), []],
+    [shim('t-bare', nodeShim('dummy\\cli')), []],
+    [shim('t-exe', exeShim('dummy\\tool.exe')), [script]]
+  ] as [string, string[]][]) {
+    fs.rmSync(out, { force: true })
+    const l = launch(file, [...before, ...text], env)
+    assert.equal(l.line, undefined, file)
+    assert.equal(spawnSync(l.file, l.args, { env, ...launchOptions(l) }).status, 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), text, file)
+  }
+  for (const bad of ['..\\outside.exe', 'dummy\\gone.exe']) {
+    const file = shim('t-bad', exeShim(bad))
+    assert.throws(() => launch(file, text, env), /starts through a \.cmd file/, bad)
+    assert.ok(launch(file, ['--version'], env).line)
+  }
 })
 
 test('cmd.exe quoting keeps spaces, quotes and trailing backslashes intact', () => {
@@ -108,7 +154,6 @@ test('a prompt with backslashes and quotes reaches a .cmd CLI as one argument', 
 const seen = path.join(dir, 'seen.txt')
 const agent = path.join(dir, 'agent.cmd')
 fs.writeFileSync(agent, `@echo off\r\n>"${seen}" echo %*\r\n`)
-const windows = { skip: process.platform !== 'win32' }
 
 test('text Windows could change on the way to a .cmd is refused, whole, before anything starts', windows, () => {
   const refused = [
@@ -145,8 +190,6 @@ test('any other launch takes such text as it is', () => {
   const text = ['100% of %PATH%!', 'one\ntwo', '\u201Cquoted\u201D']
   const exe = path.join(dir, 'agent.exe')
   assert.deepEqual(launch(exe, text, process.env), { file: exe, args: text })
-  // the npm wrapper of the first test: node runs its script
-  if (process.platform === 'win32') assert.deepEqual(launch(path.join(dir, 'claude.cmd'), text, process.env).args.slice(1), text)
 })
 
 test('what is not refused reaches a .cmd as written, by the one line both ways of starting it use', windows, () => {
