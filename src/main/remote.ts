@@ -231,7 +231,7 @@ export function remoteState() {
     consoles,
     approvals,
     asks: (fleet?.asks ?? []).filter((a) => !a.answer).map((a) => ({ id: a.id, from: memberName(a.from), question: a.question, options: a.options })),
-    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, risks: ready.risks ?? [], branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
+    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, risks: ready.risks ?? [], risksPartial: !!ready.risksPartial, branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
   }
 }
 

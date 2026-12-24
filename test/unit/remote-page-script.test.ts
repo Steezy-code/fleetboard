@@ -66,9 +66,17 @@ test('the phone’s Ready card lists what is worth a look, and still offers Merg
 })
 
 test('with nothing to flag the phone says nothing about it', async () => {
-  for (const ready of [{ risks: [] }, {}]) {
+  for (const ready of [{ risks: [] }, {}, { risks: [], risksPartial: false }]) {
     const main = await pageFor(ready)
     assert.match(main.textContent, /Ada finished/)
     assert.doesNotMatch(main.textContent, /Worth a look/)
+  }
+})
+
+test('a diff that could not be read in full is said on the phone, with rows or without', async () => {
+  for (const risks of [[], [{ flag: 'large-deletion', file: 'a.ts', why: 'removes 201 lines and adds 0' }]]) {
+    const main = await pageFor({ risks, risksPartial: true })
+    assert.match(main.textContent, /The diff could not be read in full, so secrets and skipped tests were not looked for\./)
+    assert.equal(main.all('risk').length, risks.length)
   }
 })

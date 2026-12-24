@@ -7,7 +7,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy, patchFiles, riskFlags, type Risk } from '@shared/mergeReview'
+import { excludedBy, patchFiles, riskFlags, unread, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -684,26 +684,30 @@ const PLAIN_PATCH = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-M']
 /**
  * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
  * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
- * per-file counts already on the card still raise what they can.
+ * per-file counts already on the card still raise what they can, and `risksPartial` has the card say so.
  */
-export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<Risk[]> {
-  const patch = (...args: string[]) => runGit(cwd, ['diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 64 * 1024 * 1024, gitOpts: [...NO_HOOKS, '-c', 'core.quotePath=false'] })
+export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksPartial: boolean }> {
+  // reading a patch holds up the main process, a few seconds for tens of megabytes: past this, say it was not read
+  const patch = (...args: string[]) => runGit(cwd, ['diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024, gitOpts: [...NO_HOOKS, '-c', 'core.quotePath=false'] })
   const all = await patch(`${base}..${head}`)
-  if (all.code !== 0) return riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del })))
+  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksPartial: true }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
   if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
     const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
     if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
   }
-  return riskFlags(files)
+  return { risks: riskFlags(files), risksPartial: files.some(unread) }
 }
 
-/** What Merge would bring in, or one file's part of it. */
+/** What Merge would bring in, or one file's part of it. Throws when git cannot say: an empty diff is an answer too. */
 export async function readyDiff(cwd: string, base: string, head: string, file?: string): Promise<string> {
   // the name as it is, from the top of the repository: never a pattern
   const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
-  return (await git(cwd, ['diff', '--stat', '-p', `${base}..${head}`, ...only])).out.slice(0, 400_000)
+  const r = await git(cwd, ['diff', '--stat', '-p', `${base}..${head}`, ...only])
+  // one cut off for its size has no error to give, and its start is shown as any long diff's is
+  if (!r.ok && (r.err || !r.out)) throw new Error(r.err || 'git could not read this diff.')
+  return r.out.slice(0, 400_000)
 }
 
 /**
@@ -1177,9 +1181,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const commits = Number((await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])).out) || 0
         const files = (await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])).out.split('\n').filter(Boolean)
         const stat = numstat((await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])).out)
-        const risks = await readyRisks(m.cwd, base, head, stat)
+        const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
       }
       const observed = s.check?.runs.at(-1)
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {

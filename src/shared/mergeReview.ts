@@ -237,10 +237,14 @@ export interface Risk {
 
 export interface PatchFile {
   path: string
+  /** the name it had, when the change moved it */
+  from?: string
   added: number
   removed: number
   /** git's patch for this file; without one only its name and counts are judged */
   patch?: string
+  /** git gave no lines for it, only that it differs */
+  binary?: boolean
 }
 
 /** A name in a git patch: quoted, C-style, when it holds a quote, a backslash or a control character. */
@@ -254,32 +258,59 @@ const gitName = (raw: string): string => {
   }
 }
 
-/** The part of a patch before its first hunk, and the hunks. A fragment without `@@` is all hunk. */
-const splitPatch = (patch: string): [head: string, hunks: string] => {
-  const at = /^@@ /m.exec(patch)?.index
-  if (at !== undefined) return [patch.slice(0, at), patch.slice(at)]
-  return /^(diff --git |--- |\+\+\+ |rename |deleted file )/m.test(patch) ? [patch, ''] : ['', patch]
+/**
+ * The part of a patch before its first hunk, and the hunks, as lines. A fragment without `@@` is all
+ * hunk. Only \n ends a line, here and below: a regex's `m` also stops at \r and U+2028, which a
+ * changed line may hold, and what follows one would then pass for a line of git's own.
+ */
+const splitPatch = (patch: string): [head: string[], hunks: string[]] => {
+  const lines = patch.split('\n')
+  const at = lines.findIndex((l) => l.startsWith('@@ '))
+  if (at >= 0) return [lines.slice(0, at), lines.slice(at)]
+  return lines.some((l) => /^(diff --git |--- |\+\+\+ |rename |deleted file )/.test(l)) ? [lines, []] : [[], lines]
 }
+
+const deletes = (head: string[]) => head.some((l) => l.startsWith('deleted file mode ') || l.startsWith('+++ /dev/null'))
 
 /** `git diff -p` as files. It has to be made with git's a/ and b/ prefixes, whatever the user's config. */
 export function patchFiles(out: string): PatchFile[] {
-  return out
-    .split(/^(?=diff --git )/m)
-    .filter((p) => p.startsWith('diff --git '))
-    .map((patch) => {
-      const [head, hunks] = splitPatch(patch)
-      const named = (re: RegExp) => {
-        const m = re.exec(head)?.[1]
-        return m === undefined || m.startsWith('/dev/null') ? undefined : gitName(m)
-      }
-      const renamed = named(/^rename to (.+)$/m)
-      const side = named(/^\+\+\+ (.+)$/m) ?? named(/^--- (.+)$/m)
-      // a binary, empty or mode-only change names itself on the first line alone, as the same name twice
-      const first = head.slice('diff --git '.length).split('\n')[0]!
-      const path = renamed ?? (side ?? gitName(first.slice(Math.ceil(first.length / 2)))).slice(2)
-      return { path, added: hunks.match(/^\+/gm)?.length ?? 0, removed: hunks.match(/^-/gm)?.length ?? 0, patch }
-    })
+  // every line of a change starts with a space, + or -, so this can only be git's own
+  return `\n${out}`.split('\ndiff --git ').slice(1).map((rest) => {
+    const patch = `diff --git ${rest}`
+    const [head, hunks] = splitPatch(patch)
+    const named = (start: string) => {
+      const name = head.find((l) => l.startsWith(start))?.slice(start.length)
+      return name === undefined || name.startsWith('/dev/null') ? undefined : gitName(name)
+    }
+    const from = named('rename from ')
+    // a binary, empty or mode-only change names itself on the first line alone, as the same name twice
+    const first = head[0]!.slice('diff --git '.length)
+    const path = named('rename to ') ?? (named('+++ ') ?? named('--- ') ?? gitName(first.slice(Math.ceil(first.length / 2)))).slice(2)
+    return {
+      path,
+      ...(from === undefined ? {} : { from }),
+      added: hunks.filter((l) => l.startsWith('+')).length,
+      removed: hunks.filter((l) => l.startsWith('-')).length,
+      patch,
+      ...(head.some((l) => l.startsWith('Binary files ')) ? { binary: true } : {})
+    }
+  })
 }
+
+/** Names whose content nobody expects to read as text. */
+const NOT_TEXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|psd|pdf|zip|gz|tgz|bz2|xz|zst|7z|rar|jar|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|flac|mov|webm|avi|mkv|wasm|exe|dll|so|dylib|a|o|class|pyc|node|bin|db|sqlite3?|docx?|xlsx?|pptx?|lockb)$/i
+
+/**
+ * Whether git kept this file's lines back though its name says text: an attribute (`*.ts -diff`, which
+ * the team's own branch can add) or a stray NUL is enough. A deleted file adds nothing to look for.
+ */
+export const unread = (f: PatchFile): boolean => !!f.binary && !NOT_TEXT.test(f.path) && !deletes(splitPatch(f.patch ?? '')[0])
+
+/** Said under "Worth a look", so that no rows never reads as "nothing found" when nobody could look. */
+export const RISKS_PARTIAL = 'The diff could not be read in full, so secrets and skipped tests were not looked for.'
+
+/** The card folds a long list: a secret must not be behind the fold. */
+export const secretsFirst = (risks: Risk[]): Risk[] => [...risks].sort((a, b) => Number(b.flag === 'secrets-like') - Number(a.flag === 'secrets-like'))
 
 const TEST_FILE = /\.(test|spec)\.[^/]+$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)__tests__\//
 const SKIPS = /\.skip\(|\bxit\(|@pytest\.mark\.skip\b/
@@ -316,9 +347,9 @@ const SECRETS: { kind: string; re: RegExp }[] = [
  * hunk that starts mid-file and does not show which block it is in counts, since nothing rules it out
  * (main asks git for the whole file, so that is a patch from somewhere else).
  */
-function changesScripts(hunks: string): boolean {
+function changesScripts(hunks: string[]): boolean {
   let inside = { old: true, new: true }
-  for (const line of hunks.split('\n')) {
+  for (const line of hunks) {
     const hunk = /^@@ -(\d+)/.exec(line)
     if (hunk) {
       const midFile = Number(hunk[1]) > 1
@@ -345,34 +376,45 @@ function changesScripts(hunks: string): boolean {
 export function riskFlags(files: PatchFile[]): Risk[] {
   const out: Risk[] = []
   const paths = files.map((f) => norm(f.path))
-  files.forEach(({ added, removed, patch }, i) => {
+  const left = files.flatMap((f) => (f.from === undefined ? [] : [norm(f.from)]))
+  files.forEach(({ from: was, added, removed, patch, binary }, i) => {
     const file = paths[i]!
     const name = file.slice(file.lastIndexOf('/') + 1)
-    const flag = (f: RiskFlag, why: string) => out.push({ flag: f, file, why })
+    const from = was === undefined ? null : norm(was)
+    const flag = (f: RiskFlag, why: string, at = file) => out.push({ flag: f, file: at, why })
+    // a move touches the name it left: a workflow or a test that is now called something else no longer runs
+    const movedAway = (hit: (p: string) => boolean): string | null => (from !== null && hit(from) && !hit(file) ? from : null)
     const [head, hunks] = splitPatch(patch ?? '')
-    const plus = hunks.split('\n').filter((l) => l.startsWith('+')).map((l) => l.slice(1))
+    const plus = hunks.filter((l) => l.startsWith('+')).map((l) => l.slice(1))
 
     if (TEST_FILE.test(file)) {
-      if (/^(deleted file mode |\+\+\+ \/dev\/null)/m.test(head)) flag('tests-removed', 'deletes a test file')
+      if (deletes(head)) flag('tests-removed', 'deletes a test file')
       else if (patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
     }
+    const test = movedAway((p) => TEST_FILE.test(p))
+    if (test) flag('tests-removed', `moves a test file to ${file}, which is not a test`, test)
     if (plus.some((l) => (TEST_FILE.test(file) || /(^|\/)tests?\//.test(file)) && SKIPS.test(l))) flag('tests-skipped', 'skips a test')
 
     if (name === 'package.json') {
-      if (patch === undefined || changesScripts(hunks)) flag('check-definition-changed', 'changes the scripts that checks run')
+      if (patch === undefined || binary || from !== null || changesScripts(hunks)) flag('check-definition-changed', 'changes the scripts that checks run')
     } else if (definesCheck(file)) flag('check-definition-changed', 'changes what a check or build runs')
+    const check = movedAway(definesCheck)
+    if (check) flag('check-definition-changed', `moves what a check or build runs to ${file}`, check)
 
     const manifest = Object.hasOwn(LOCKS, name) ? LOCKS[name]! : null
     // a workspace's manifests sit below the one lockfile they share
     const dir = file.slice(0, file.length - name.length)
-    if (manifest && !paths.some((p) => p === dir + manifest || (p.startsWith(dir) && p.endsWith(`/${manifest}`)))) flag('lockfile-only-dep', `changes locked dependencies, but no ${manifest} changed`)
+    if (manifest && ![...paths, ...left].some((p) => p === dir + manifest || (p.startsWith(dir) && p.endsWith(`/${manifest}`)))) flag('lockfile-only-dep', `changes locked dependencies, but no ${manifest} changed`)
 
     if (removed > 200 && added < 20) flag('large-deletion', `removes ${removed} lines and adds ${added}`)
 
     const kinds = SECRETS.filter((s) => plus.some((l) => s.re.test(l))).map((s) => s.kind)
     if (kinds.length) flag('secrets-like', `adds what looks like ${kinds.join(' and ')}`)
 
-    if (file.startsWith('.github/workflows/')) flag('ci-config-changed', 'changes what CI runs')
+    const workflow = (p: string) => p.startsWith('.github/workflows/')
+    if (workflow(file)) flag('ci-config-changed', 'changes what CI runs')
+    const ci = movedAway(workflow)
+    if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
   })
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   return out.sort((a, b) => by(a.file, b.file) || by(a.flag, b.flag))

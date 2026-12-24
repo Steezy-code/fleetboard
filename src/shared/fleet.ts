@@ -81,6 +81,8 @@ export interface FleetReady {
   stat?: { path: string; add: number; del: number }[]
   /** what in the diff deserves a second look (mergeReview.riskFlags), worked out once, when the card is made */
   risks?: Risk[]
+  /** the diff could not be read in full, so no rows does not mean nothing is there */
+  risksPartial?: boolean
   /** what the lead checked before finishing ("typecheck and 48 tests pass"), in its words */
   verified?: string
   /** Observed evidence frozen with this Ready card, never supplied by an agent. */

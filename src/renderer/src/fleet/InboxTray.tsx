@@ -6,7 +6,7 @@ import { request, errorText } from '../lib/api'
 import { useApp } from '../state/store'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
-import { verificationOf } from '@shared/mergeReview'
+import { RISKS_PARTIAL, secretsFirst, verificationOf } from '@shared/mergeReview'
 import { ArrowUpRight, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CircleX, ClipboardCheck, Maximize2, MessageCircleQuestion, MessageSquareText, Minus, OctagonAlert, ShieldAlert, ShieldQuestion, TerminalSquare, TriangleAlert, X } from 'lucide-react'
 import { Fragment } from 'react'
 import { removeRule } from './teamRules'
@@ -283,8 +283,9 @@ function Review({ review, spend }: { review: MergeReview | null; spend: Record<s
 }
 
 /** What the diff itself says deserves a second look; each row opens that file's diff. Informs, never blocks. */
-function WorthALook({ risks }: { risks: Risk[] }) {
-  if (!risks.length) return null
+function WorthALook({ risks: all, partial }: { risks: Risk[]; partial?: boolean }) {
+  if (!all.length && !partial) return null
+  const risks = secretsFirst(all)
   const row = (r: Risk) => (
     <button key={`${r.file} ${r.flag}`} className="it-claim risk it-risk" title={`See what changed in ${r.file}`} onClick={() => useApp.getState().openPanel('fleetDiff', { file: r.file })}>
       <ShieldAlert size={12} />
@@ -296,6 +297,7 @@ function WorthALook({ risks }: { risks: Risk[] }) {
   return (
     <div className="it-review">
       <span className="it-meta">Worth a look</span>
+      {partial && <div className="it-note">{RISKS_PARTIAL}</div>}
       {risks.slice(0, MAX_FLAGS).map(row)}
       {rest.length > 0 && (
         <details>
@@ -392,7 +394,7 @@ function Body({ item }: { item: InboxItem }) {
           ) : (
             <div className="it-summary">{lines.join(' ')}</div>
           )}
-          <WorthALook risks={r.risks ?? []} />
+          <WorthALook risks={r.risks ?? []} partial={r.risksPartial} />
           {shown.length > 0 && (
             <div className="it-ctx it-files">
               {shown.map((f) => (

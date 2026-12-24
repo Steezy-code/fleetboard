@@ -1,6 +1,8 @@
 // The phone Inbox page (served by remote.ts). Plain DOM, no framework: everything from the server is
 // set with textContent, never as HTML. The secret is read from the link's #fragment.
 
+import { RISKS_PARTIAL } from '@shared/mergeReview'
+
 export const PAGE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -144,9 +146,11 @@ export const PAGE_JS = `'use strict'
       card.appendChild(who)
       if (r.goal) card.appendChild(el('div', 'title', r.goal))
       card.appendChild(el('pre', '', r.summary))
-      if ((r.risks || []).length) {
+      var risks = r.risks || []
+      if (risks.length || r.risksPartial) {
         card.appendChild(el('div', 'muted', 'Worth a look'))
-        r.risks.forEach(function (x) {
+        if (r.risksPartial) card.appendChild(el('div', '', '${RISKS_PARTIAL}'))
+        risks.forEach(function (x) {
           var row = el('div', 'risk')
           row.appendChild(el('span', 'file', x.file))
           row.appendChild(el('span', 'muted', x.why))

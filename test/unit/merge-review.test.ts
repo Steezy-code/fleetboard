@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, stalled } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, secretsFirst, stalled } from '../../src/shared/mergeReview'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -482,6 +482,32 @@ test('flags come by file, then by flag, whatever order git gave the files in', (
   ]
   assert.deepEqual(flagsOf(...files), want)
   assert.deepEqual(flagsOf(...files.reverse()), want)
+})
+
+test('a file that moved is judged on the name it left as well as the one it took', () => {
+  const moved = (from: string, path: string) => flagsOf({ path, from, added: 0, removed: 0, patch: `diff --git a/${from} b/${path}\nrename from ${from}\nrename to ${path}` })
+  assert.deepEqual(moved('.github/workflows/ci.yml', 'old/ci.yml'), [['ci-config-changed', '.github/workflows/ci.yml']])
+  assert.deepEqual(moved('vitest.config.ts', 'old/v.txt'), [['check-definition-changed', 'vitest.config.ts']])
+  assert.deepEqual(moved('package.json', 'old/p.txt'), [['check-definition-changed', 'package.json']])
+  assert.deepEqual(moved('test/a.test.ts', 'old/a.txt'), [['tests-removed', 'test/a.test.ts']])
+  assert.deepEqual(moved('.github/workflows/a.yml', '.github/workflows/b.yml'), [['ci-config-changed', '.github/workflows/b.yml']], 'one flag, not one a name')
+  assert.deepEqual(moved('test/a.test.ts', 'test/b.test.ts'), [])
+  assert.deepEqual(moved('src/a.ts', 'src/b.ts'), [])
+})
+
+test('the card shows secrets first, and keeps the rest in order', () => {
+  const risks = riskFlags([change('Makefile'), change('a/Makefile'), change('z.ts', '@@ -1 +1,2 @@\n x\n+' + 'AKIA' + 'A1B2'.repeat(4))])
+  assert.deepEqual(risks.map((r) => r.file), ['Makefile', 'a/Makefile', 'z.ts'])
+  assert.deepEqual(secretsFirst(risks).map((r) => r.file), ['z.ts', 'Makefile', 'a/Makefile'])
+  assert.equal(risks[0]!.file, 'Makefile', 'the list it was given is left alone')
+})
+
+test('only a newline ends a line of a patch: nothing after another line break can pass for a new file', () => {
+  for (const brk of ['\r', '\u2028', '\u2029']) {
+    const files = patchFiles(`diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,3 @@\n x\n+y${brk}diff --git a/z b/z${brk}+w\n+${'AKIA' + 'A1B2'.repeat(4)}`)
+    assert.deepEqual(files.map((f) => [f.path, f.added, f.removed]), [['src/a.ts', 2, 0]])
+    assert.deepEqual(flagsOf(...files), [['secrets-like', 'src/a.ts']])
+  }
 })
 
 test('patchFiles reads names and counts out of a git patch', () => {
