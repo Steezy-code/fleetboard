@@ -120,6 +120,8 @@ public static class FbFreeze {
   }
   // 0: done, 1: it has ended, or it is not the one born then, 2: it could not be done
   public static int Act(int pid, string act, long born) {
+    // never end one that cannot be told from another with its number
+    if (act == "end" && born == 0) return 1;
     IntPtr h = OpenProcess((act == "end" ? 0x0001 : 0x0800) | 0x1000, false, pid);
     // one we froze could be opened then: if this one cannot be, it is another
     if (h == IntPtr.Zero) return act != "suspend" || Marshal.GetLastWin32Error() == 87 ? 1 : 2;
@@ -134,12 +136,21 @@ public static class FbFreeze {
 '@
 function Say($line) { [Console]::Out.WriteLine($line) }
 $born = @{}
+$now = @{}
+# whether the birth in the listing is the one read from the process. The listing has microseconds, and local
+# time: in the hour the clocks go back it can be read as another, so a whole number of half hours is no
+# difference
+function Test-Birth($listed, $was) {
+  if (-not $listed -or -not $was) { return $true }
+  $off = [Math]::Abs($listed.ToFileTimeUtc() - $was) % 18000000000
+  return ($off -lt 10000 -or $off -gt 17999990000)
+}
 # every process by its parent. A child is never older than its parent: Windows keeps a dead parent's id on
 # its children and reuses pids, so one older than the process that had its parent's pid is not in this tree
 # (treeOf). A parent that has ended since an earlier listing keeps the birth it had then
 function List-Kids {
   $rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; born = $_.CreationDate } }
-  $now = @{}
+  $now.Clear()
   foreach ($r in $rows) { if ($r.born) { $now[$r.pid] = $r.born; if (-not $born.ContainsKey($r.pid)) { $born[$r.pid] = $r.born } } }
   $kids = @{}
   foreach ($r in $rows) {
@@ -152,34 +163,45 @@ function List-Kids {
   return $kids
 }
 if ($Action -ne 'suspend') {
-  $kids = $null
+  # what is known of every tree first: the listing the others need may hang
+  $walks = @()
   foreach ($r1 in $Root.Split(',')) {
     $parts = $r1.Split(':')
     $root1, $times = $parts[0].Split('x') | ForEach-Object { [int]$_ }
-    if ($times -and $Action -eq 'resume') {
-      if ($null -eq $kids) { $kids = List-Kids }
-      $order = @()
-      $seen = @{}
-      $queue = [System.Collections.Queue]::new()
-      $queue.Enqueue($root1)
-      foreach ($part in $parts[1..$parts.Count]) { if ($part) { $queue.Enqueue([int]$part.Split('@')[0]) } }
-      while ($queue.Count -gt 0) {
-        $pid1 = $queue.Dequeue()
-        if ($seen.ContainsKey($pid1)) { continue }
-        $seen[$pid1] = $true
-        $order += $pid1
-        foreach ($k in $kids[$pid1]) { $queue.Enqueue($k) }
-      }
-      [array]::Reverse($order)
-      foreach ($pid1 in $order) { for ($i = 0; $i -lt $times; $i++) { [void][FbFreeze]::Act($pid1, 'resume', 0) } }
-    }
     $verdict = 'ok'
+    $held = @{}
     foreach ($part in $parts[1..$parts.Count]) {
       if (-not $part) { continue }
       $pid1, $was = $part.Split('@')
+      $held[[int]$pid1] = [long]$was
       if ([FbFreeze]::Act([int]$pid1, $Action, [long]$was) -eq 2) { $verdict = 'failed' } else { Say "$root1 did $pid1" }
     }
-    Say "$root1 $verdict"
+    if ($times -and $Action -eq 'resume') { $walks += @{ root = $root1; times = $times; held = $held; verdict = $verdict } }
+    else { Say "$root1 $verdict" }
+  }
+  if (-not $walks.Count) { exit 0 }
+  $kids = List-Kids
+  foreach ($t in $walks) {
+    $order = @()
+    $seen = @{}
+    $queue = [System.Collections.Queue]::new()
+    if (-not $t.held.ContainsKey($t.root)) { $queue.Enqueue($t.root) }
+    # not from one whose number is another's by now, or that cannot be told from it
+    foreach ($p in @($t.held.Keys)) { if ($t.held[$p] -and (Test-Birth $now[$p] $t.held[$p])) { $queue.Enqueue($p) } }
+    while ($queue.Count -gt 0) {
+      $pid1 = $queue.Dequeue()
+      if ($seen.ContainsKey($pid1)) { continue }
+      $seen[$pid1] = $true
+      $order += $pid1
+      foreach ($k in $kids[$pid1]) { $queue.Enqueue($k) }
+    }
+    [array]::Reverse($order)
+    foreach ($pid1 in $order) {
+      $was = [FbFreeze]::Born($pid1)
+      if (-not (Test-Birth $now[$pid1] $was)) { continue }
+      for ($i = 0; $i -lt $t.times; $i++) { [void][FbFreeze]::Act($pid1, 'resume', $was) }
+    }
+    Say "$($t.root) $($t.verdict)"
   }
   exit 0
 }
@@ -201,9 +223,13 @@ for ($pass = 1; $pass -le ${PASSES}; $pass++) {
       $t.seen[$pid1] = $true
       $new++
       $was = [FbFreeze]::Born($pid1)
-      Say "$root1 try $pid1 $was"
-      $did = [FbFreeze]::Act($pid1, 'suspend', $was)
-      if ($did -ne 0) { Say "$root1 not $pid1" }
+      # the one that was listed has ended, and this is another with its number
+      if (-not (Test-Birth $now[$pid1] $was)) { $did = 1 }
+      else {
+        Say "$root1 try $pid1 $was"
+        $did = [FbFreeze]::Act($pid1, 'suspend', $was)
+        if ($did -ne 0) { Say "$root1 not $pid1" }
+      }
       if ($did -ne 0 -and $pid1 -eq $root1) {
         if ($did -eq 1) { $t.verdict = 'ended' } else { $t.verdict = 'failed' }
         break
@@ -377,9 +403,11 @@ export async function freezePosix(t: Tree, list: () => Promise<Row[]> = listPosi
  * the terminal back from it and report it as stopped. At once, so that a console being closed can use it.
  *
  * All of it is done with, whatever the answer: one that was stopped and now refuses is another process
- * with its number. Births are not compared here as they are on Windows: SIGCONT does nothing to a
- * process that runs, and the start time ps prints can differ by a second from one call to the next, which
- * would leave our own process stopped.
+ * with its number.
+ *
+ * ponytail: births are not compared here as they are on Windows, so a job the user stopped that has taken
+ * the number of one we stopped would be continued; to one that runs, SIGCONT does nothing. To close it,
+ * keep field 22 of /proc/<pid>/stat (Linux) or lstart from ps (macOS), which do not change, and compare.
  */
 export function thawPosix(t: Tree, signal: typeof signalPid = signalPid) {
   for (const { pid } of t.held.splice(0).reverse()) signal(pid, 'SIGCONT')

@@ -12,7 +12,7 @@ import type { Tree } from '../../src/main/suspend'
 // suspendTree writes its script under FLEETBOARD_HOME, which paths.ts reads as it loads: not the user's
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-suspend-'))
 process.env.FLEETBOARD_HOME = home
-const { freezeTrees, thawTrees, freezePosix, thawPosix, parsePs, treeOf, wake, limits, PS_ARGS } = await import('../../src/main/suspend')
+const { freezeTrees, thawTrees, freezePosix, thawPosix, parsePs, treeOf, wake, limits, PS_ARGS, letAllGo } = await import('../../src/main/suspend')
 
 const tree = (root: number): Tree => ({ root, held: [] })
 const pids = (t: Tree) => t.held.map((h) => h.pid)
@@ -351,6 +351,59 @@ test('a held pid that now belongs to another process is left alone and does not 
   assert.deepEqual(t.held, [])
   assert.ok(running(pid))
   assert.ok(frozen(reused), 'not touched: it was not born when ours was')
+})
+
+test('after a cut-off freeze too, a held pid that is another process by now is left alone', windows, async () => {
+  const ours = tree(idle())
+  const other = await said('console.log(node(idle).pid)')
+  assert.equal(await freeze(tree(other.pid)), 'ok', 'frozen, and not by this console')
+  assert.equal(await freeze(ours), 'ok')
+  ours.held.push({ pid: other.pid, born: '1' })
+  ours.lost = 1
+  assert.equal(await thaw(ours), true)
+  assert.ok(running(ours.root))
+  assert.ok(frozen(other.pid) && frozen(other.first), 'nor is its child thawed')
+})
+
+test('a pid that was given to another process between the listing and the freeze is not frozen', windows, async () => {
+  const { pid, first: child } = await said('console.log(node(idle).pid)')
+  const t = tree(pid)
+  // the listing has another birth for it than the process itself
+  const listed = `CimCmdlets\\Get-CimInstance Win32_Process | % { [pscustomobject]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; CreationDate = $(if ($_.ProcessId -eq ${child}) { $_.CreationDate.AddSeconds(1) } else { $_.CreationDate }) } }`
+  await withScript("$ErrorActionPreference = 'Stop'", `$ErrorActionPreference = 'Stop'\nfunction Get-CimInstance { ${listed} }`, async () => assert.equal(await freeze(t), 'ok'))
+  assert.ok(pids(t).includes(pid) && !pids(t).includes(child))
+  assert.ok(frozen(pid) && running(child))
+  assert.equal(await thaw(t), true)
+})
+
+test('a listing that hangs keeps only the console that needs it from being resumed', windows, async () => {
+  const lost = tree(idle())
+  const held = tree(idle())
+  assert.deepEqual(await Promise.all(freezeTrees([lost, held])), ['ok', 'ok'])
+  lost.held = []
+  lost.lost = 1
+  const own = limits.runMs
+  await withScript('  $kids = List-Kids\n  foreach ($t in $walks)', '  Start-Sleep -Seconds 60\n  foreach ($t in $walks)', async () => {
+    limits.runMs = 6000
+    try {
+      assert.deepEqual(await Promise.all(thawTrees([lost, held])), [false, true])
+    } finally {
+      limits.runMs = own
+    }
+  })
+  assert.ok(frozen(lost.root) && running(held.root))
+  assert.equal(await thaw(lost), true)
+  assert.ok(running(lost.root))
+})
+
+test('quitting ends what is held, but not a process whose birth is not known', windows, async () => {
+  const known = tree(idle())
+  const unknown = tree(idle())
+  assert.deepEqual(await Promise.all(freezeTrees([known, unknown])), ['ok', 'ok'])
+  for (const h of unknown.held) h.born = '0'
+  await letAllGo()
+  assert.throws(() => process.kill(known.root, 0), /ESRCH/)
+  assert.ok(frozen(unknown.root))
 })
 
 // ---------------------------------------------------------------- POSIX, over a canned ps
