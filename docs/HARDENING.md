@@ -8,7 +8,7 @@ Ready cards label the Lead's prose as **agent-reported**. Fleetboard's own compl
 
 The Ready card's **Run completion check** runs the charter's agreed command again in the integration worktree. It refuses a changed card or a branch that moved. A check does not make a worker's prose independently verified: worker rows say reported and merged. Merge remains a user decision, including when there is no observed check.
 
-Checks can execute repository code, just as the agreed charter check could before this change. Cleanliness is sampled at the start and end, not a filesystem sandbox or proof that a test is meaningful.
+Checks can execute repository code, which agents may just have edited, so they run without the shell's credentials: variables whose names look like tokens, secrets, passwords or keys, and the SSH and GPG agent sockets, are withheld. The result names them ("Ran without: GH_TOKEN"), since a check that needs one will fail without it. This goes by name only and is not a sandbox: a credential under another name (a password inside `DATABASE_URL`) still reaches the check, and a check can still use the network and read files, including credential files. Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
 
 ## Integration capabilities
 

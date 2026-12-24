@@ -18,6 +18,7 @@ import {
   numstat,
   overEstimate,
   stampTask,
+  withheldLine,
   withRun,
   MAX_RUNS,
   type CheckRun,
@@ -226,4 +227,11 @@ test('after a restart, silence is counted from when the app started watching, no
   assert.deepEqual(stalled(s, restart + 2 * MIN), [], 'two minutes since the restart is not a stall')
   assert.deepEqual(stalled(s, restart + 6 * MIN).map((x) => x.minutes), [6])
   assert.equal(watchFrom(s, restart), false, 'nothing older left to move')
+})
+
+test('a run names the variables it was not given, and says nothing when it had them all', () => {
+  assert.equal(withheldLine({ ...run(0), withheld: ['GH_TOKEN', 'NPM_TOKEN'] }), 'Ran without: GH_TOKEN, NPM_TOKEN')
+  assert.equal(withheldLine({ ...run(0), withheld: [] }), '')
+  assert.equal(withheldLine(run(0)), '')
+  assert.equal(withheldLine(undefined), '')
 })

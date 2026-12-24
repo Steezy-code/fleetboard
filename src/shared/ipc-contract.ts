@@ -24,7 +24,7 @@ export interface IpcContract {
   'pty:resume': { args: [id: string]; result: unknown }
   'cli:run': { args: [request: CliRunRequest]; result: { code: number; text: string } }
   'cli:cancel': { args: [id: string]; result: void }
-  'goal:check': { args: [cwd: string, command: string]; result: { code: number | null; tail: string; error?: string; timedOut?: boolean } }
+  'goal:check': { args: [cwd: string, command: string]; result: { code: number | null; tail: string; error?: string; timedOut?: boolean; withheld?: string[] } }
   'recovery:list': { args: []; result: SnapshotInfo[] }
   'recovery:preview': { args: [id: string]; result: BoardPreview }
   'recovery:import': { args: []; result: BoardPreview | null }

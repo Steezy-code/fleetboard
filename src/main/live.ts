@@ -204,7 +204,7 @@ export async function observeCheck(cwd: string, command: string, head?: string, 
   const endHead = await git(cwd, ['rev-parse', 'HEAD'])
   const stable = !!head && before.code === 0 && after.code === 0 && !before.stdout.trim() && !after.stdout.trim() && endHead.code === 0 && endHead.stdout.trim() === head
   const failing = r.code === 0 ? (failingCount(r.tail) ?? 0) : failingCount(r.tail)
-  return { at: Date.now(), code: r.code, tail: r.tail.slice(-4000), stable, ...(failing !== undefined ? { failing } : {}), ...(head ? { head } : {}), ...(r.error ? { error: r.error } : {}), ...(r.timedOut ? { timedOut: true } : {}) }
+  return { at: Date.now(), code: r.code, tail: r.tail.slice(-4000), stable, ...(failing !== undefined ? { failing } : {}), ...(head ? { head } : {}), ...(r.error ? { error: r.error } : {}), ...(r.timedOut ? { timedOut: true } : {}), ...(r.withheld ? { withheld: r.withheld } : {}) }
 }
 
 /** End the run in flight for a project (its team was dismissed, or the user switched the check off). */

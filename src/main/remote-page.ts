@@ -150,6 +150,8 @@ export const PAGE_JS = `'use strict'
         evidence.appendChild(el('summary', '', r.evidence.command + ' · exit ' + r.evidence.run.code))
         evidence.appendChild(el('pre', '', (r.evidence.run.head || '') + '\\n' + (r.evidence.run.tail || r.evidence.run.error || 'No output captured.')))
         card.appendChild(evidence)
+        var withheld = r.evidence.run.withheld || []
+        if (withheld.length) card.appendChild(el('div', 'muted', 'Ran without: ' + withheld.join(', ')))
       }
       if (r.branch) card.appendChild(el('div', 'muted', r.branch + ' · ' + r.commits + ' commits · ' + r.files + ' files'))
       var acts = el('div', 'actions')

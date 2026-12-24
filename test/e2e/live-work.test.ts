@@ -198,6 +198,31 @@ test('the Ready card shows the choices each worker says it made', async () => {
   assert.deepEqual(decisions.split('\n').map((l) => l.replace(/^↳\s*/, '')), ['kept the parser pure: easier to test', 'one file over two: nothing else reads it'])
 })
 
+test('the Ready card and the plan name the variables a check ran without', async () => {
+  const { projectId } = await launch({})
+  await inject(
+    (projectId, now) => {
+      const run = { at: now, code: 0, head: 'abc', stable: true, tail: 'ok', withheld: ['GH_TOKEN', 'NPM_TOKEN'] }
+      return {
+        projectId,
+        projectPath: '/x',
+        charter: { doneWhen: 'npm test' },
+        check: { command: 'npm test', runs: [run] },
+        members: { lead: { agentId: 'claude', projectId, cwd: '/x', status: 'reported', id: 'lead', role: 'lead', name: 'Lead', branch: 'fleet/x', createdAt: now - 9 * 60000 } },
+        tasks: [],
+        messages: [],
+        asks: [],
+        ready: { leadId: 'lead', branch: 'fleet/x', summary: '- Added a.txt', commits: 1, files: ['a.txt'], at: now, head: 'abc', evidence: { command: 'npm test', run } }
+      }
+    },
+    projectId
+  )
+  const said = /Ran without: GH_TOKEN, NPM_TOKEN/
+  await app!.waitFor(async () => (said.test(await text('.it-card[data-kind="ready"]')) ? true : null), { label: 'on the Ready card' })
+  await app!.eval(() => (window as any).__fleetboard.useApp.getState().addNode({ type: 'plan', x: 0, y: 0, w: 320, h: 360, data: { leadId: 'lead' } }))
+  await app!.waitFor(async () => (said.test(await text('.plan-body')) ? true : null), { label: 'on the plan' })
+})
+
 test('Ready verification is observed at the offered commit and stale cards cannot rerun it', async () => {
   const { projectId, repo } = await launch({ lead: { tasks: [{ task: 'Write a.txt', owns: ['a.txt'], done_when: 'a.txt exists', name: 'Ada' }] } })
   await app!.invoke('fleet:startLead', { projectId, projectPath: repo, goal: 'add a.txt', charter: charter('test -f a.txt') })

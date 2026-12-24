@@ -11,7 +11,7 @@ import { ArrowUpRight, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, Chevr
 import { Fragment } from 'react'
 import { removeRule } from './teamRules'
 import type { MergeReview } from '@shared/mergeReview'
-import { decisionsOf } from '@shared/live'
+import { decisionsOf, withheldLine } from '@shared/live'
 import { billed, type Spent } from '@shared/spend'
 import { agentColor } from '../engine/consoles'
 import { allConsoles } from '../state/store'
@@ -392,6 +392,7 @@ function Body({ item }: { item: InboxItem }) {
             <VerifyReady head={r.head} />
             Fleetboard check: {({ passed: 'passed on this commit', failed: 'failed on this commit', stale: 'does not verify this commit (changed commit or worktree)', unobserved: 'no observed verification for this commit' })[verificationOf(r)]}.
             {r.evidence && <details><summary>{r.evidence.command} · exit {r.evidence.run.code ?? 'unavailable'} · {new Date(r.evidence.run.at).toLocaleString()}</summary><code>{r.evidence.run.head}</code><pre style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto' }}>{r.evidence.run.tail || r.evidence.run.error || 'No output captured.'}</pre></details>}
+            {withheldLine(r.evidence?.run) && <div className="muted">{withheldLine(r.evidence?.run)}</div>}
           </div>
           {item.review?.blocked && <div className="it-note">A file you ruled out is in this diff, so it cannot be merged from here. Read it, tell {item.who} to put the file back, or discard the work.</div>}
           <div className="it-foot">
