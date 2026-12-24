@@ -13,7 +13,7 @@ import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
 import { useActivity } from '../engine/activity'
-import { delivering, restarting, useModels } from '../engine/tune'
+import { delivering, restarting, restarts, useModels } from '../engine/tune'
 import { popIn, popOut, popoutOf, usePopouts, windows } from '../engine/popouts'
 import { diffLabel } from '@shared/live'
 import { currentTerminalTheme } from '../ui/theme'
@@ -191,8 +191,10 @@ export function ConsoleTerminal({ node }: Props) {
 
   useEffect(() => {
     if (status === 'exited' && phase === 'running') setPhase('exited')
-    // ended to change its model or effort: straight back to the same conversation
-    if (phase === 'exited' && restarting.has(node.id)) launch(true)
+    // ended to change its model or effort: straight back to the same conversation, unless the board was
+    // stopped in between; then it waits to be resumed, here or when it is next drawn
+    if (phase === 'exited' && restarts(node.id)) launch(true)
+    else if (phase === 'exited' && restarting.delete(node.id)) useApp.getState().updateNodeData(node.id, { launch: 'ask' })
     // started again, and what was heard of the last one's end came late
     else if (phase === 'exited' && live && status !== 'exited') setPhase('running')
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -400,6 +400,9 @@ const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleFocus
 ]
 
+/** The words of the panic stop, and nothing else with them. */
+export const saysStopAll = (text: string) => !!parseLocal(text)?.actions.every((a) => a.type === 'pauseAll')
+
 /** Try the local rules. Compound commands ("spawn 3 codex then group them as reviewers") work when every part does. */
 export function parseLocal(text: string): LocalPlan | null {
   const parts = text

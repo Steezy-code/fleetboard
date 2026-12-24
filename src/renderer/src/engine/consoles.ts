@@ -174,7 +174,8 @@ export async function spawnIsolated(opts: SpawnOptions): Promise<string[]> {
   const names: string[] = []
   const places: { cwd: string; soloBranch: string }[] = []
   const taken = allConsoles().map((c) => c.data.name as string)
-  for (let i = 0; i < (opts.count ?? 1); i++) {
+  const before = stops
+  for (let i = 0; i < (opts.count ?? 1) && stops === before; i++) {
     const name = nextName([...taken, ...names])
     // one at a time: git locks the repository while it adds one
     const w = await request('solo:create', project.path, project.id, name)
@@ -183,6 +184,11 @@ export async function spawnIsolated(opts: SpawnOptions): Promise<string[]> {
   }
   // another project was opened meanwhile: the worktrees are empty, and the next sweep clears them
   if (useApp.getState().project?.id !== project.id) return []
+  // and so they are when the board was stopped: main could not know of consoles that were still to come
+  if (stops !== before) {
+    useApp.getState().toast('The board was stopped meanwhile, so the new consoles were not started.', 'warn')
+    return []
+  }
   return spawnConsoles({ ...opts, names, places })
 }
 
@@ -299,12 +305,17 @@ export async function resumeAll(ids: string[]): Promise<string[]> {
   return failed
 }
 
+let stops = 0
+/** How often the board was stopped: what was asked for before a stop and starts a console later compares it. */
+export const stopCount = () => stops
+
 /**
  * Pause every running console in every workspace of the open board, once they have all stopped or
  * failed to. Main decides which run (main/stop.ts): the board here can be behind. One already paused is
  * in neither list: whoever paused it decides when it goes on.
  */
 export async function pauseAll(): Promise<PauseResult> {
+  stops++
   const project = useApp.getState().project
   if (!project) return NOTHING_PAUSED
   return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))

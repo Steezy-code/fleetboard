@@ -3,6 +3,7 @@ import { look } from '@shared/limit'
 import { fmtTokens } from '../continuity/format'
 import { on, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
+import { pauseConsoles } from './consoles'
 import { registerEngine } from './engines'
 
 // Pauses a console that has used its token limit (shared/limit.ts), on any workspace.
@@ -10,7 +11,7 @@ import { registerEngine } from './engines'
 // run past the limit before it is paused; the CLIs offer no hard cap for an interactive session.
 const EVERY_MS = 20_000
 
-async function check() {
+export async function checkLimits() {
   const app = useApp.getState()
   const of = (id: string) => allConsoles().find((c) => c.id === id)?.data as ConsoleData | undefined
   const due = allConsoles().filter((c) => c.data.limit && c.data.sessionId && app.live[c.id] && app.statuses[c.id] !== 'paused')
@@ -22,8 +23,12 @@ async function check() {
     if (!now?.limit || now.sessionId !== data.sessionId || useApp.getState().statuses[id] === 'paused') continue
     const next = look(now.limit, data.sessionId!, totals[data.sessionId!] ?? 0)
     if (next.hit) {
-      await request('pty:pause', id)
-      useApp.getState().toast(`${now.name} used its ${fmtTokens(next.tokens)} tokens and is paused. Resume gives it as many again.`, 'warn')
+      // it says itself what did not wholly take
+      const r = await pauseConsoles([id])
+      // still running: not recorded as reached, so the next look tries again
+      if (r.failed.length) continue
+      const whole = r.paused.length > r.partial.length + r.unconfirmed.length
+      if (r.paused.length) useApp.getState().toast(`${now.name} used its ${fmtTokens(next.tokens)} tokens${whole ? ' and is paused' : ''}. Resume gives it as many again.`, 'warn')
     }
     if (JSON.stringify(next) !== JSON.stringify(now.limit)) useApp.getState().updateNodeData(id, { limit: next })
   }
@@ -34,7 +39,7 @@ registerEngine(() => {
   const run = () => {
     if (busy) return
     busy = true
-    check()
+    checkLimits()
       .catch(() => {})
       .finally(() => (busy = false))
   }

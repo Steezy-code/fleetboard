@@ -6,6 +6,7 @@ import { useApp } from '../state/store'
 import { ConsoleHeader, ConsoleTerminal } from '../nodes/ConsoleNode'
 import { dropFiles } from '../engine/consoles'
 import { popIn, usePopouts, windows, type Popout } from '../engine/popouts'
+import { onPanicKey } from '../engine/panic'
 
 // A console, or every console of a workspace, in a window of its own: for a second monitor. The
 // window is this page's (window.open), drawn into with a portal, so it is the same app and the same
@@ -48,6 +49,8 @@ function PopoutWindow({ p }: { p: Popout }) {
     let gone = false
     windows.set(p.key, w)
     w.addEventListener('pagehide', () => popIn(p.key))
+    // its key presses do not reach this window, and a stop has to work where the hands are
+    w.addEventListener('keydown', onPanicKey, { capture: true })
     void dress(w).then((off) => (gone ? off() : ((undress = off), setBody(w.document.body))))
     return () => {
       gone = true

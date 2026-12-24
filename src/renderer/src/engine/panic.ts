@@ -74,21 +74,20 @@ async function pressed() {
   }
 }
 
+/** For every window the board draws in: this one (below), and the ones consoles are popped out to (chrome/Popouts.tsx). */
+export function onPanicKey(e: KeyboardEvent) {
+  if (!isPanicKey(e) || !useApp.getState().project) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (!e.repeat) void pressed()
+}
+
 let wired = false
 export function wirePanic() {
   if (wired) return
   wired = true
   // captured, so it works inside a terminal: that is where the hands are when something goes wrong
-  window.addEventListener(
-    'keydown',
-    (e) => {
-      if (!isPanicKey(e) || !useApp.getState().project) return
-      e.preventDefault()
-      e.stopPropagation()
-      if (!e.repeat) void pressed()
-    },
-    { capture: true }
-  )
+  window.addEventListener('keydown', onPanicKey, { capture: true })
   on('stop:changed', (projectId: string, stop: StopState) => {
     if (projectId === useApp.getState().project?.id) usePanic.setState({ projectId, ...stop })
   })
