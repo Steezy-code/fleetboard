@@ -70,7 +70,7 @@ test('checkEnv withholds credentials and keeps the rest', () => {
 
 test('who a check commits as is not a credential, though GIT_AUTHOR_NAME has _AUTH in it', () => {
   const who = { GIT_AUTHOR_NAME: 'Ada', GIT_AUTHOR_EMAIL: 'ada@example.com', GIT_COMMITTER_NAME: 'Ada' }
-  assert.deepEqual(checkEnv({ ...who, NPM_CONFIG__AUTH: 'd', HTTP_AUTH: 'e' }), { env: who, withheld: ['NPM_CONFIG__AUTH', 'HTTP_AUTH'] })
+  assert.deepEqual(checkEnv({ ...who, NPM_CONFIG__AUTH: 'd', HTTP_AUTH: 'e', HTTP_AUTHORIZATION: 'f' }), { env: who, withheld: ['NPM_CONFIG__AUTH', 'HTTP_AUTH', 'HTTP_AUTHORIZATION'] })
 })
 
 test('checkEnv reads names whatever their case, and keeps what Windows needs to run anything', () => {

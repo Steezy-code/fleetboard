@@ -23,8 +23,8 @@ export interface GoalCheck {
 
 const TAIL = 4000
 
-// _AUTH(?!OR): GIT_AUTHOR_NAME is who a check commits as, not a credential
-const CREDENTIAL = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_AUTH(?!OR)|API_?KEY|ACCESS_KEY|PRIVATE_KEY)/i
+// _AUTH(?!OR(?!I)): GIT_AUTHOR_NAME is who a check commits as, not a credential; HTTP_AUTHORIZATION is one
+const CREDENTIAL = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_AUTH(?!OR(?!I))|API_?KEY|ACCESS_KEY|PRIVATE_KEY)/i
 const AGENT_SOCKET = /^(SSH_AUTH_SOCK|GPG_AGENT_INFO)$/i
 
 /**
