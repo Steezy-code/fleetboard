@@ -117,14 +117,15 @@ function handlersIn(file: string, text: string, method: 'handle' | 'on'): Handle
 
   /** This call's answer goes into a variable that nothing after it in the function reads. */
   const ignored = (fn: Node, call: Node): boolean => {
-    let into: Node | null = null
-    // the innermost declaration around the call: visit goes from the outside in
+    let into: { name: string; end: number } | null = null
+    // the innermost declaration or assignment around the call: visit goes from the outside in
     visit(fn.body, (n) => {
-      if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init && n.init.start <= call.start && call.end <= n.init.end) into = n
+      const [to, from] = n.type === 'VariableDeclarator' ? [n.id, n.init] : n.type === 'AssignmentExpression' ? [n.left, n.right] : []
+      if (to?.type === 'Identifier' && from && from.start <= call.start && call.end <= from.end) into = { name: to.name, end: n.end }
     })
     if (!into) return false
-    const { id, end } = into as Node
-    return !mentions(fn.body, id.name, end)
+    const { name, end } = into as { name: string; end: number }
+    return !mentions(fn.body, name, end)
   }
 
   /** This function, or one in the same file it passes the parameter to, asks about it and uses the answer. */
@@ -208,7 +209,9 @@ test('the check itself notices an unconfined path in each shape handlers come in
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { const abs = allowedPath(dir, 'a'); return read(dir) })`), [['dir']], 'nor is keeping it and never reading it')
   assert.deepEqual(openIn(`const folder = (p: unknown) => allowedPath(p, 'a')\nipc.handle('a', (_e, dir: string) => { const abs = folder(dir); return read(dir) })`), [['dir']], 'a helper’s answer included')
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { const abs = allowedPath(dir, 'a'); return read({ abs: dir }) })`), [['dir']], 'a property of the same name is not a read')
+  assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { let abs; abs = allowedPath(dir, 'a'); return read(dir) })`), [['dir']], 'nor is assigning it and never reading it')
   // confined, directly and through a helper of the same file
+  assert.deepEqual(openIn(`ipc.handle('a', (_e, dir: string) => { let abs; abs = allowedPath(dir, 'a'); return abs && read(abs) })`), [[]])
   assert.deepEqual(openIn(`ipc.handle('a', (_e, dir = '') => { const abs = allowedPath(dir, 'a'); return abs ? read(abs) : null })`), [[]])
   assert.deepEqual(openIn(`const folder = (p: unknown) => allowedPath(p, 'a')\nipc.handle('a', (_e, o: O) => read(folder(o?.dir)))`), [[]])
   // and what it cannot read is reported, never passed over
