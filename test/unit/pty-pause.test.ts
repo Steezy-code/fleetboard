@@ -56,6 +56,33 @@ test('a freeze that fails is an error, the console is not paused, and pressing a
   }
 })
 
+test('a message is typed now, or said not to be: nothing is held for a console that is paused or asking', async () => {
+  const typed: string[] = []
+  put('told', NOBODY)
+  const s = (ptys as any).sessions.get('told')
+  s.proc.write = (d: string) => typed.push(d)
+  for (const status of ['paused', 'needs-you', 'done']) {
+    s.tracker.status = status
+    s.tracker.paused = status === 'paused'
+    assert.equal(await ptys.say('told', 'hello'), false, status)
+  }
+  s.tracker.status = 'idle'
+  s.screen.write('\x1b[?25l Do you want to proceed?\r\n \u276f 1. Yes\r\n   2. No')
+  await s.screen.flush()
+  assert.ok(ptys.screen('told')?.prompt, 'a question is on its screen')
+  assert.equal(await ptys.say('told', 'hello'), false, 'asking, before its status says so')
+  assert.equal(await ptys.say('nobody', 'hello'), false)
+  assert.deepEqual(typed, [])
+  s.screen.write('\x1b[2J\x1b[H')
+  await s.screen.flush()
+  for (const status of ['idle', 'working']) {
+    s.tracker.status = status
+    assert.equal(await ptys.say('told', status), true)
+  }
+  assert.deepEqual(typed, ['idle', 'working'])
+  ;(ptys as any).sessions.delete('told')
+})
+
 test('an id that is not running is a failure, not a success', async () => {
   await assert.rejects(ptys.pause('nobody'), /could not be paused/)
 })

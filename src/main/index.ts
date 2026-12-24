@@ -349,6 +349,7 @@ function registerCore() {
   ctx.ipc.handle('pty:teamRules', (_e, rules: RuleBinding[]) => setTeamRules(rules))
   ctx.ipc.handle('pty:askReason', (_e, id: string, command: string) => whyAsked(command, fleet.teamOfConsole(id), ptys.cwdOf(id)))
   ctx.ipc.handle('pty:deliver', (_e, id: string, text: string) => ptys.deliver(id, String(text)))
+  ctx.ipc.handle('pty:say', (_e, id: string, text: string) => ptys.say(id, text))
   ctx.ipc.handle('pty:list', () => ptys.list())
   ctx.ipc.handle('pty:info', (_e, id: string) => ptys.infoOf(String(id)))
 

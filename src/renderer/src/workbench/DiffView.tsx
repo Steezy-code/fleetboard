@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { X } from 'lucide-react'
 import { plural } from '../orchestration/fleet'
-import { consoleNodes, sendToConsole } from '../engine/consoles'
+import { consoleNodes } from '../engine/consoles'
+import { request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { diffLines, reviewMessage, sameSpot, type Comment } from './review'
 import { sameFolder } from './paths'
@@ -12,7 +13,7 @@ import { sameFolder } from './paths'
 
 const NONE: Comment[] = []
 /** comments not sent yet, by what is being reviewed (a folder, a team): they outlive the view being closed, not the app */
-const useReview = create<{ of: Record<string, Comment[]> }>(() => ({ of: {} }))
+export const useReview = create<{ of: Record<string, Comment[]> }>(() => ({ of: {} }))
 const setComments = (review: string, list: Comment[]) => useReview.setState((s) => ({ of: { ...s.of, [review]: list } }))
 
 /** `file` for a diff of one file without its header; `commit` when it shows one commit. */
@@ -69,6 +70,22 @@ export function DiffLines({ text, review, file, commit, max = 12_000 }: { text: 
   )
 }
 
+const sending = new Set<string>()
+/** Send the comments to a console, or with `send` to a team's Lead. They stay until it has taken them. */
+export async function sendReview(review: string, target: { id: string; name: string }, send?: (text: string) => Promise<boolean>) {
+  // one still starting takes them a moment later: not twice meanwhile
+  if (sending.has(review)) return
+  sending.add(review)
+  const app = useApp.getState()
+  const comments = useReview.getState().of[review] ?? NONE
+  const text = reviewMessage(comments)
+  const took = await (send ? send(text) : request('pty:say', target.id, text)).catch(() => false)
+  sending.delete(review)
+  if (!took) return app.toast(send ? `${target.name} could not be reached. Your comments are still here.` : `${target.name} cannot take your comments now: it is paused, asking something or no longer running. They are still here.`, 'warn')
+  setComments(review, (useReview.getState().of[review] ?? NONE).filter((c) => !comments.includes(c)))
+  app.toast(`Sent ${plural(comments.length, 'comment')} to ${target.name}`, 'ok')
+}
+
 /** Sends the comments to a console: the one working in this folder first, or only to `to` (a team's Lead). */
 export function ReviewBar({ review, cwd, to }: { review: string; cwd?: string; to?: { id: string; name: string; send: (text: string) => Promise<boolean> } }) {
   const comments = useReview((s) => s.of[review]) ?? NONE
@@ -94,14 +111,7 @@ export function ReviewBar({ review, cwd, to }: { review: string; cwd?: string; t
       <button
         className="btn sm primary"
         disabled={!target}
-        onClick={async () => {
-          if (!target) return
-          const text = reviewMessage(comments)
-          if (!to) sendToConsole(target.id, text)
-          else if (!(await to.send(text).catch(() => false))) return useApp.getState().toast(`${target.name} could not be reached. Your comments are still here.`, 'warn')
-          setComments(review, [])
-          useApp.getState().toast(`Sent ${plural(comments.length, 'comment')} to ${target.name}`, 'ok')
-        }}
+        onClick={() => target && void sendReview(review, target, to?.send)}
       >
         Send
       </button>

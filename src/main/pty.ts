@@ -507,6 +507,20 @@ export class PtyManager {
     else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, false) })
   }
 
+  /**
+   * Type a message and press Enter now, or say that the console cannot take it: it has ended, is paused
+   * or is asking something. Unlike send, nothing is held for later, so a true is a message that was
+   * typed. Only one still starting is waited for, no longer than starting takes.
+   */
+  async say(id: string, text: string): Promise<boolean> {
+    const s = this.sessions.get(id)
+    if (!s || s.tracker.paused || detectPrompt(s.screen.view())) return false
+    if (s.tracker.status === 'starting') return this.deliver(id, text, 20_000)
+    if (s.tracker.status !== 'idle' && s.tracker.status !== 'working') return false
+    this.typeAndSubmit(id, text)
+    return true
+  }
+
   private async whenNoQuestion(id: string, timeoutMs = 30 * 60_000): Promise<boolean> {
     const until = Date.now() + timeoutMs
     while (Date.now() < until) {

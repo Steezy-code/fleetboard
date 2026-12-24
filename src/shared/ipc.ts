@@ -75,6 +75,7 @@ export const INVOKE_CHANNELS = [
   "pty:prompt",
   "pty:resume",
   "pty:ruleFingerprint",
+  "pty:say",
   "pty:spawn",
   "pty:tail",
   "pty:teamRules",
@@ -200,7 +201,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
   let ok = args.length <= 8
   switch (channel) {
     case 'pty:spawn': ok &&= obj(a) && str(a.id) && str(a.agentId) && str(a.cwd); break
-    case 'pty:write': case 'pty:deliver': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
+    case 'pty:write': case 'pty:deliver': case 'pty:say': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
     case 'fleet:verifyReady': case 'fleet:userMessage': case 'fleet:fromGitHub': case 'fleet:answer':
     case 'pdf:fromHtml': ok &&= str(a) && str(b); break
     case 'solo:create': ok &&= str(a) && projectId(b) && str(c); break
