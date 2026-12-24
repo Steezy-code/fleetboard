@@ -103,7 +103,8 @@ src/renderer/src/
   engine/panic.ts        panic stop: the shortcut and what the top bar says; main/stop.ts does it and keeps what it paused
   engine/limits.ts       pauses a console that used its token limit (shared/limit.ts), from usage.ts totals
   engine/popouts.ts      which consoles are in windows of their own; chrome/Popouts.tsx draws into them with a
-                         portal: they are the board's page, have no preload and are not trusted senders
+                         portal: they are the board's page, have no preload and are not trusted senders. A key pressed there
+                         does not reach the board's window, so the panic shortcut is wired in each
   engine/engines.ts      registerEngine(fn) — background engines started once at boot
   board/                 Board (pan/zoom/marquee/drop), NodeFrame, GroupFrame, Wires, InkLayer, BoardOverlays
   nodes/registry.tsx     NODE_DEFS: node type → component; nodes/*Node.tsx

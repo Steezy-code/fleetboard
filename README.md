@@ -33,7 +33,7 @@ npm run test:e2e   # the built app driven end to end under Xvfb, with a scripted
 FB_E2E_HEADLESS=1 npm run bench # opt-in 20/50-terminal responsiveness benchmark
 npm run test:linux # on Windows: the Linux unit + e2e suites in a container (needs Docker)
 #   npm run test:linux -- unit    the quick half
-#   29 of the 32 e2e files and 8 unit files never run on Windows; this is that ground, before CI sees it
+#   30 of the 35 e2e files and 8 unit files never run on Windows; this is that ground, before CI sees it
 # by hand, with the real CLIs (see docs/ARCHITECTURE.md, Testing):
 #   FLEETBOARD_REAL_CLAUDE_CONFIG=~/.claude   test/e2e/real/{team,console,sessions,handoff}.test.ts
 #   FLEETBOARD_REAL_CODEX=$(which codex)      test/e2e/real/codex-*.test.ts   (local mock model, no account)
@@ -114,7 +114,7 @@ Under the hood each team console is connected to a local MCP server (`fleet_plan
 
 ## Working with single agents
 
-- **Sessions** (in the chip row): every Claude Code, Codex and Gemini CLI conversation on this computer, whether the desktop app, a terminal, an editor or this board started it. Search what was said, then **Resume** it on the board or **Fork** it: a copy that leaves the original as it is. Fork a conversation that is still open in another app, since the two would not see each other's turns. A running console has a Fork button too. Gemini CLI has no fork, and resumes a conversation only in the folder it was had in.
+- **Sessions** (in the chip row): every Claude Code, Codex and Gemini CLI conversation on this computer, whether the desktop app, a terminal, an editor or this board started it. Search what was said, then **Resume** it on the board or **Fork** it: a copy that leaves the original as it is. Fork a conversation that is still open in another app, since the two would not see each other's turns. A running console has a Fork button too. Gemini CLI has no fork, and resumes a conversation only in the folder it was had in. A conversation from a folder you have never opened in Fleetboard is listed but does not start: open that folder once with **Open folder…** first.
 - **New console** sets Claude Code's model, effort and permissions (Ask, Accept edits, Plan, Auto, Skip all prompts) for that console.
 - **Own worktree** gives a console a copy of your last commit on its own `solo/…` branch, under `~/.fleetboard/worktrees/`. Closing the console keeps it. When the project is next opened, a worktree no console uses is removed only if it holds nothing: no edits, no new or ignored files (dependency folders aside), no unmerged commits.
 - **Finish** (the merge button on such a console) shows what the branch did, commits what is not committed yet, then merges it into the branch you are on or opens a draft pull request. After a merge it closes the console and removes the worktree, unless you switch that off.
@@ -204,7 +204,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything" by voice, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The Fleetboard window needs the focus, and the shortcut does not fire while a web tile has it |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything", typed in the bar or spoken, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The board or a window of consoles needs the focus, and the shortcut does not fire while a web tile has it |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |
