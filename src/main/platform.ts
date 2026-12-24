@@ -187,7 +187,7 @@ const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
 const PLAIN_PATH = /^(?:(?![%!\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
-export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || /cmd\.exe$/i.test(l.file)) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
+export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || path.win32.basename(l.file).toLowerCase() === 'cmd.exe') ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
 
 /**
  * The user's home as agent CLIs see it: $HOME on POSIX; on Windows the profile folder (USERPROFILE),

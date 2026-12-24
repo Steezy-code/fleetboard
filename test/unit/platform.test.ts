@@ -277,3 +277,18 @@ test('what is not refused reaches a .cmd as written, by the one line both ways o
   assert.match(fs.readFileSync(seen, 'utf8'), /^-p "a & b \| c < d > e \^ f \(g\) ""h"" it is, 5" "x"" & echo PWNED>PWNED\.txt & rem "/)
   assert.ok(!fs.existsSync(path.join(dir, 'PWNED.txt')))
 })
+
+test('a program whose name only ends in cmd.exe gets its arguments one by one, like any other', windows, () => {
+  const out = path.join(dir, 'own-argv.json')
+  const script = path.join(dir, 'own-argv.cjs')
+  fs.writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)))`)
+  // a copy of node, given the script to run as its first argument
+  const exe = path.join(dir, 'my-cmd.exe')
+  fs.copyFileSync(process.execPath, exe)
+  const text = ['-p', 'fix the "login" page --dangerously-skip-permissions', '']
+  const l = launch(exe, [script, ...text], process.env)
+  assert.deepEqual(launchOptions(l), { windowsHide: true })
+  assert.equal(spawnSync(l.file, l.args, { env: process.env, ...launchOptions(l) }).status, 0)
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), text)
+  for (const cmd of ['cmd.exe', 'C:\\WINDOWS\\system32\\CMD.EXE', 'C:/Windows/System32/cmd.exe']) assert.deepEqual(launchOptions({ file: cmd, args: [] }), { windowsVerbatimArguments: true, windowsHide: true }, cmd)
+})
