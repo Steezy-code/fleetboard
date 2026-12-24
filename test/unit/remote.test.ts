@@ -179,3 +179,21 @@ test('on Wi-Fi a link lasts a day; on Tailscale it lasts until New link', async 
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, old, 'Tailscale is encrypted: its link is kept')
   remoteStatus()
 })
+
+test('the phone is told why a command needs the user, and nothing for a prompt that is no command', async () => {
+  const { register, remoteState } = await import('../../src/main/remote')
+  const command = {
+    reason: 'test',
+    kind: 'menu',
+    question: 'Would you like to run the following command?',
+    lines: ['Would you like to run the following command?', '$ npm test', '1. Yes, proceed (y)', '2. No (esc)'],
+    options: [{ label: 'Yes, proceed (y)', selected: true }, { label: 'No (esc)', selected: false }]
+  }
+  const prompts: Record<string, unknown> = { a: command, b: { reason: 'test', kind: 'yes-no', question: 'Continue?', lines: ['Continue?'] } }
+  const ptys = { list: () => Object.keys(prompts).map((id) => ({ id, agentId: 'codex' })), status: () => 'needs-you', screen: (id: string) => ({ prompt: prompts[id] }), cwdOf: () => null }
+  await register({ ipc: { handle: () => {} }, emit: () => {}, ptys } as any)
+  const [a, b] = remoteState().approvals
+  assert.match(a!.detail ?? '', /npm test/)
+  assert.equal(a!.why, 'This console is not in a team.')
+  assert.equal(b!.why, undefined)
+})

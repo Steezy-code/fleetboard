@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { FleetState } from '@shared/fleet'
+import { teamIdOf, type FleetState } from '@shared/fleet'
 import { teamRuleAllowed } from '@shared/approvals'
 
 // One yes for a whole team. Four workers each stop to ask whether they may run `npm test`, and the
@@ -35,8 +35,7 @@ export const useTeamRules = create<{ rules: TeamRule[] }>(() => ({ rules: [] }))
 /** The team a console is on, by its Lead's id; null for a console that is on no team. */
 export function teamOf(fleet: FleetState | null | undefined, consoleId: string): string | null {
   const m = fleet?.members[consoleId]
-  if (!m) return null
-  return m.role === 'lead' ? m.id : (m.leadId ?? null)
+  return m ? teamIdOf(m) : null
 }
 
 /** Whether "Allow for the team" may be offered for this console's command. */

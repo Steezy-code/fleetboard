@@ -68,6 +68,9 @@ export interface FleetAsk {
   answer?: string
 }
 
+/** The team a member is on, by its Lead's id. */
+export const teamIdOf = (m: Pick<FleetMember, 'id' | 'role' | 'leadId'>): string | null => (m.role === 'lead' ? m.id : (m.leadId ?? null))
+
 export interface FleetReady {
   leadId: string
   branch: string

@@ -1,4 +1,5 @@
 import type { FleetReady } from './fleet'
+import type { AskReason, RuleBinding } from './approvals'
 import type { Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
@@ -40,6 +41,9 @@ export interface IpcContract {
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
+  /** the board's team rules, told to main whenever they change, so a card can say why it asks */
+  'pty:teamRules': { args: [rules: RuleBinding[]]; result: void }
+  'pty:askReason': { args: [id: string, command: string]; result: AskReason | null }
   'pdf:fromHtml': { args: [html: string, outPath: string]; result: string }
 }
 

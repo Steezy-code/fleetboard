@@ -5,7 +5,7 @@ import { request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
 import { useFleet } from '../engine/fleet'
-import { approvalFor, commandNote, type Approval } from '@shared/approvals'
+import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
@@ -50,7 +50,7 @@ interface Base {
 
 export type InboxItem =
   | (Base & { kind: 'charter'; charter: Charter })
-  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; note: string | null; team: string | null; rules: string[] })
+  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; why: AskReason | null; note: string | null; team: string | null; rules: string[] })
   | (Base & { kind: 'ask'; ask: FleetAsk; progress: string })
   | (Base & { kind: 'ready'; ready: FleetReady; lead?: FleetMember; workers: number; review: MergeReview | null; spend: Record<string, Spent | null> })
   | (Base & { kind: 'stopped' })
@@ -364,7 +364,7 @@ let fronted = ''
 
 // ---------------------------------------------------------------- building the list
 
-let approvals: Record<string, { approval: Approval | null; context: string[] }> = {}
+let approvals: Record<string, { approval: Approval | null; context: string[]; why: AskReason | null }> = {}
 let refreshTimer = 0
 
 export function refreshInbox() {
@@ -421,6 +421,8 @@ function build() {
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],
+      // main's answer is up to one read old: a rule made since then is not "no rule"
+      why: ap?.why === 'no-rule' && approval?.command && rules.includes(approval.command) ? null : (ap?.why ?? null),
       note: commandNote(approval?.command ?? approval?.detail?.split('\n')[0]),
       team,
       rules,
@@ -644,6 +646,12 @@ export function useInboxWatcher() {
   const away = useAway((s) => s.summary)
   useAwayWatcher()
 
+  // main says why a card is asking, for the phone too, so it hears of every change to the rules
+  useEffect(() => {
+    const tell = () => void request('pty:teamRules', useTeamRules.getState().rules).catch(() => {})
+    tell()
+    return useTeamRules.subscribe(tell)
+  }, [])
   useEffect(() => pruneRules(fleet), [fleet])
   useEffect(refreshInbox, [projectId, blocked.join(','), sig.join('|'), fleet, ci, fb, sent, charter, rules, away])
 
@@ -659,7 +667,9 @@ export function useInboxWatcher() {
       const entries = await Promise.all(
         blocked.map(async (id) => {
           const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
-          return [id, { approval: approvalFor(p), context: contextBefore(tail, p) }] as const
+          const approval = approvalFor(p)
+          const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
+          return [id, { approval, context: contextBefore(tail, p), why }] as const
         })
       )
       if (!live) return
