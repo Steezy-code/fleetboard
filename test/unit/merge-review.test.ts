@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, ownedBy, reviewReady, stalled } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, stalled } from '../../src/shared/mergeReview'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -349,4 +349,180 @@ test('a merged status without a worker report is not labeled reported and merged
   const claim = reviewReady(s)!.claims[0]!
   assert.equal(claim.reportedAndMerged, false)
   assert.equal(claim.gap, 'never reported')
+})
+
+// ---- risk flags: what the diff itself says deserves a second look
+
+type Changed = Parameters<typeof riskFlags>[0][number]
+/** a changed file; its counts come from the patch unless the test is about the counts */
+const change = (path: string, patch?: string, counts: Partial<Changed> = {}): Changed => ({
+  path,
+  added: patch?.match(/^\+(?!\+\+ )/gm)?.length ?? 1,
+  removed: patch?.match(/^-(?!-- )/gm)?.length ?? 0,
+  ...(patch === undefined ? {} : { patch }),
+  ...counts
+})
+const flagsOf = (...files: Changed[]) => riskFlags(files).map((f) => [f.flag, f.file])
+
+test('a plain feature diff raises nothing', () => {
+  const files = [
+    change('src/feature.ts', '@@ -1,2 +1,3 @@\n import x from "x"\n-const a = 1\n+const a = rows.skip(10)\n+process.exit(0)'),
+    change('test/unit/feature.test.ts', '@@ -0,0 +1,2 @@\n+test("it works", () => {})\n+// nothing here is skipped')
+  ]
+  assert.deepEqual(riskFlags(files), [])
+  assert.deepEqual(riskFlags([]), [])
+})
+
+test('a deleted test file is flagged; an edited, added or moved one is not', () => {
+  const gone = '--- a/test/a.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-test("a", () => {})'
+  assert.deepEqual(flagsOf(change('test/a.test.ts', gone)), [['tests-removed', 'test/a.test.ts']])
+  assert.deepEqual(flagsOf(change('pkg/a_test.go', gone)), [['tests-removed', 'pkg/a_test.go']])
+  assert.deepEqual(flagsOf(change('src/a.ts', gone)), [], 'a deleted source file is not a test')
+  assert.deepEqual(flagsOf(change('test/a.test.ts', '@@ -1,2 +1 @@\n-test("a", () => {})\n test("b", () => {})')), [])
+  assert.deepEqual(flagsOf(change('test/a.test.ts', 'rename from test/b.test.ts\nrename to test/a.test.ts', { added: 0 })), [])
+  // no patch to read: a test file that only lost lines is the nearest thing to it
+  assert.deepEqual(flagsOf(change('test/a.test.ts', undefined, { added: 0, removed: 9 })), [['tests-removed', 'test/a.test.ts']])
+  assert.deepEqual(flagsOf(change('test/a.test.ts', undefined, { added: 1, removed: 9 })), [])
+})
+
+test('a newly skipped test is flagged, whichever runner it is for', () => {
+  for (const [file, line] of [
+    ['test/a.test.ts', "it.skip('x', () => {})"],
+    ['test/a.test.ts', "  describe.skip('x', () => {})"],
+    ['test/a.spec.js', "xit('x', () => {})"],
+    ['tests/test_a.py', '@pytest.mark.skip(reason="later")'],
+    ['tests/test_a.py', '@pytest.mark.skip']
+  ] as const) {
+    assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n x\n+${line}`)), [['tests-skipped', file]], line)
+    assert.deepEqual(flagsOf(change(file, `@@ -1,2 +1 @@\n x\n-${line}`)), [], `un-skipping is not flagged: ${line}`)
+    assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n ${line}\n+x`)), [], `nor one that was already there: ${line}`)
+  }
+})
+
+test('a change to what defines a check is flagged, at any depth', () => {
+  for (const file of ['Makefile', 'pytest.ini', 'packages/a/Makefile', '.cargo/config.toml', '.mocharc.yml', 'turbo.json', 'vitest.config.ts', 'tailwind.config.js', 'packages\\a\\vite.config.mts'])
+    assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [['check-definition-changed', file.replace(/\\/g, '/')]], file)
+  for (const file of ['src/config.ts', 'docs/Makefile.md', 'src/config/app.ts']) assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [], file)
+})
+
+test('package.json is flagged for its scripts, not for its dependencies', () => {
+  const pkg = (patch: string) => flagsOf(change('package.json', patch))
+  const hit = [['check-definition-changed', 'package.json']]
+  assert.deepEqual(pkg('@@ -1,8 +1,8 @@\n {\n   "scripts": {\n-    "test": "vitest"\n+    "test": "true"\n   },\n   "dependencies": {\n     "a": "1"\n   }'), hit)
+  assert.deepEqual(pkg('@@ -1,8 +1,9 @@\n {\n   "scripts": {\n     "test": "echo ${A}"\n   },\n   "dependencies": {\n+    "b": "1",\n     "a": "1"\n   }'), [])
+  assert.deepEqual(pkg('@@ -20,3 +20,4 @@\n   "dependencies": {\n+    "b": "1",\n     "a": "1"'), [], 'a hunk that shows which block it is in')
+  assert.deepEqual(pkg('@@ -1,5 +1,2 @@\n {\n-  "scripts": {\n-    "test": "vitest"\n-  },\n   "name": "x"'), hit, 'removed altogether')
+  assert.deepEqual(pkg('@@ -20,3 +20,3 @@\n     "lint": "eslint"\n-    "test": "vitest"\n+    "test": "true"'), hit, 'one that does not say is flagged rather than missed')
+  assert.deepEqual(flagsOf(change('package.json')), hit, 'nor does a file with no patch')
+})
+
+test('a lockfile that changed without its manifest is flagged', () => {
+  const lock = change('package-lock.json')
+  const deps = change('package.json', '@@ -1,3 +1,4 @@\n {\n   "dependencies": {\n+    "b": "1"\n   }')
+  assert.deepEqual(flagsOf(lock), [['lockfile-only-dep', 'package-lock.json']])
+  assert.deepEqual(flagsOf(lock, deps), [])
+  assert.deepEqual(flagsOf(lock, { ...deps, path: 'packages\\a\\package.json' }), [], 'a workspace shares the lockfile above it')
+  assert.deepEqual(flagsOf({ ...lock, path: 'web/yarn.lock' }, deps), [['lockfile-only-dep', 'web/yarn.lock']], 'a manifest elsewhere does not explain it')
+  assert.deepEqual(flagsOf(change('Cargo.lock'), deps), [['lockfile-only-dep', 'Cargo.lock']], 'nor does another ecosystem’s')
+})
+
+test('a large deletion is more than 200 removed and fewer than 20 added', () => {
+  const at = (removed: number, added: number) => flagsOf(change('src/a.ts', undefined, { removed, added }))
+  const hit = [['large-deletion', 'src/a.ts']]
+  assert.deepEqual(at(201, 19), hit)
+  assert.deepEqual(at(200, 19), [])
+  assert.deepEqual(at(201, 20), [])
+  assert.deepEqual(at(201, 0), hit)
+})
+
+// put together here, so that no scanner reads this file as a leak
+const SECRETS: [string, string][] = [
+  ['GitHub', 'ghp' + '_' + 'a1B2'.repeat(9)],
+  ['GitHub', 'github' + '_pat_' + 'a1B2'.repeat(12)],
+  ['Anthropic', 'sk-' + 'ant-api03-' + 'a1B2'.repeat(10)],
+  ['OpenAI', 'sk-' + 'proj-' + 'a1B2'.repeat(10)],
+  ['OpenAI', 'sk-' + 'a1B2'.repeat(12)],
+  ['AWS', 'AKIA' + 'A1B2'.repeat(4)],
+  ['Google', 'AIza' + 'a1B2c'.repeat(7)],
+  ['private key', '-----BEGIN ' + 'RSA PRIVATE KEY-----'],
+  ['private key', '-----BEGIN ' + 'PRIVATE KEY-----']
+]
+
+test('an added line that looks like a secret is flagged by kind, without repeating it', () => {
+  for (const [kind, secret] of SECRETS) {
+    const [flag, ...rest] = riskFlags([change('src/a.ts', `@@ -1 +1,2 @@\n x\n+const k = "${secret}"`)])
+    assert.equal(rest.length, 0, `${kind}: one flag`)
+    assert.equal(flag?.flag, 'secrets-like', kind)
+    assert.match(flag!.why, new RegExp(kind))
+    assert.ok(!JSON.stringify(flag).includes(secret), 'the card must not show the secret')
+    assert.deepEqual(flagsOf(change('src/a.ts', `@@ -1,2 +1 @@\n x\n-const k = "${secret}"`)), [], 'taking one out is not flagged')
+    assert.deepEqual(flagsOf(change('src/a.ts', `@@ -1 +1,2 @@\n const k = "${secret}"\n+x`)), [], 'nor one that was there')
+  }
+  assert.deepEqual(flagsOf(change('src/a.ts', '@@ -1 +1,3 @@\n x\n+mask-image-for-the-long-task-name-in-a-list\n+sk-learn-and-other-hyphenated-words-here\n+-----BEGIN PUBLIC KEY-----')), [])
+})
+
+test('any change under .github/workflows/ is flagged', () => {
+  assert.deepEqual(flagsOf(change('.github/workflows/ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
+  assert.deepEqual(flagsOf(change('.github\\workflows\\ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
+  assert.deepEqual(flagsOf(change('.github/CODEOWNERS')), [])
+})
+
+test('flags come by file, then by flag, whatever order git gave the files in', () => {
+  const files = [
+    change('yarn.lock', undefined, { removed: 300, added: 0 }),
+    change('Makefile'),
+    change('.github/workflows/ci.yml', undefined, { removed: 300, added: 0 })
+  ]
+  const want = [
+    ['ci-config-changed', '.github/workflows/ci.yml'],
+    ['large-deletion', '.github/workflows/ci.yml'],
+    ['check-definition-changed', 'Makefile'],
+    ['large-deletion', 'yarn.lock'],
+    ['lockfile-only-dep', 'yarn.lock']
+  ]
+  assert.deepEqual(flagsOf(...files), want)
+  assert.deepEqual(flagsOf(...files.reverse()), want)
+})
+
+test('patchFiles reads names and counts out of a git patch', () => {
+  const patch = [
+    'diff --git a/src/a b.ts b/src/a b.ts',
+    'index 1..2 100644',
+    '--- a/src/a b.ts\t',
+    '+++ b/src/a b.ts\t',
+    '@@ -1,3 +1,3 @@',
+    ' keep',
+    '--- a dash line that was removed',
+    '+++ a plus line that was added',
+    '+two',
+    'diff --git a/gone.test.ts b/gone.test.ts',
+    'deleted file mode 100644',
+    '--- a/gone.test.ts',
+    '+++ /dev/null',
+    '@@ -1 +0,0 @@',
+    '-x',
+    'diff --git a/old.ts b/new.ts',
+    'similarity index 100%',
+    'rename from old.ts',
+    'rename to new.ts',
+    'diff --git a/pic.png b/pic.png',
+    'Binary files a/pic.png and b/pic.png differ',
+    'diff --git "a/q\\"x.ts" "b/q\\"x.ts"',
+    '--- "a/q\\"x.ts"',
+    '+++ "b/q\\"x.ts"',
+    '@@ -0,0 +1 @@',
+    '+y'
+  ].join('\n')
+  assert.deepEqual(
+    patchFiles(patch).map((f) => [f.path, f.added, f.removed]),
+    [
+      ['src/a b.ts', 2, 1],
+      ['gone.test.ts', 0, 1],
+      ['new.ts', 0, 0],
+      ['pic.png', 0, 0],
+      ['q"x.ts', 1, 0]
+    ]
+  )
+  assert.deepEqual(flagsOf(...patchFiles(patch)), [['tests-removed', 'gone.test.ts']])
+  assert.deepEqual(patchFiles(''), [])
 })

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { DEFINES, RUNNER_CONFIG } from '@shared/checkFiles'
 import { readRegularFile } from './paths'
 
 // What a team rule (renderer fleet/teamRules.ts) is bound to besides its command.
@@ -14,39 +15,6 @@ import { readRegularFile } from './paths'
 // Honest about the residue: `npm test` also runs the tests, which workers write too. That is what
 // allowing a team to run its tests means, and the card says which command it is. What this stops is
 // the command itself turning into something else under a yes that was given to it.
-
-/** Files at a project's top level that decide what a test, check or build command runs. */
-const DEFINES = [
-  'package.json',
-  '.npmrc',
-  '.yarnrc',
-  '.yarnrc.yml',
-  'bunfig.toml',
-  'deno.json',
-  'deno.jsonc',
-  'Makefile',
-  'makefile',
-  'GNUmakefile',
-  'justfile',
-  'Justfile',
-  'Taskfile.yml',
-  'pyproject.toml',
-  'setup.cfg',
-  'setup.py',
-  'tox.ini',
-  'noxfile.py',
-  'pytest.ini',
-  'conftest.py',
-  'Cargo.toml',
-  '.cargo/config.toml',
-  'go.mod',
-  'build.gradle',
-  'build.gradle.kts',
-  'pom.xml',
-  'tsconfig.json'
-]
-/** and the runners' own config files, whatever their extension */
-const RUNNER_CONFIG = /^(vitest|vite|jest|playwright|webpack|rollup|babel|karma|mocha|ava|cypress|eslint|tsup|turbo|nx)\.config\.[cm]?[jt]s$|^\.mocharc(\.[a-z]+)?$|^\.babelrc(\.[a-z]+)?$|^(turbo|nx|lerna)\.json$/
 
 /** The most of any one file that is read: a definition file is small, and a huge one is read as its size alone. */
 const MAX_FILE = 1024 * 1024

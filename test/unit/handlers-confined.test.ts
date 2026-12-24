@@ -57,6 +57,7 @@ const EXEMPT: Record<string, string> = {
   'git:commit shown': 'only compared with the names git status lists',
   'usage:spentIn cwds': 'turned into the names Claude Code gives its log folders and looked up among logs already read; never opened',
   'fs:write opts': '{ base }: the text the editor started from',
+  'fleet:diff file': 'a :(literal) pathspec given to git after --, naming a file between two commits; nothing on disk is opened',
   'fleet:ack v': '{ name }: what the board called the new console',
   'journal:append entry': 'the text of an entry; append() picks the file from the date',
   'journal:read opts': '{ days, limit }: numbers, clamped by read()',

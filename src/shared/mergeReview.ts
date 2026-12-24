@@ -4,6 +4,7 @@
 // s.members (dismissTeam only runs once the user merges), so each worker's owns/doneWhen/report
 // are all still there to check the lead's Ready card against.
 
+import { definesCheck } from './checkFiles'
 import type { FleetMember, FleetReady, FleetState } from './fleet'
 import { succeeded } from './live'
 
@@ -221,4 +222,158 @@ export function verificationOf(r: FleetReady): 'passed' | 'failed' | 'stale' | '
   if (!e) return 'unobserved'
   if (!r.head || e.run.head !== r.head || e.run.stable !== true) return 'stale'
   return succeeded(e.run) ? 'passed' : 'failed'
+}
+
+// ---- risk flags: what the diff itself says deserves a second look, whoever changed it
+
+export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'ci-config-changed'
+
+export interface Risk {
+  flag: RiskFlag
+  file: string
+  /** a sentence for the card. It never quotes the diff: a line that holds a secret must not be repeated. */
+  why: string
+}
+
+export interface PatchFile {
+  path: string
+  added: number
+  removed: number
+  /** git's patch for this file; without one only its name and counts are judged */
+  patch?: string
+}
+
+/** A name in a git patch: quoted, C-style, when it holds a quote, a backslash or a control character. */
+const gitName = (raw: string): string => {
+  const s = raw.replace(/\t$/, '')
+  if (!s.startsWith('"')) return s
+  try {
+    return JSON.parse(s) as string
+  } catch {
+    return s.slice(1, -1)
+  }
+}
+
+/** The part of a patch before its first hunk, and the hunks. A fragment without `@@` is all hunk. */
+const splitPatch = (patch: string): [head: string, hunks: string] => {
+  const at = /^@@ /m.exec(patch)?.index
+  if (at !== undefined) return [patch.slice(0, at), patch.slice(at)]
+  return /^(diff --git |--- |\+\+\+ |rename |deleted file )/m.test(patch) ? [patch, ''] : ['', patch]
+}
+
+/** `git diff -p` as files. It has to be made with git's a/ and b/ prefixes, whatever the user's config. */
+export function patchFiles(out: string): PatchFile[] {
+  return out
+    .split(/^(?=diff --git )/m)
+    .filter((p) => p.startsWith('diff --git '))
+    .map((patch) => {
+      const [head, hunks] = splitPatch(patch)
+      const named = (re: RegExp) => {
+        const m = re.exec(head)?.[1]
+        return m === undefined || m.startsWith('/dev/null') ? undefined : gitName(m)
+      }
+      const renamed = named(/^rename to (.+)$/m)
+      const side = named(/^\+\+\+ (.+)$/m) ?? named(/^--- (.+)$/m)
+      // a binary, empty or mode-only change names itself on the first line alone, as the same name twice
+      const first = head.slice('diff --git '.length).split('\n')[0]!
+      const path = renamed ?? (side ?? gitName(first.slice(Math.ceil(first.length / 2)))).slice(2)
+      return { path, added: hunks.match(/^\+/gm)?.length ?? 0, removed: hunks.match(/^-/gm)?.length ?? 0, patch }
+    })
+}
+
+const TEST_FILE = /\.(test|spec)\.[^/]+$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)__tests__\//
+const SKIPS = /\.skip\(|\bxit\(|@pytest\.mark\.skip\b/
+
+/** A lockfile, and the file a person edits to change what it locks. */
+const LOCKS: Record<string, string> = {
+  'package-lock.json': 'package.json',
+  'npm-shrinkwrap.json': 'package.json',
+  'yarn.lock': 'package.json',
+  'pnpm-lock.yaml': 'package.json',
+  'bun.lock': 'package.json',
+  'bun.lockb': 'package.json',
+  'Cargo.lock': 'Cargo.toml',
+  'poetry.lock': 'pyproject.toml',
+  'uv.lock': 'pyproject.toml',
+  'Pipfile.lock': 'Pipfile',
+  'Gemfile.lock': 'Gemfile',
+  'composer.lock': 'composer.json',
+  'go.sum': 'go.mod'
+}
+
+/** Published shapes of the keys that matter most, as docs/engineering-audit.md §11 scans for. */
+const SECRETS: { kind: string; re: RegExp }[] = [
+  { kind: 'a GitHub token', re: /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22}/ },
+  { kind: 'an Anthropic key', re: /\bsk-ant-[\w-]{20}/ },
+  { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/ },
+  { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/ },
+  { kind: 'a Google key', re: /\bAIza[\w-]{35}/ },
+  { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/ }
+]
+
+/**
+ * Whether a package.json patch changes its `scripts`. Each side of the diff is followed on its own; a
+ * hunk that starts mid-file and does not show which block it is in counts, since nothing rules it out
+ * (main asks git for the whole file, so that is a patch from somewhere else).
+ */
+function changesScripts(hunks: string): boolean {
+  let inside = { old: true, new: true }
+  for (const line of hunks.split('\n')) {
+    const hunk = /^@@ -(\d+)/.exec(line)
+    if (hunk) {
+      const midFile = Number(hunk[1]) > 1
+      inside = { old: midFile, new: midFile }
+      continue
+    }
+    const changed = line[0] === '+' || line[0] === '-'
+    const text = line.slice(1)
+    const opens = /"scripts"\s*:\s*\{(.*)/.exec(text)
+    if (changed && (opens || (text.trim() && inside[line[0] === '+' ? 'new' : 'old']))) return true
+    // a block opening or closing says where the lines after it are
+    const now = opens ? !opens[1]!.includes('}') : /^\s*\}|[{[]\s*$/.test(text) ? false : null
+    if (now === null) continue
+    if (line[0] !== '+') inside.old = now
+    if (line[0] !== '-') inside.new = now
+  }
+  return false
+}
+
+/**
+ * What in this diff deserves a second look. No model is asked, and nothing here stops a merge: a flag
+ * says where to read first. In order of file, then flag, so the same diff always reads the same.
+ */
+export function riskFlags(files: PatchFile[]): Risk[] {
+  const out: Risk[] = []
+  const paths = files.map((f) => norm(f.path))
+  files.forEach(({ added, removed, patch }, i) => {
+    const file = paths[i]!
+    const name = file.slice(file.lastIndexOf('/') + 1)
+    const flag = (f: RiskFlag, why: string) => out.push({ flag: f, file, why })
+    const [head, hunks] = splitPatch(patch ?? '')
+    const plus = hunks.split('\n').filter((l) => l.startsWith('+')).map((l) => l.slice(1))
+
+    if (TEST_FILE.test(file)) {
+      if (/^(deleted file mode |\+\+\+ \/dev\/null)/m.test(head)) flag('tests-removed', 'deletes a test file')
+      else if (patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
+    }
+    if (plus.some((l) => (TEST_FILE.test(file) || /(^|\/)tests?\//.test(file)) && SKIPS.test(l))) flag('tests-skipped', 'skips a test')
+
+    if (name === 'package.json') {
+      if (patch === undefined || changesScripts(hunks)) flag('check-definition-changed', 'changes the scripts that checks run')
+    } else if (definesCheck(file)) flag('check-definition-changed', 'changes what a check or build runs')
+
+    const manifest = Object.hasOwn(LOCKS, name) ? LOCKS[name]! : null
+    // a workspace's manifests sit below the one lockfile they share
+    const dir = file.slice(0, file.length - name.length)
+    if (manifest && !paths.some((p) => p === dir + manifest || (p.startsWith(dir) && p.endsWith(`/${manifest}`)))) flag('lockfile-only-dep', `changes locked dependencies, but no ${manifest} changed`)
+
+    if (removed > 200 && added < 20) flag('large-deletion', `removes ${removed} lines and adds ${added}`)
+
+    const kinds = SECRETS.filter((s) => plus.some((l) => s.re.test(l))).map((s) => s.kind)
+    if (kinds.length) flag('secrets-like', `adds what looks like ${kinds.join(' and ')}`)
+
+    if (file.startsWith('.github/workflows/')) flag('ci-config-changed', 'changes what CI runs')
+  })
+  const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  return out.sort((a, b) => by(a.file, b.file) || by(a.flag, b.flag))
 }

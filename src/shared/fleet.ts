@@ -2,6 +2,7 @@
 
 import type { Charter } from './charter'
 import type { CheckRun, DoneWhenCheck, LiveDiff } from './live'
+import type { Risk } from './mergeReview'
 
 export type FleetRole = 'lead' | 'worker' | 'reviewer'
 
@@ -78,6 +79,8 @@ export interface FleetReady {
   head?: string
   /** lines added / removed per file */
   stat?: { path: string; add: number; del: number }[]
+  /** what in the diff deserves a second look (mergeReview.riskFlags), worked out once, when the card is made */
+  risks?: Risk[]
   /** what the lead checked before finishing ("typecheck and 48 tests pass"), in its words */
   verified?: string
   /** Observed evidence frozen with this Ready card, never supplied by an agent. */

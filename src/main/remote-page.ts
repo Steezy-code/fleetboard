@@ -49,6 +49,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .st.needs-you { color: var(--warn); border-color: var(--warn); }
 .st.idle { color: var(--ok); border-color: var(--ok); }
 .muted { color: var(--muted); }
+.risk { padding: 6px 0; font-size: 13px; }
+.risk .file { display: block; overflow-wrap: anywhere; }
 .empty { text-align: center; color: var(--muted); padding: 40px 0; }
 .sheet { position: fixed; inset: 0; background: var(--bg); z-index: 5; display: flex; flex-direction: column; padding: 12px 16px; padding-top: max(12px, env(safe-area-inset-top)); }
 .sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -142,6 +144,15 @@ export const PAGE_JS = `'use strict'
       card.appendChild(who)
       if (r.goal) card.appendChild(el('div', 'title', r.goal))
       card.appendChild(el('pre', '', r.summary))
+      if ((r.risks || []).length) {
+        card.appendChild(el('div', 'muted', 'Worth a look'))
+        r.risks.forEach(function (x) {
+          var row = el('div', 'risk')
+          row.appendChild(el('span', 'file', x.file))
+          row.appendChild(el('span', 'muted', x.why))
+          card.appendChild(row)
+        })
+      }
       var verdicts = { passed: 'passed on this commit', failed: 'failed on this commit', stale: 'does not verify this commit', unobserved: 'no observed verification' }
       card.appendChild(el('div', 'muted', 'Fleetboard check: ' + (verdicts[r.verification] || verdicts.unobserved)))
       if (r.verified) card.appendChild(el('div', 'muted', 'Agent-reported: ' + r.verified))

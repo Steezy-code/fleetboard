@@ -37,6 +37,8 @@ export interface IpcContract {
   'fs:mkdir': { args: [path: string]; result: unknown }
   'fs:stat': { args: [path: string]; result: FileStat | null }
   'fs:tree': { args: [dir: string, depth?: number, ext?: string[]]; result: TreeEntry[] }
+  /** the Ready card's diff: all of it, or one file's */
+  'fleet:diff': { args: [projectId: string, file?: string]; result: string }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
   'pty:answerByRule': { args: [id: string, answer: PromptAnswer, command: string, who: string, fingerprint: string]; result: AnswerResult }
@@ -62,7 +64,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'fleet:ack',
   'fleet:answer',
   'fleet:checkOff',
-  'fleet:diff',
   'fleet:discard',
   'fleet:done',
   'fleet:fromGitHub',

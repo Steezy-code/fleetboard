@@ -7,7 +7,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy } from '@shared/mergeReview'
+import { excludedBy, patchFiles, riskFlags, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -678,6 +678,34 @@ async function wouldTouch(cwd: string, commit: string): Promise<{ ok: true; file
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
 }
 
+/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
+const PLAIN_PATCH = ['--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-M']
+
+/**
+ * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
+ * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
+ * per-file counts already on the card still raise what they can.
+ */
+export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<Risk[]> {
+  const patch = (...args: string[]) => runGit(cwd, ['diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 64 * 1024 * 1024, gitOpts: [...NO_HOOKS, '-c', 'core.quotePath=false'] })
+  const all = await patch(`${base}..${head}`)
+  if (all.code !== 0) return riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del })))
+  const files = patchFiles(all.stdout)
+  // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
+  if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
+    const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
+    if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
+  }
+  return riskFlags(files)
+}
+
+/** What Merge would bring in, or one file's part of it. */
+export async function readyDiff(cwd: string, base: string, head: string, file?: string): Promise<string> {
+  // the name as it is, from the top of the repository: never a pattern
+  const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
+  return (await git(cwd, ['diff', '--stat', '-p', `${base}..${head}`, ...only])).out.slice(0, 400_000)
+}
+
 /**
  * Files the merge would bring in that the user already has here, untracked and ignored: a real .env
  * where the team's branch adds a template. git treats ignored files as expendable and overwrites them
@@ -1149,8 +1177,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const commits = Number((await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])).out) || 0
         const files = (await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])).out.split('\n').filter(Boolean)
         const stat = numstat((await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])).out)
+        const risks = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
       }
       const observed = s.check?.runs.at(-1)
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
@@ -1455,14 +1484,14 @@ export async function register(c: MainContext) {
     void runCheck(s, 'user')
     return true
   })
-  ipc.handle('fleet:diff', async (_e, projectId: string) => {
+  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) return ''
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
-    return (await git(lead.cwd, ['diff', '--stat', '-p', `${base}..${head}`])).out.slice(0, 400_000)
+    return readyDiff(lead.cwd, base, head, file)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
