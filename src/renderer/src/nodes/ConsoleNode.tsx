@@ -256,7 +256,7 @@ export function ConsoleActions({ node }: NodeProps<ConsoleData>) {
         <button
           className="icon-btn sm"
           title={status === 'paused' ? 'Resume' : 'Pause'}
-          onClick={() => invoke(status === 'paused' ? 'pty:resume' : 'pty:pause', node.id)}
+          onClick={() => (status === 'paused' ? request('pty:resume', node.id) : request('pty:pause', node.id))}
         >
           {status === 'paused' ? <Play size={13} /> : <Pause size={13} />}
         </button>
