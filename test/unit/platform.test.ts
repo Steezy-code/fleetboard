@@ -2,10 +2,11 @@
 // lookup whatever the variable's case. (Process trees and PowerShell consoles are covered by CI on Windows.)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cmdQuote, findExecutable, pathOf, shimScript } from '../../src/main/platform'
+import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimScript } from '../../src/main/platform'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-platform-'))
 
@@ -105,6 +106,26 @@ test('a prompt with backslashes and quotes reaches a .cmd CLI as one argument', 
 
 test('what cmd.exe would expand in an argument is recognised, and nothing else is', async () => {
   const { CMD_VARIABLE } = await import('../../src/main/platform')
-  for (const yes of ['print %GITHUB_TOKEN%', '%PATH%', 'a %x% b']) assert.ok(CMD_VARIABLE.test(yes), yes)
-  for (const no of ['100% done', '50% of it, then 20%', 'no percent', '% spaced %', '%"quoted"%']) assert.ok(!CMD_VARIABLE.test(no), no)
+  for (const yes of ['print %GITHUB_TOKEN%', '%PATH%', 'a %x% b', '%TOKEN:~0, 99%', '%TOKEN:a= b%', '%TOKEN:"=%']) assert.ok(CMD_VARIABLE.test(yes), yes)
+  for (const no of ['100% done', '50% of it, then 20%', 'no percent', '% spaced %', '%"quoted"%', 'at 50% now: then 20%']) assert.ok(!CMD_VARIABLE.test(no), no)
+})
+
+test('an argument cmd.exe would expand is refused end to end', { skip: process.platform !== 'win32' }, () => {
+  // a batch file that is not an npm shim, so it goes through cmd.exe; it writes down what reached it
+  const seen = path.join(dir, 'seen.txt')
+  const agent = path.join(dir, 'agent.cmd')
+  fs.writeFileSync(agent, `@echo off\r\n>"${seen}" echo %*\r\n`)
+  // started the way cli.ts starts one
+  const start = (prompt: string) => {
+    fs.rmSync(seen, { force: true })
+    const l = launch(agent, ['-p', prompt], process.env)
+    const r = spawnSync(l.file, l.args, { env: process.env, ...launchOptions(l) })
+    assert.equal(r.status, 0)
+    return fs.readFileSync(seen, 'utf8').trim()
+  }
+  assert.equal(start('100% done, a & b'), '-p "100% done, a & b"', 'an ordinary prompt gets there as written')
+  for (const prompt of ['who is %USERNAME%', '%USERNAME:~0, 99%', '%USERNAME:?= x%']) {
+    assert.throws(() => start(prompt), /would replace %USERNAME/, prompt)
+    assert.ok(!fs.existsSync(seen), 'nothing was started')
+  }
 })

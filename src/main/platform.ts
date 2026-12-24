@@ -134,8 +134,12 @@ export function launch(file: string, args: string[], env: Record<string, string 
   return { file: comspec, args: ['/d', '/s', '/c', `"${[file, ...args].map(cmdQuote).join(' ')}"`] }
 }
 
-/** What cmd.exe expands on a command line: %NAME% (a name with no spaces, quotes or %) */
-export const CMD_VARIABLE = /%[^%\s"]+%/
+/**
+ * What cmd.exe expands on a command line: %NAME% (a name with no spaces, quotes or %), and the forms
+ * that take part of the value or replace in it, %NAME:~0, 9% and %NAME:a= b%, where anything but a %
+ * may follow the colon.
+ */
+export const CMD_VARIABLE = /%[^%\s":]+(?::[^%]*)?%/
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
 export const launchOptions = (l: Launch) => (IS_WIN && /cmd\.exe$/i.test(l.file) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
