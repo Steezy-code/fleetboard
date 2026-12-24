@@ -18,6 +18,10 @@ const nodeShim = (target: string) =>
   SHIM_HEAD +
   '\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n' +
   'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\' + target + '" %*\r\n'
+/** What pnpm writes (@zkochan/cmd-shim): it names the script twice, by %~dp0, and the script is outside the shim's folder. */
+const pnpmShim = (target: string) =>
+  '@SETLOCAL\r\n@IF NOT DEFINED NODE_PATH (\r\n  @SET "NODE_PATH=C:\\pnpm\\global\\v11\\node_modules"\r\n) ELSE (\r\n  @SET "NODE_PATH=C:\\pnpm\\global\\v11\\node_modules;%NODE_PATH%"\r\n)\r\n' +
+  '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\' + target + '" %*\r\n) ELSE (\r\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n  node  "%~dp0\\' + target + '" %*\r\n)\r\n'
 const shims = path.join(dir, 'npm')
 const shim = (name: string, text: string) => {
   const file = path.join(shims, name + '.cmd')
@@ -42,13 +46,17 @@ test("an npm .cmd wrapper gives what it runs, and whether with node; anything el
   assert.deepEqual(shimTarget(shim('exe', exeShim('node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'))), { file: exe, node: false })
   assert.deepEqual(shimTarget(shim('dots', exeShim('node_modules\\x\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe'))), { file: exe, node: false })
 
-  fs.writeFileSync(path.join(dir, 'outside.exe'), '')
-  fs.writeFileSync(path.join(dir, 'outside.js'), '')
+  // a .js script may be anywhere: project-local node_modules\.bin and pnpm's global bin both point outside their folder
+  for (const f of ['outside.exe', 'outside.js', 'outside']) fs.writeFileSync(path.join(dir, f), '')
+  assert.deepEqual(shimTarget(shim('up', nodeShim('..\\outside.js'))), { file: path.join(dir, 'outside.js'), node: true })
+  assert.deepEqual(shimTarget(shim('pnpm', pnpmShim('..\\outside.js'))), { file: path.join(dir, 'outside.js'), node: true })
   fs.mkdirSync(path.join(shims, 'folder.exe'))
+  fs.mkdirSync(path.join(shims, 'node_modules', 'folder.js'))
   const plainExe = '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n'
   for (const [why, text] of [
     ['outside its folder', exeShim('..\\outside.exe')],
-    ['a script outside its folder', nodeShim('..\\outside.js')],
+    ['a script without .js outside its folder', nodeShim('..\\outside')],
+    ['a script that is a folder', nodeShim('node_modules\\folder.js')],
     ['outside, the long way round', exeShim('node_modules\\..\\..\\outside.exe')],
     ['not there', exeShim('node_modules\\gone.exe')],
     ['a script that is not there', nodeShim('node_modules\\gone')],
@@ -82,8 +90,24 @@ test('what an npm wrapper runs is started without cmd.exe, and gets any text as 
     assert.equal(spawnSync(l.file, l.args, { env, ...launchOptions(l) }).status, 0)
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), text, file)
   }
-  for (const bad of ['..\\outside.exe', 'dummy\\gone.exe']) {
-    const file = shim('t-bad', exeShim(bad))
+  // a project's node_modules\.bin, and pnpm 11's global bin: the script is beside the shim's folder, not in it
+  fs.writeFileSync(target('..', 'project', 'node_modules', 'pkg', 'cli.js'), report)
+  fs.writeFileSync(target('..', 'pnpm', 'global', 'v11', 'node_modules', 'pkg', 'cli.js'), report)
+  for (const [at, wrapper] of [
+    [path.join(dir, 'project', 'node_modules', '.bin'), nodeShim('..\\pkg\\cli.js')],
+    [path.join(dir, 'pnpm', 'bin'), pnpmShim('..\\global\\v11\\node_modules\\pkg\\cli.js')]
+  ]) {
+    fs.mkdirSync(at)
+    fs.writeFileSync(path.join(at, 'tool.cmd'), wrapper)
+    fs.rmSync(out, { force: true })
+    const l = launch(path.join(at, 'tool.cmd'), text, env)
+    assert.equal(l.line, undefined, at)
+    assert.equal(spawnSync(l.file, l.args, { env, ...launchOptions(l) }).status, 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), text, at)
+  }
+  fs.writeFileSync(target('..', 'beside'), report)
+  for (const [bad, wrapper] of [['..\\outside.exe', exeShim('..\\outside.exe')], ['dummy\\gone.exe', exeShim('dummy\\gone.exe')], ['..\\beside', nodeShim('..\\beside')]]) {
+    const file = shim('t-bad', wrapper)
     assert.throws(() => launch(file, text, env), /starts through a \.cmd file/, bad)
     assert.ok(launch(file, ['--version'], env).line)
   }

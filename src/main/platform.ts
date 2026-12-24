@@ -80,10 +80,13 @@ const SHIM_NODE = ['IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"'
  * What npm's Windows wrapper runs, and whether with node. Its last line is one of
  *   "%_prog%"  "%dp0%\node_modules\…\cli.js" %*    a script, with or without .js
  *   "%dp0%\node_modules\…\claude.exe"   %*         a program
- * Null when the file is not such a wrapper, or what it names is not a file in the wrapper's own folder.
+ * Null when the file is not such a wrapper, or what it names is not a file.
  *
- * A .js file is taken from any wrapper that ends this way. The other two only from a file that is npm's
- * line for line: a wrapper of someone's own may set things up first, which starting the program skips.
+ * A .js file is taken from any wrapper that names one this way (pnpm's does, by %~dp0), wherever the file
+ * is: a project's node_modules\.bin and pnpm's global bin both name a script beside their own folder.
+ * The other two only from a file that is npm's line for line, since a wrapper of someone's own may set
+ * things up first, which starting the program skips; and only when the file is inside the wrapper's own
+ * folder, where npm puts it.
  */
 export function shimTarget(cmdFile: string): { file: string; node: boolean } | null {
   let text: string
@@ -103,7 +106,8 @@ export function shimTarget(cmdFile: string): { file: string; node: boolean } | n
   const dir = path.resolve(path.dirname(cmdFile))
   const file = path.join(dir, ...rel.split(/[\\/]+/))
   const inside = path.relative(dir, file)
-  if (inside.split(path.sep)[0] === '..' || path.isAbsolute(inside) || !isFile(file)) return null
+  if (!js && (inside.split(path.sep)[0] === '..' || path.isAbsolute(inside))) return null
+  if (!isFile(file)) return null
   return { file, node: rel !== exe }
 }
 
