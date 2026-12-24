@@ -14,7 +14,7 @@ This goes by name only and is not a sandbox. A credential under any other name (
 
 Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
 
-Every check leaves a receipt in the Night log with its command, commit, result and the names of the variables withheld from it, never what it printed. A check that was stopped is recorded as unverified.
+Every completion check leaves a receipt in the Night log with its command, commit, result and the names of the variables withheld from it (up to the first 30, and how many there were), never what it printed. A completion check that was stopped is recorded as unverified. A loop's goal command leaves no receipt.
 
 ## Integration capabilities
 
