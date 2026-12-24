@@ -171,7 +171,7 @@ function IdeaCard({ nodeId, idea, rank }: { nodeId: string; idea: Idea; rank: nu
       {idea.why && <div className="bs-why">{idea.why}</div>}
       {cites && (
         <div className="bs-cites">
-          {cites.length === 0 && 'No file cited'}
+          {cites.length === 0 && <span title="It cites no file found in this project">No file cited</span>}
           {cites.map((e) => {
             const at = e.line ? `${e.file}:${e.line}` : e.file
             return (

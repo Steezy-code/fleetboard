@@ -93,6 +93,7 @@ test('evidence is data: only paths inside the project survive, and a line only w
   assert.deepEqual(coerceEvidence([{ file: 'src/a.ts', line: '12' }]), [{ file: 'src/a.ts', line: 12 }])
   assert.deepEqual(coerceEvidence([{ file: 'src/a.ts:42' }, { file: 'src/a.ts', line: 42 }]), [{ file: 'src/a.ts', line: 42 }], 'a line written into the path is the same place')
   assert.deepEqual(coerceEvidence([{ file: 'src/v2:7-20' }]), [{ file: 'src/v2', line: 7 }])
+  assert.deepEqual(coerceEvidence([{ file: 'src/a.ts#L42' }, { file: 'src/b.ts#L42-L50' }, { file: 'c#/a.ts:3' }]), [{ file: 'src/a.ts', line: 42 }, { file: 'src/b.ts', line: 42 }, { file: 'c#/a.ts', line: 3 }])
   assert.equal(coerceEvidence(Array.from({ length: 50 }, (_, i) => ({ file: 'src/a.ts', line: i + 1 }))).length, 6)
 })
 
@@ -121,6 +122,25 @@ test('a merge reply that names no ids still finds an idea by its title', async (
   const { ideas } = await brainstorm({ pragmatist: [{ title: 'Stream imports', pitch: 'p', evidence: [{ file: 'src/a.ts' }] }] }, () => [{ title: 'stream imports', pitch: 'm' }])
   assert.equal(ideas[0].pitch, 'm')
   assert.deepEqual(ideas[0].evidence, [{ file: 'src/a.ts' }])
+})
+
+test("a merged idea never takes the evidence of a panelist it is not from", async () => {
+  const panel = {
+    // a panelist does not get to say an idea is someone else's
+    pragmatist: [{ title: 'Same title', pitch: 'p', from: ['critic'], evidence: [{ file: 'src/a.ts' }] }],
+    critic: [{ title: 'Same title', pitch: 'c', evidence: [{ file: 'src/b.ts' }] }]
+  }
+  const merged = async (idea: object) => (await brainstorm(panel, () => [{ pitch: 'm', ...idea }])).ideas[0].evidence.map((e: any) => e.file)
+  assert.deepEqual(await merged({ title: 'Reworded', from: ['critic'], ids: [1] }), [], 'the wrong id')
+  assert.deepEqual(await merged({ title: 'Reworded', from: ['critic'], ids: [1, 2] }), ['src/b.ts'])
+  assert.deepEqual(await merged({ title: 'Same title', from: ['critic'] }), ['src/b.ts'], 'by title, only from the one named')
+  assert.deepEqual(await merged({ title: 'Reworded', ids: [1, 2] }), ['src/a.ts', 'src/b.ts'], 'no panelist named: the ids stand')
+})
+
+test('only a whole number is an id', async () => {
+  const merged = async (ids: unknown[]) => (await brainstorm({ pragmatist: [{ title: 'A', pitch: 'a', evidence: [{ file: 'src/a.ts' }] }, { title: 'B', pitch: 'b', evidence: [{ file: 'src/b.ts' }] }] }, () => [{ title: 'Reworded', pitch: 'm', ids }])).ideas[0].evidence.map((e: any) => e.file)
+  assert.deepEqual(await merged([true, [2], '', null, 1.5, '2x', {}]), [])
+  assert.deepEqual(await merged(['2']), ['src/b.ts'])
 })
 
 test('an idea whose every cited file is missing is unverified; a missing file next to a real one is dropped', async () => {
@@ -181,7 +201,7 @@ test('the card shows up to three file:line chips, or says no file was cited', ()
   const html = card({ evidence: [{ file: 'src/a.ts', line: 12 }, { file: 'src/b.ts' }, { file: 'README.md', line: 1 }, { file: 'src/a.ts', line: 90 }] })
   assert.deepEqual(chips(html), ['src/a.ts:12', 'src/b.ts', 'README.md:1'])
   assert.doesNotMatch(html, /No file cited/)
-  assert.match(card({ evidence: [], unverified: true }), /No file cited/)
+  assert.match(card({ evidence: [], unverified: true }), /<span title="It cites no file found in this project">No file cited<\/span>/)
 })
 
 test('a card saved before ideas carried evidence shows neither', () => {

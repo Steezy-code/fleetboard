@@ -142,8 +142,8 @@ export function coerceEvidence(raw: unknown): Evidence[] {
   return union(
     raw.slice(0, 50).flatMap((r: any): Evidence[] => {
       if (typeof r?.file !== 'string') return []
-      // "src/a.ts:42" (or 42-60) is a common way to write it
-      const [, name = r.file, inPath] = /^([^:]+):(\d+)(?:[-:]\d+)?$/.exec(r.file.trim()) ?? []
+      // "src/a.ts:42" and "src/a.ts#L42" (or 42-60, L42-L60) are common ways to write it
+      const [, name = r.file, inPath] = /^([^:]+?)(?::|#L)(\d+)(?:[-:]L?\d+)?$/.exec(r.file.trim()) ?? []
       const file = citedPath(name)
       if (!file) return []
       const said = r.line ?? inPath
@@ -170,13 +170,14 @@ async function citedFiles(ideas: Idea[], root: string): Promise<Set<string>> {
 
 /**
  * Oracle's merged ideas, each with the evidence of every panel idea that went into it: the ones its
- * `ids` name, else the ones with its title. What the merge reply cites itself is not used, since only
+ * `ids` name, else the ones with its title, and only from the panelists it says it is from. What the merge reply cites itself is not used, since only
  * the panel's evidence was checked.
  */
 function mergedIdeas(raw: unknown, panel: Idea[]): Idea[] {
   return coerceIdeas(raw).map(({ ids = [], ...idea }) => {
     const named = panel.filter((_, i) => ids.includes(i + 1))
-    const sources = named.length ? named : panel.filter((p) => p.title.toLowerCase() === idea.title.toLowerCase())
+    const found = named.length ? named : panel.filter((p) => p.title.toLowerCase() === idea.title.toLowerCase())
+    const sources = idea.from.length ? found.filter((p) => p.from.some((f) => idea.from.includes(f))) : found
     return withEvidence(idea, union(sources.flatMap((s) => s.evidence ?? [])))
   })
 }
@@ -201,7 +202,7 @@ export function coerceIdeas(raw: unknown, fallbackFrom?: PersonaId): (Idea & { i
         impact: impact >= 1 && impact <= 5 ? impact : undefined,
         from: from.length ? [...new Set<PersonaId>(from)] : fallbackFrom ? [fallbackFrom] : [],
         evidence: coerceEvidence(r?.evidence),
-        ...(Array.isArray(r?.ids) ? { ids: r.ids.map(Number) } : {})
+        ...(Array.isArray(r?.ids) ? { ids: r.ids.filter((x: unknown) => Number.isInteger(x) || (typeof x === 'string' && /^\d+$/.test(x))).map(Number) } : {})
       }
     })
     .filter(Boolean) as (Idea & { ids?: number[] })[]
@@ -322,7 +323,8 @@ async function runPanel(id: string, topic: string, panel: Panelist[], project: {
   const replied = results.filter((r) => r.ideas.length)
   if (!replied.length) return update(id, { status: 'failed', error: 'None of the panel came back with ideas. Check that your agent CLIs are signed in.' })
   const there = await citedFiles(replied.flatMap((r) => r.ideas), project.path)
-  const all = replied.map((r) => ({ ...r, ideas: r.ideas.map((i) => withEvidence(i, (i.evidence ?? []).filter((e) => there.has(e.file)))) }))
+  // from the seat that sent it, whatever its reply says: a merged idea's sources are matched on it
+  const all = replied.map((r) => ({ ...r, ideas: r.ideas.map((i) => withEvidence({ ...i, from: [r.persona] }, (i.evidence ?? []).filter((e) => there.has(e.file)))) }))
   const ideas = all.flatMap((r) => r.ideas)
   update(id, { status: 'merging', ideas: localRank(ideas) })
   try {
