@@ -42,6 +42,45 @@ test("Code studio: Save after an agent changed the file asks; the agent's change
   await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
 
+test('Code studio opens at the line it was given, and at the last one when the file is shorter', async () => {
+  const file = path.join(repo, 'src/long.ts')
+  // CRLF on purpose: the textarea holds LF, so offsets counted in the file would land lines away
+  fs.writeFileSync(file, Array.from({ length: 300 }, (_, i) => `const line${i + 1} = 0`).join('\r\n'))
+  const openAt = async (line: number) => {
+    await app.eval(({ p, line }) => (window as any).__fleetboard.useApp.getState().openPanel('code', { path: p, line }), { p: file, line })
+    await app.waitFor(() => app.eval(() => (document.querySelector('textarea') as HTMLTextAreaElement | null)?.value.includes('line300')), { label: 'file open' })
+    const seen = await app.eval(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement
+      const box = ta.closest('.ce')!
+      return { selected: ta.value.slice(ta.selectionStart, ta.selectionEnd), top: box.scrollTop, height: box.clientHeight, lineHeight: parseFloat(getComputedStyle(ta).lineHeight) }
+    })
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+    await app.waitFor(() => app.eval(() => !document.querySelector('textarea')), { label: 'the studio closed' })
+    return seen
+  }
+  const at = await openAt(200)
+  assert.equal(at.selected, 'const line200 = 0')
+  const y = 199 * at.lineHeight
+  assert.ok(y > at.top && y < at.top + at.height, `line 200 is on screen: ${JSON.stringify(at)}`)
+  assert.equal((await openAt(9000)).selected, 'const line300 = 0')
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('a file cited on a Brainstorm card opens in Code studio at its line', async () => {
+  const idea = { id: 'i', title: 'A', pitch: 'a', from: [], evidence: [{ file: 'src/long.ts', line: 40 }] }
+  await app.eval((idea) => (window as any).__fleetboard.useApp.getState().addNode({ type: 'brainstorm', w: 760, h: 620, data: { topic: 'T', status: 'done', panel: [], startedAt: 0, ideas: [idea] } }), idea)
+  await app.click('button', 'src/long.ts:40')
+  await app.waitFor(() => app.eval(() => (document.querySelector('textarea.ce-ta') as HTMLTextAreaElement | null)?.value.includes('line300')), { label: 'the cited file open' })
+  const selected = await app.eval(() => {
+    const ta = document.querySelector('textarea.ce-ta') as HTMLTextAreaElement
+    return ta.value.slice(ta.selectionStart, ta.selectionEnd)
+  })
+  assert.equal(selected, 'const line40 = 0')
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+  await app.waitFor(() => app.eval(() => !document.querySelector('textarea')), { label: 'the studio closed' })
+  assert.deepEqual(app.rendererErrors, [])
+})
+
 test('Markdown studio: autosave after an agent changed the note asks; "load the version on disk" takes it', async () => {
   const file = path.join(repo, 'notes.md')
   await app.eval(() => localStorage.setItem('fb.md.mode', 'source'))
