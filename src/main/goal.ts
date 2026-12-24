@@ -47,9 +47,10 @@ export function checkEnv(env: Record<string, string>): { env: Record<string, str
  * be back by the time the command ran. So the shell drops the same names first. In fish they are set
  * empty instead, since erasing one could erase the user's own universal variable for good.
  *
- * Not covered: a variable the profile marks readonly cannot be unset (bash runs the command with it
- * still set; in sh mode the check exits 1 without running it), and shells without POSIX `unset`
- * semantics (csh/tcsh, nushell).
+ * Not covered: a variable only the profile exports, when reading the login environment failed (its name
+ * was never seen, so the check's own login shell sets it again); a variable the profile marks readonly,
+ * which cannot be unset (bash runs the command with it still set; in sh mode the check exits 1 without
+ * running it); and shells without POSIX `unset` semantics (csh/tcsh, nushell).
  */
 function dropFirst(command: string, names: string[], shell: string): string {
   const safe = names.filter((n) => /^[A-Za-z_]\w*$/.test(n))

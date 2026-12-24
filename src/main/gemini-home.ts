@@ -75,8 +75,9 @@ export function geminiTeamHome(memberId: string, server: { url: string; token: s
     // its own server: its tools never ask the user (Claude Code: --allowedTools mcp__fleet).
     // The header names the variable, as Claude Code's config does. Gemini CLI expands ${VAR} in every
     // string of settings.json as it loads it, and writes the unexpanded text back when it saves (read in
-    // the published source of @google/gemini-cli 0.74.1: resolveSettings → resolveEnvVarsInObject;
-    // test/e2e/real/gemini-team.test.ts checks it against the real CLI).
+    // the published source of @google/gemini-cli 0.74.1: resolveSettings → resolveEnvVarsInObject). That
+    // reading is all it rests on: test/e2e/real/gemini-team.test.ts would check it against the real CLI, and
+    // has not been run since the header changed.
     fleet: { httpUrl: server.url, headers: { Authorization: 'Bearer ${FB_MCP_TOKEN}' }, trust: true, timeout: 600_000 }
   }
   writeJsonAtomic(path.join(dot, 'settings.json'), settings, 0o600)
