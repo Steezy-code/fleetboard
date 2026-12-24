@@ -58,13 +58,16 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a vX.Y.Z tag"; exit 1; }
           git merge-base --is-ancestor HEAD origin/master || { echo "::error::$TAG is not on master"; exit 1; }
 
-      # Provenance records the commit the run was started on, not the one checked out above. A manual run
-      # started from master after it moved on would attest a commit the installer was not built from.
-      - name: A manual run is on the tag's own commit
-        if: github.event_name == 'workflow_dispatch'
+      # Provenance records the commit the run was started on, not the one checked out above. They differ
+      # when a manual run is started from master after it moved on, and when a tag is moved between its
+      # push and this step (or a re-run): either would attest a commit the installer was not built from.
+      # For a tag push the run's commit is the tag's. ^{commit} so that an annotated tag passes even if
+      # it were given as the tag object.
+      - name: This run is on the tag's own commit
         run: |
           head="$(git rev-parse HEAD)"
-          [[ "$head" == "$GITHUB_SHA" ]] || { echo "::error::$TAG is $head, but this run is on $GITHUB_SHA, which is what the provenance would record. Run the workflow from the tag: under Use workflow from, choose $TAG."; exit 1; }
+          run="$(git rev-parse --verify --quiet "$GITHUB_SHA^{commit}" || echo "$GITHUB_SHA")"
+          [[ "$head" == "$run" ]] || { echo "::error::$TAG is $head, but this run is on $run, which is what the provenance would record. Start a new run from the tag: under Run workflow, Use workflow from, choose $TAG."; exit 1; }
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
