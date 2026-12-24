@@ -15,6 +15,8 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
     return await new Promise((resolve) => {
       // detached on POSIX (its own process group), so that giving up ends whatever it started too
       const child = spawn(l.file, l.args, { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'ignore'], ...launchOptions(l) })
+      // first: a spawn that is out of file handles (EMFILE) gives a child with no stdout, and says why in this event
+      child.on('error', () => done(null))
       let out = ''
       const done = (v: string | null) => {
         clearTimeout(timer)
@@ -24,8 +26,7 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
         killTree(child.pid)
         done(null)
       }, timeoutMs)
-      child.stdout.on('data', (d) => out.length < 4096 && (out += d))
-      child.on('error', () => done(null))
+      child.stdout?.on('data', (d) => out.length < 4096 && (out += d))
       child.on('close', (code) => done(code === 0 ? out.trim().split('\n')[0]!.trim().slice(0, 60) || null : null))
     })
   } catch {

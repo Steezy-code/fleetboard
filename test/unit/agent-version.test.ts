@@ -2,7 +2,10 @@
 import '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { createElement } from 'react'
@@ -44,6 +47,25 @@ test('probe: giving up ends what the CLI started, not only the CLI', async () =>
   assert.equal(await probeVersion(file, 500), null)
   await new Promise((r) => setTimeout(r, 3500))
   assert.equal(fs.existsSync(path.join(path.dirname(file), 'left')), false)
+})
+
+test('probe: a child that came back with no pipes (out of file handles) is null, its error handled', async (t) => {
+  let asked = 0
+  t.mock.method(childProcess, 'spawn', () => {
+    asked++
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', new Error('spawn EMFILE')))
+    return child
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  assert.equal(await probeVersion(path.join(os.tmpdir(), 'fb-cli.exe')), null)
+  // an error event nobody listens to would surface here, after the probe has answered
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(asked, 1)
 })
 
 // server rendering reads the store's initial state
