@@ -2,9 +2,30 @@
 // there, so the tree is walked by hand — and the order is the whole correctness of it. A parent
 // suspended first cannot start a child that the walk would then miss; resuming has to go the other
 // way, so nothing is left frozen under a parent that is already running again.
-import { test } from 'node:test'
+import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { treeOf } from '../../src/main/suspend'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+// suspendTree writes its script under FLEETBOARD_HOME, which paths.ts reads as it loads: not the user's
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-suspend-'))
+process.env.FLEETBOARD_HOME = home
+const { suspendTree, treeOf } = await import('../../src/main/suspend')
+
+const started: ChildProcess[] = []
+after(() => {
+  // the tree, since a child of a killed process lives on here; /F ends a frozen one too
+  for (const p of started) {
+    try {
+      execFileSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' })
+    } catch {
+      /* already gone */
+    }
+  }
+  fs.rmSync(home, { recursive: true, force: true })
+})
 
 /** ppid → pid, as Win32_Process reports them (unordered, and with the rest of the machine in it). */
 const rows = [
@@ -66,4 +87,65 @@ test('a process older than the one holding its parent’s pid is not its child',
   ]
   assert.deepEqual(treeOf(rows, 100), [100, 200], 'the stranger is left running')
   assert.deepEqual(treeOf([...rows, { pid: 300, ppid: 200, born: 60 }], 100), [100, 200, 300], 'one started the same moment is a child')
+})
+
+// ---------------------------------------------------------------- the real thing, on Windows
+
+const scriptFile = path.join(home, 'hooks', 'fb-suspend.ps1')
+const windows = { skip: process.platform !== 'win32' }
+const ps = (command: string) => execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+/** What each thread of a process is waiting for ('' for one that is not waiting). */
+const waits = (pid: number) =>
+  ps(`Get-Process -Id ${pid} | % Threads | % { "[$($_.WaitReason)]" }`)
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => /^\[(.*)\]$/.exec(l)![1]) // throws for a process that is gone: it is neither frozen nor running
+const frozen = (pid: number) => waits(pid).every((w) => w === 'Suspended')
+const running = (pid: number) => waits(pid).every((w) => w !== 'Suspended')
+
+test('suspend then resume in quick succession leaves the tree running', windows, async () => {
+  const p = spawn('powershell', ['-NoProfile', '-Command', 'while(1){Start-Sleep -Milliseconds 100}'], { stdio: 'ignore', windowsHide: true })
+  started.push(p)
+  const pid = p.pid!
+  // a suspend that did nothing would leave it running as well
+  await suspendTree(pid, 'suspend')
+  assert.ok(frozen(pid), `suspend froze it: ${waits(pid)}`)
+  await suspendTree(pid, 'resume')
+  assert.ok(running(pid), `resume thawed it: ${waits(pid)}`)
+
+  // side by side, the two land in the wrong order only some of the time: a suspend slower than a whole
+  // resume makes it every time (the script was written by the first call, and is not written again)
+  const script = fs.readFileSync(scriptFile, 'utf8')
+  fs.writeFileSync(scriptFile, script.replace("$ErrorActionPreference = 'Stop'", "$&\nif ($Action -eq 'suspend') { Start-Sleep -Seconds 3 }"))
+  try {
+    assert.notEqual(fs.readFileSync(scriptFile, 'utf8'), script)
+    await Promise.all([suspendTree(pid, 'suspend'), suspendTree(pid, 'resume')])
+  } finally {
+    fs.writeFileSync(scriptFile, script)
+  }
+  assert.ok(running(pid), `it runs again: ${waits(pid)}`)
+})
+
+test('a process older than its recorded parent is not suspended', windows, async () => {
+  // Windows gives out pids as it likes, so a reused one cannot be arranged: the processes, their pids
+  // and their parents are real, and only the stranger's start time is reported as before its parent's
+  const idle = "['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true }"
+  const root = spawn(process.execPath, ['-e', `const { spawn } = require('node:child_process'); console.log(JSON.stringify([1, 2].map(() => spawn(process.execPath, ${idle}).pid))); setInterval(() => {}, 1000)`], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true })
+  started.push(root)
+  const [child, stranger] = JSON.parse(await new Promise<string>((resolve) => root.stdout!.once('data', (d) => resolve(String(d))))) as [number, number]
+  const processes = `CimCmdlets\\Get-CimInstance Win32_Process | % { [pscustomobject]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; CreationDate = $(if ($_.ProcessId -eq ${stranger}) { $_.CreationDate.AddDays(-1) } else { $_.CreationDate }) } }`
+
+  const rows = JSON.parse(ps(`${processes} | ? { $_.CreationDate } | % { @{ pid = $_.ProcessId; ppid = $_.ParentProcessId; born = $_.CreationDate.Ticks } } | ConvertTo-Json -Compress`)) as { pid: number; ppid: number; born: number }[]
+  assert.equal(rows.find((r) => r.pid === stranger)?.ppid, root.pid, 'recorded as a child of the root')
+  const tree = treeOf(rows, root.pid!)
+  assert.ok(tree.includes(child))
+  assert.ok(!tree.includes(stranger))
+
+  // the script walks the tree itself, so what it does is what counts: the shipped script (written by
+  // the first call), reading the same rows through a function that stands in for the cmdlet
+  await suspendTree(root.pid, 'resume')
+  ps(`function Get-CimInstance { ${processes} }; & '${scriptFile}' -Root ${root.pid} -Action suspend`)
+  assert.ok(frozen(root.pid!), 'the root is frozen')
+  assert.ok(frozen(child), 'its own child is frozen')
+  assert.ok(running(stranger), 'the stranger is not')
 })

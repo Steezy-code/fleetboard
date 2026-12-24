@@ -204,7 +204,7 @@ src/renderer/src/
   runs a single file against the current build.
 - CI (.github/workflows/ci.yml) runs typecheck (twice: `tsconfig.json` and `tsconfig.strict.json`),
   the linter, two `npm audit` passes, unit and end-to-end tests on Linux, and typecheck, unit tests,
-  a build and the Windows-specific e2e files (windows.test.ts, smoke.test.ts) on Windows. It runs on a pull request and on a push to master —
+  a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts) on Windows. It runs on a pull request and on a push to master —
   a branch with a pull request open would otherwise run all of it twice. The Windows installer is
   built on master as a packaging check and not kept: release.yml builds the shipped one from a
   vX.Y.Z tag on master, after the tests pass.

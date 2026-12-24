@@ -1,0 +1,71 @@
+// Windows: one console through pause, resume and close, with real processes. The counter is a program
+// the console's shell started, with a child of its own: a pause has to reach past the shell, and
+// closing the console has to end all three. Skipped elsewhere (POSIX has signals for both).
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { App, makeRepo, makeSandbox } from './harness'
+
+const opts = { skip: process.platform === 'win32' ? false : 'Windows only' }
+// The freeze is one PowerShell start, under a second here. A hosted runner has taken more than three
+// (see windows.test.ts), and how fast that machine is that day is not what this checks.
+const STOPS_WITHIN = process.env.CI ? 15_000 : 2000
+
+const COUNTER = `import { spawn } from 'node:child_process'
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+console.log(\`PIDS=\${process.ppid},\${process.pid},\${child.pid};\`)
+let i = 0
+setInterval(() => console.log(\`TICK\${++i};\`), 100)
+`
+
+let app: App | null = null
+after(async () => {
+  await app?.close()
+})
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('a console stops when paused, carries on when resumed, and leaves nothing behind when closed', opts, async () => {
+  const sb = makeSandbox()
+  const repo = makeRepo(sb, 'repo', { 'counter.mjs': COUNTER })
+  const a = (app = await App.launch({ sandbox: sb }))
+  await a.openProject(repo)
+  const id = await a.eval(() => (window as any).__fleetboard.spawnConsoles({ agents: ['shell'], initialPrompt: 'node counter.mjs' })[0] as string)
+  const tail = () => a.eval((id) => (window as any).__fleetboard.consoleTail(id, 6000) as Promise<string>, id)
+  /** the last number counted: the tail is cut to a length, so how many it holds stops growing */
+  const count = async () => Number([...(await tail()).matchAll(/TICK(\d+);/g)].at(-1)?.[1] ?? 0)
+
+  const pids = await a.waitFor(async () => /PIDS=(\d+),(\d+),(\d+);/.exec(await tail())?.slice(1).map(Number), { timeout: 30_000, label: 'the counter started' })
+  await a.waitFor(async () => (await count()) > 3, { timeout: 30_000, label: 'the console counting' })
+  assert.deepEqual(pids.filter(alive), pids, 'the shell, the counter and its child are running')
+
+  await a.invoke('pty:pause', id)
+  const pausedAt = Date.now()
+  let last = await count()
+  let changedAt = pausedAt
+  // ten ticks' worth of silence is a stop
+  while (Date.now() - changedAt < 1000) {
+    assert.ok(Date.now() - pausedAt < STOPS_WITHIN + 1000, `still counting ${Date.now() - pausedAt} ms after Pause`)
+    await sleep(50)
+    const n = await count()
+    if (n !== last) (last = n), (changedAt = Date.now())
+  }
+  assert.ok(changedAt - pausedAt <= STOPS_WITHIN, `output stopped ${changedAt - pausedAt} ms after Pause`)
+  await sleep(2000)
+  assert.equal(await count(), last, 'and stays stopped')
+  assert.deepEqual(pids.filter(alive), pids, 'frozen, not ended')
+
+  await a.invoke('pty:resume', id)
+  await a.waitFor(async () => (await count()) > last + 3, { timeout: 20_000, label: 'counting again after Resume' })
+
+  // what the console's Close button does
+  await a.invoke('pty:kill', id)
+  await a.waitFor(() => !pids.some(alive), { timeout: 15_000, label: 'the shell, the counter and its child ended' })
+})
