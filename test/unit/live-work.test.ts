@@ -2,6 +2,10 @@
 // disk before it reports, the choices it says it made, and the charter's check as it runs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import type { FleetTask } from '../../src/shared/fleet'
 import {
   checkTrend,
@@ -25,8 +29,14 @@ import {
   type DoneWhenCheck
 } from '../../src/shared/live'
 import { coerceCharter } from '../../src/shared/charter'
+import { duration } from '../../src/shared/time'
 
 const MIN = 60_000
+
+// set before main/live is first imported (each test that needs it does that itself): where receipts are written
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-live-'))
+process.env.FLEETBOARD_HOME = path.join(sandbox, 'home')
+process.env.GH_TOKEN = 'gh-value-1'
 
 // ---------------------------------------------------------------- time against an estimate
 
@@ -234,4 +244,103 @@ test('a run names the variables it was not given, and says nothing when it had t
   assert.equal(withheldLine({ ...run(0), withheld: [] }), '')
   assert.equal(withheldLine(run(0)), '')
   assert.equal(withheldLine(undefined), '')
+})
+
+// ---------------------------------------------------------------- receipts
+
+const MARKER = 'printed-by-the-check'
+
+/** A repository whose checks are committed scripts, so neither cmd.exe nor sh has any quoting to do. */
+function checkedRepo(name: string) {
+  const cwd = path.join(sandbox, 'trees', name)
+  fs.mkdirSync(cwd, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  fs.writeFileSync(path.join(cwd, 'pass.js'), `console.log('${MARKER}')\n`)
+  fs.writeFileSync(path.join(cwd, 'fail.js'), `console.error('${MARKER}')\nprocess.exit(3)\n`)
+  fs.writeFileSync(path.join(cwd, 'wait.js'), "require('fs').writeFileSync('../started', '')\nsetTimeout(() => {}, 60_000)\n")
+  git('add', '.')
+  git('commit', '-qm', 'checks')
+  return { cwd, head: git('rev-parse', 'HEAD'), team: { projectId: `id-${name}`, projectPath: `/projects/${name}` } }
+}
+
+const receipts = async (projectId: string) => (await import('../../src/main/journal')).read().filter((e) => e.kind === 'check' && e.detail?.projectId === projectId)
+
+test('a passing check leaves one receipt: what ran, on which commit, and how it went', async () => {
+  const { observeCheck } = await import('../../src/main/live')
+  const { cwd, head, team } = checkedRepo('pass')
+  const run = await observeCheck(team, cwd, 'node pass.js', head)
+  assert.match(run.tail ?? '', new RegExp(MARKER), 'the run itself still carries its output')
+  const all = await receipts(team.projectId)
+  assert.equal(all.length, 1)
+  const { at, project, text, detail } = all[0]!
+  assert.equal(at, run.at)
+  assert.equal(project, team.projectPath, 'the project as every other entry names it')
+  const { ms, withheld, ...rest } = detail as { ms: number; withheld: string[] }
+  assert.deepEqual(rest, { projectId: team.projectId, command: 'node pass.js', cwd, head, code: 0, verdict: 'passed' })
+  assert.ok(ms > 0)
+  assert.deepEqual(withheld, run.withheld)
+  assert.ok(withheld.includes('GH_TOKEN'))
+  assert.ok(text.startsWith(`Check passed · node pass.js · ${head.slice(0, 7)} · `), text)
+  assert.match(text, / s · ran without \d+ variables?$/)
+})
+
+test('a failing check is a failed receipt, and nothing it printed is in the journal', async () => {
+  const { observeCheck } = await import('../../src/main/live')
+  const { cwd, head, team } = checkedRepo('fail')
+  const run = await observeCheck(team, cwd, 'node fail.js', head)
+  assert.match(run.tail ?? '', new RegExp(MARKER))
+  const all = await receipts(team.projectId)
+  assert.deepEqual(all.map((e) => [e.detail?.verdict, e.detail?.code]), [['failed', 3]])
+  const dir = path.join(sandbox, 'home', 'journal')
+  const written = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('')
+  assert.ok(written.includes(head), 'the file the receipts are in')
+  assert.ok(!written.includes(MARKER))
+  assert.ok(!written.includes('gh-value-1'), 'nor the value of a variable it ran without')
+})
+
+test('a check of a worktree with uncommitted work is unverified, whatever it exits with', async () => {
+  const { observeCheck } = await import('../../src/main/live')
+  const { cwd, head, team } = checkedRepo('dirty')
+  fs.writeFileSync(path.join(cwd, 'stray.txt'), 'x')
+  await observeCheck(team, cwd, 'node pass.js', head)
+  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.code, e.detail?.head]), [['unverified', 0, head]])
+})
+
+test('a stopped check has no exit code, and is neither a pass nor a failure', async () => {
+  const { observeCheck } = await import('../../src/main/live')
+  const { cwd, head, team } = checkedRepo('stop')
+  const started = path.join(sandbox, 'trees', 'started')
+  const ac = new AbortController()
+  const p = observeCheck(team, cwd, 'node wait.js', head, ac.signal)
+  for (let i = 0; i < 200 && !fs.existsSync(started); i++) await new Promise((r) => setTimeout(r, 50))
+  ac.abort()
+  assert.ok(fs.existsSync(started), 'it was running when it was stopped')
+  await p
+  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.code]), [['unverified', null]])
+})
+
+test('the charter’s check, run for a team, leaves one receipt too', async () => {
+  const { runCheck, startLive, stopLive } = await import('../../src/main/live')
+  const { emptyFleet } = await import('../../src/shared/fleet')
+  const { cwd, head, team } = checkedRepo('charter')
+  const s = emptyFleet(team.projectId, team.projectPath)
+  s.charter = coerceCharter({ understood: 'u', doneWhen: 'node pass.js' }, 'r')
+  s.members = { lead: { id: 'lead', role: 'lead', name: 'Lead', agentId: 'claude', projectId: team.projectId, cwd, branch: 'fleet/x', status: 'working', createdAt: 0 } }
+  const ctx = { ptys: { status: () => 'working', lastOutput: () => null } } as unknown as import('../../src/main/context').MainContext
+  startLive({ ctx, teams: () => [], changed: () => {}, trees: path.join(sandbox, 'trees') })
+  try {
+    await runCheck(s, 'user')
+  } finally {
+    stopLive()
+  }
+  assert.equal(s.check?.runs.length, 1)
+  assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.head]), [['passed', head]])
+})
+
+test('how long a check took reads in seconds, then minutes', () => {
+  assert.equal(duration(400), '<1 s')
+  assert.equal(duration(41_300), '41 s')
+  assert.equal(duration(59_700), '1 min')
+  assert.equal(duration(125_000), '2 min 5 s')
 })

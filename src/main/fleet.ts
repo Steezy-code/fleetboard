@@ -1392,7 +1392,7 @@ export async function register(c: MainContext) {
     const controller = new AbortController()
     verifications.set(projectId, controller)
     try {
-      const run = await observeCheck(lead.cwd, command, head, controller.signal)
+      const run = await observeCheck(s, lead.cwd, command, head, controller.signal)
       if (controller.signal.aborted || s.ready !== ready) throw new Error('The Ready card changed during the check; look again')
       ready.evidence = { command, run }
       changed(s)
