@@ -44,7 +44,7 @@ npm run test:linux # on Windows: the Linux unit + e2e suites in a container (nee
 
 Grab **Fleetboard-Setup-<version>.exe** from the [Releases](https://github.com/Steezy-code/fleetboard/releases) page and run it. It installs for your user only, with Start-menu and desktop shortcuts. The installer isn't code-signed, so SmartScreen may warn: **More info → Run anyway**. Each release carries `SHA256SUMS.txt`; `Get-FileHash Fleetboard-Setup-<version>.exe` should print the same hash.
 
-Releases after v0.2.1 also carry a build attestation, which shows the installer was built by this repository's own GitHub Actions: `gh attestation verify Fleetboard-Setup-<version>.exe --repo Steezy-code/fleetboard`.
+Releases after v0.2.1 also carry a build attestation, which shows the installer was built by this repository's own GitHub Actions: `gh attestation verify Fleetboard-Setup-<version>.exe --repo Steezy-code/fleetboard --signer-workflow Steezy-code/fleetboard/.github/workflows/release.yml`.
 
 Then install your agent CLIs in Windows as usual (Claude Code, Codex, Gemini…) and sign in to each once in a terminal. Fleetboard finds them on your PATH, including ones npm installed as `.cmd` wrappers. Git for Windows and the GitHub CLI (`gh`) are needed for teams, the git card and the CI watcher.
 
