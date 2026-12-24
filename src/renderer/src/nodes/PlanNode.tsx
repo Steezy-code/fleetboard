@@ -2,10 +2,10 @@ import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, Te
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
 import { useApp } from '../state/store'
-import { invoke, request } from '../lib/api'
+import { fb, invoke, request } from '../lib/api'
 import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
-import type { FleetState } from '@shared/fleet'
+import { overlapLines, overlaps, planClaims, type FleetState } from '@shared/fleet'
 
 const ICON = {
   todo: <Circle size={13} className="pl-todo" />,
@@ -82,6 +82,7 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const now = useNow()
   // the job's own clock runs from the Lead's start to the Ready card, against the charter's estimate
   const job: Timed | null = lead ? { startedAt: lead.createdAt, endedAt: fleet?.ready?.leadId === lead.id ? fleet.ready.at : undefined, estimate: fleet?.charter?.estimate } : null
+  const shared = overlapLines(overlaps(planClaims(tasks, fleet?.members ?? {}), fb.platform))
   const ranWithout = withheldLine(fleet?.check?.runs.at(-1))
   return (
     <div className="plan-body scrollable">
@@ -96,6 +97,16 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
       {tasks.length > 0 && (
         <div className="plan-progress">
           <div style={{ width: `${(done / tasks.length) * 100}%` }} />
+        </div>
+      )}
+      {shared.length > 0 && (
+        <div className="plan-overlap" title="Work on the same file can conflict when it is merged">
+          <TriangleAlert size={12} />
+          <div>
+            {shared.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </div>
         </div>
       )}
       <div className="plan-list">

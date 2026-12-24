@@ -117,6 +117,17 @@
 .plan-time.over {
   color: var(--warn);
 }
+.plan-overlap {
+  display: flex;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+.plan-overlap svg {
+  flex: none;
+  margin-top: 2px;
+}
 .plan-check {
   display: flex;
   align-items: center;
