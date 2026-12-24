@@ -174,8 +174,10 @@ test('text Windows could change on the way to a .cmd is refused, whole, before a
   launch(agent, [Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('').replace(/[%!]/g, '') + '\t'], process.env)
 })
 
-test('a .cmd in a folder named in any language still starts; one with a % or ! in its path does not', windows, () => {
-  const home = path.join(dir, 'Jos\u00E9 \u4F60')
+const PATH_REFUSED = /^Error: (.+) starts through a \.cmd file whose path has a character Windows could change on the way\. Move or reinstall \1 into a folder named with plain letters and digits to run it from here\.$/
+
+test('a .cmd in a folder named with letters of any language still starts', windows, () => {
+  const home = path.join(dir, 'Jos\u00E9 \u4F60 (x86) #1 & co')
   fs.mkdirSync(home)
   const tool = path.join(home, 'tool.cmd')
   fs.copyFileSync(agent, tool)
@@ -183,8 +185,58 @@ test('a .cmd in a folder named in any language still starts; one with a % or ! i
   const l = launch(tool, ['--version'], process.env)
   assert.equal(spawnSync(l.file, l.args, { cwd: dir, env: process.env, ...launchOptions(l) }).status, 0)
   assert.equal(fs.readFileSync(seen, 'utf8').trim(), '--version')
-  for (const bad of ['100%', 'hi!']) assert.throws(() => launch(path.join(dir, bad, 'agent.cmd'), [], process.env), /^Error: agent starts through a \.cmd file whose path has a % or !, which Windows could change on the way\. Install it in another folder to run it from here\.$/)
 })
+
+test('a .cmd whose path has a character Windows could change is refused; a program or an npm wrapper there is not', windows, () => {
+  const refused = [
+    '100%', 'hi!', 'a\tb', '\x7f',
+    // what a console codepage turns into a double quote, > & | or a line break, or splits a path at
+    '\u201F', '\u201Cb\u201D', '\u203A', '\uFF06', '\uFF5C', '\u2223', '\u25D9', '\u0085', '\u180E',
+    // the same among what Unicode calls letters and marks: \u01C3 becomes !, the others a double quote
+    '\u01C3', '\u02B9', '\u02BA', 'u\u0308', '\u030E',
+    // and whatever else is not a letter or a digit
+    '\u2019', '\u00A0', '\u{1F916}', '\uD83E',
+    // a long path is checked as quickly as a short one
+    'a'.repeat(200) + '\u201F'
+  ]
+  for (const bad of refused) {
+    for (const file of [path.join(dir, 'a' + bad + 'b', 'agent.cmd'), path.join(dir, 'agent' + bad + '.cmd')]) assert.throws(() => launch(file, ['--version'], process.env), PATH_REFUSED, JSON.stringify(bad))
+    const exe = path.join(dir, 'a' + bad + 'b', 'agent.exe')
+    assert.deepEqual(launch(exe, ['--version'], process.env), { file: exe, args: ['--version'] }, JSON.stringify(bad))
+  }
+  // an npm wrapper is not run by cmd.exe, so its folder may have any name
+  const odd = path.join(dir, 'a\u201F & b\u203A')
+  fs.mkdirSync(path.join(odd, 'pkg'), { recursive: true })
+  fs.writeFileSync(path.join(odd, 'pkg', 'cli.js'), '')
+  fs.writeFileSync(path.join(odd, 'tool.cmd'), nodeShim('pkg\\cli.js'))
+  assert.equal(launch(path.join(odd, 'tool.cmd'), ['--version'], process.env).args[0], path.join(odd, 'pkg', 'cli.js'))
+})
+
+// These wrappers print their own path and read it back: the console's codepage makes a double quote of the
+// curly one and > of the angle, and cmd.exe then runs what follows the &. (`ver` prints the Windows version.)
+for (const [folder, body] of [
+  ['a\u201F & ver\u203APWNED.txt & rem x', `for /f "delims=" %%a in ('echo "%~f0"') do cmd /d /c echo %%a`],
+  ['a\u201Cb\u201D & ver\u203APWNED.txt & rem x', `for /f "delims=" %%a in ('dir /b /s "%~dp0o.cmd"') do cmd /d /c "%%a"`]
+])
+  test(`a .cmd in a folder named ${folder} is refused, and nothing is started`, windows, () => {
+    const work = fs.mkdtempSync(path.join(dir, 'named-'))
+    const tool = path.join(work, folder, 'tool.cmd')
+    fs.mkdirSync(path.dirname(tool))
+    fs.writeFileSync(tool, `@echo off\r\n${body}\r\n`)
+    fs.writeFileSync(path.join(work, folder, 'o.cmd'), '@echo off\r\n')
+    let started = false
+    let refusal: unknown
+    try {
+      const l = launch(tool, ['--version'], process.env)
+      started = true
+      spawnSync(l.file, l.args, { cwd: work, env: process.env, ...launchOptions(l) })
+    } catch (e) {
+      refusal = e
+    }
+    assert.ok(!fs.existsSync(path.join(work, 'PWNED.txt')), 'the folder name ran as a command')
+    assert.equal(started, false)
+    assert.match(String(refusal), PATH_REFUSED)
+  })
 
 test('any other launch takes such text as it is', () => {
   const text = ['100% of %PATH%!', 'one\ntwo', '\u201Cquoted\u201D']

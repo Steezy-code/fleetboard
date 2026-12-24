@@ -118,7 +118,8 @@ export function shimTarget(cmdFile: string): { file: string; node: boolean } | n
  * literal quote both by cmd and by the C runtime that parses argv on the other side.
  *
  * Not neutralised: % and ! inside quotes, a line break, and what a codepage makes of anything outside
- * ASCII, which no quoting protects on a command line. launch() refuses text that has one (PLAIN).
+ * ASCII, which no quoting protects on a command line. launch() refuses text that has one (PLAIN), and
+ * a batch file whose own path has one (PLAIN_PATH).
  */
 export function cmdQuote(arg: string): string {
   if (arg && !/[^\x21-\x7e]|["&|<>^%(),;=!]/.test(arg)) return arg
@@ -145,8 +146,8 @@ export function launch(file: string, args: string[], env: Record<string, string 
   }
   const ext = path.extname(file).toLowerCase()
   const name = path.basename(file, path.extname(file))
-  // its own path may be in any language: a user folder like C:\Users\José must not stop even --version
-  if (/[%!\r\n\0]/.test(file)) throw new Error(`${name} starts through a ${ext} file whose path has a % or !, which Windows could change on the way. Install it in another folder to run it from here.`)
+  if (!PLAIN_PATH.test(file))
+    throw new Error(`${name} starts through a ${ext} file whose path has a character Windows could change on the way. Move or reinstall ${name} into a folder named with plain letters and digits to run it from here.`)
   if (!args.every((a) => PLAIN.test(a)))
     throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
   const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
@@ -166,6 +167,20 @@ export function launch(file: string, args: string[], env: Record<string, string 
  * ends the quoting, and what follows can run as a command.
  */
 const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
+
+/**
+ * The batch file's own path may be in any language, so that a user folder like C:\Users\José does not stop
+ * even --version: printable ASCII without % and !, and outside ASCII only letters and digits (Unicode's
+ * Lu, Ll, Lt, Lo and Nd).
+ *
+ * The rest is refused because a batch file can print its own path and read it back (`for /f` over
+ * `echo "%~f0"` or `dir /b /s`), and that goes through the console's codepage like any other text: a
+ * folder named `a‟ & ver›x.txt & rem` came back as `a" & ver>x.txt & rem` and ran. Punctuation, symbols,
+ * spaces and controls outside ASCII are where the codepages put such characters; combining marks and
+ * modifier letters hold more of them (U+0308 and U+02BA become a double quote), so a letter written with
+ * a separate accent is refused too. U+01C3 is a letter that becomes !.
+ */
+const PLAIN_PATH = /^(?:(?![%!\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
 export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || /cmd\.exe$/i.test(l.file)) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
