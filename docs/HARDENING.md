@@ -14,6 +14,14 @@ Checks can execute repository code, which agents may just have edited, so they r
 
 Claude Code, Codex and Gemini are labeled **Integrated**, with teams, prompt detection, native sessions, local usage, and read-only planning. Other catalog entries are **Terminal only**; launching a CLI does not claim validated orchestration. Shell has a separate label. These tiers describe Fleetboard's integration, not a guarantee that every installed CLI version is compatible. Existing recorded-session, flag and real-CLI tests remain the compatibility checks.
 
+## Team tokens
+
+Each team member calls the fleet server with a token of its own. For Claude Code, Codex and Gemini it is only in that console's environment: Claude's config file and Gemini's settings hold `${FB_MCP_TOKEN}`, which the CLI expands as it starts, and Codex is given the variable's name. For Gemini this rests on reading the published source of Gemini CLI 0.74.1; the real-CLI team test (`test/e2e/real/gemini-team.test.ts`) has not been run since the change.
+
+Antigravity and Freebuff members still have the token in their own profile file under `agent-profiles/` (readable by the user only), because neither documents expanding variables in MCP headers.
+
+This narrows who can pick up another member's token. It is not isolation: a process of the same user may be able to read another process's environment, and commands an agent runs may inherit its console's.
+
 ## First team
 
 The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places.

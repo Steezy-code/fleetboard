@@ -155,8 +155,9 @@ src/renderer/src/
   and `pty:tail` (rendered text, not the raw stream). Answer a question with `pty:answer` (it re-reads the
   live screen and refuses if the question changed); never type option digits blindly.
 - **Local HTTP servers** take a per-run secret (hooks: in the URL, from the console's environment; fleet
-  MCP: a bearer token in the console's environment for Claude and Codex — Claude's 0600 config file names
-  the variable — and in its own settings file for Gemini; never on a command line) and
+  MCP: a bearer token in the console's environment for Claude, Codex and Gemini — Claude's 0600 config file
+  and Gemini's settings name the variable — and in its own profile file for Antigravity and Freebuff; never
+  on a command line) and
   check requests with `refuse()` (no browser Origin, Host must be 127.0.0.1/localhost). A fleet tool call is
   then checked against the caller's **role**: `tools/list` only decides what a member is told about.
 - **IPC is typed through `IpcContract`** (`shared/ipc-contract.ts`) and called with `request()`. The older

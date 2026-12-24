@@ -38,7 +38,10 @@ export function parseJsonc(text: string): unknown {
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-/** The home a team console's Gemini CLI runs under (GEMINI_CLI_HOME), with the fleet server in its settings. */
+/**
+ * The home a team console's Gemini CLI runs under (GEMINI_CLI_HOME), with the fleet server in its settings.
+ * The member's token is not written there: the caller puts it in the console's environment as FB_MCP_TOKEN.
+ */
 export function geminiTeamHome(memberId: string, server: { url: string; token: string }, env: Record<string, string | undefined>): string {
   const real = realGeminiDir(env)
   const home = path.join(dirs.root, 'gemini-homes', memberId.replace(/[^\w-]/g, '_'))
@@ -69,8 +72,12 @@ export function geminiTeamHome(memberId: string, server: { url: string; token: s
   }
   settings.mcpServers = {
     ...(isObj(settings.mcpServers) ? settings.mcpServers : {}),
-    // its own server: its tools never ask the user (Claude Code: --allowedTools mcp__fleet)
-    fleet: { httpUrl: server.url, headers: { Authorization: `Bearer ${server.token}` }, trust: true, timeout: 600_000 }
+    // its own server: its tools never ask the user (Claude Code: --allowedTools mcp__fleet).
+    // The header names the variable, as Claude Code's config does. Gemini CLI expands ${VAR} in every
+    // string of settings.json as it loads it, and writes the unexpanded text back when it saves (read in
+    // the published source of @google/gemini-cli 0.74.1: resolveSettings → resolveEnvVarsInObject;
+    // test/e2e/real/gemini-team.test.ts checks it against the real CLI).
+    fleet: { httpUrl: server.url, headers: { Authorization: 'Bearer ${FB_MCP_TOKEN}' }, trust: true, timeout: 600_000 }
   }
   writeJsonAtomic(path.join(dot, 'settings.json'), settings, 0o600)
   return home

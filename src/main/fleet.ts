@@ -412,6 +412,8 @@ export function fleetLaunch(req: PtySpawnRequest, loginEnvFor: Record<string, st
   if (m.agentId === 'gemini') {
     // Gemini takes MCP servers only from settings: a home of its own with the fleet server added
     env.GEMINI_CLI_HOME = geminiTeamHome(m.id, { url, token: memberToken(m.id) }, loginEnvFor)
+    // its settings name the variable, as Claude's config does: the token is only in the environment
+    env.FB_MCP_TOKEN = memberToken(m.id)
     const args: string[] = []
     if (m.role === 'worker') args.push(...(agentById('gemini')?.editsArgs ?? []))
     // its worktree is a new folder: trusted for this session when the user trusts the project itself
