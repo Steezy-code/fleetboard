@@ -1,7 +1,7 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pairs } from '@shared/seq'
 import { dayKey } from '@shared/time'
 import type { MainContext } from './context'
 import { dirs, readJson, writeJsonAtomic } from './paths'
@@ -15,6 +15,7 @@ import { userEnv } from './env'
 // Parsed results are cached per file by mtime + size (memory and ~/.fleetboard/usage-cache.json). The
 // .jsonl logs only grow: a changed one is read from where the last read stopped, in bounded chunks, so a
 // long session's log is not read again in full every minute (or skipped, past what a string can hold).
+// Events older than any window looks back are folded into totals per day and model as the cache is saved.
 
 export type UsageAgent = 'claude' | 'codex' | 'gemini'
 export const USAGE_AGENTS: UsageAgent[] = ['claude', 'codex', 'gemini']
@@ -82,19 +83,34 @@ export interface Parsed {
   state?: Record<string, any>
 }
 
-interface FileEntry extends Parsed {
+/** the four counts of an event, summed: input, output, cacheCreate, cacheRead */
+type Counts = [input: number, output: number, cacheCreate: number, cacheRead: number]
+/** a stretch of a session with no pause of IDLE or more: its first and last event */
+type Run = [start: number, end: number]
+
+export interface FileEntry extends Parsed {
   agent: UsageAgent
   mtime: number
   size: number
   /** bytes of the file read so far (whole lines), and a fingerprint of the bytes just before it */
   offset?: number
   fp?: string
+  /** old events, folded (see fold): totals per local day (YYYY-MM-DD) and model */
+  daily?: Record<string, Record<string, Counts>>
+  /** what those totals no longer say: which messages are in them, hashed (another log may repeat them) */
+  ids?: string[]
+  /** and when each session was active */
+  runs?: Record<string, Run[]>
 }
 
 const CACHE_FILE = path.join(dirs.root, 'usage-cache.json')
-const CACHE_VERSION = 4
+const CACHE_VERSION = 5
 const HOUR = 3600_000
 const DAY = 24 * HOUR
+/** a session's active time leaves out pauses this long */
+const IDLE = 30 * 60_000
+/** how long an event is kept as it is: the week estimate looks back five weeks to find where its window opened */
+const KEEP = 35 * DAY
 
 let cache = new Map<string, FileEntry>()
 let cacheLoaded = false
@@ -118,7 +134,7 @@ function touched() {
   cacheDirty = true
   generation++
 }
-/** bumped on every change to the cache: eventsOf answers from its last list until it moves */
+/** bumped on every change to the cache: logOf answers from its last list until it moves */
 let generation = 0
 let savedAt = 0
 let saveTimer: NodeJS.Timeout | null = null
@@ -126,8 +142,96 @@ let saveTimer: NodeJS.Timeout | null = null
 const SAVE_EVERY_MS = 5 * 60_000
 
 /**
- * Write the cache, at most every few minutes. It holds every event of every log, rewritten whole and
- * synchronously; after each scan that found something new — every minute while an agent works — that
+ * What tells a message apart in every log that holds it (a resumed session's log repeats its history),
+ * or null for an event that is only ever itself.
+ */
+const messageId = (agent: UsageAgent, e: Ev) => ((agent === 'claude' && e[7] !== ':') || (agent === 'gemini' && e[7].startsWith('gm:')) ? e[7] : null)
+
+const hashes = new WeakMap<Ev, string>()
+/** 66 bits of a message id: an id is as long as the rest of an event, and only ever compared */
+function hashOf(e: Ev): string {
+  let h = hashes.get(e)
+  if (h === undefined) hashes.set(e, (h = createHash('sha1').update(e[7]).digest('base64').slice(0, 11)))
+  return h
+}
+
+/** Runs in order, those less than IDLE apart as one: the same runs whichever way the events were split up. */
+function joinRuns(runs: Run[]): Run[] {
+  const out: Run[] = []
+  for (const [start, end] of runs.toSorted((a, b) => a[0] - b[0])) {
+    const last = out.at(-1)
+    if (last && start - last[1] < IDLE) last[1] = Math.max(last[1], end)
+    else out.push([start, end])
+  }
+  return out
+}
+
+/**
+ * Move a log's events older than KEEP into its daily totals. Nothing shown needs them one by one any
+ * more, except for three things kept next to the totals: which messages they were, when their sessions
+ * were active, and (the ends of those runs) when the agent was first and last used.
+ *
+ * `taken`: messages that other logs have folded. A copy of one stays an event, which is skipped while
+ * the other log is there and counts once it is not; inside a sum it could not be told apart.
+ */
+export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>): FileEntry {
+  const cut = now - KEEP
+  if (!entry.events.some((e) => e[0] < cut)) return entry
+  const own = new Set(entry.ids)
+  const daily = new Map(Object.entries(entry.daily ?? {}).map(([day, models]) => [day, new Map(Object.entries(models))]))
+  const runs = new Map(Object.entries(entry.runs ?? {}).map(([session, r]) => [session, [...r]]))
+  const events: Ev[] = []
+  for (const e of entry.events) {
+    if (e[0] >= cut) {
+      events.push(e)
+      continue
+    }
+    if (messageId(entry.agent, e) !== null) {
+      const id = hashOf(e)
+      if (own.has(id)) continue
+      if (taken?.has(id)) {
+        events.push(e)
+        continue
+      }
+      own.add(id)
+    }
+    const day = dayKey(e[0])
+    let models = daily.get(day)
+    if (!models) daily.set(day, (models = new Map()))
+    const model = entry.models[e[1]] ?? 'unknown'
+    const n = models.get(model) ?? [0, 0, 0, 0]
+    models.set(model, [n[0] + e[2], n[1] + e[3], n[2] + e[4], n[3] + e[5]])
+    const session = entry.sessions[e[6]] ?? ''
+    const active = runs.get(session)
+    if (active) active.push([e[0], e[0]])
+    else runs.set(session, [[e[0], e[0]]])
+  }
+  return {
+    ...entry,
+    events,
+    daily: Object.fromEntries([...daily].map(([day, models]) => [day, Object.fromEntries(models)])),
+    ids: [...own],
+    runs: Object.fromEntries([...runs].map(([session, r]) => [session, joinRuns(r)]))
+  }
+}
+
+/** Fold every log of the cache, in its order: the first to hold a message is the one that counts it. */
+function foldCache() {
+  const taken = new Set<string>()
+  for (const f of cache.values()) for (const id of f.ids ?? []) taken.add(id)
+  const now = Date.now()
+  for (const [file, f] of cache) {
+    const folded = fold(f, now, taken)
+    if (folded === f) continue
+    cache.set(file, folded)
+    for (const id of folded.ids ?? []) taken.add(id)
+  }
+  generation++
+}
+
+/**
+ * Write the cache, at most every few minutes. It holds every recent event of every log, rewritten whole
+ * and synchronously; after each scan that found something new — every minute while an agent works — that
  * was a stall on the thread carrying the consoles' output, growing with the user's history.
  */
 function saveCache() {
@@ -144,6 +248,7 @@ function saveCache() {
   savedAt = Date.now()
   cacheDirty = false
   try {
+    foldCache()
     // not pretty-printed: every event is an array of eight numbers, and one-per-line makes this file
     // roughly ten times bigger — it is rewritten whole on every scan, on the thread pumping the PTYs
     writeJsonAtomic(CACHE_FILE, { v: CACHE_VERSION, files: Object.fromEntries(cache) }, undefined, { pretty: false })
@@ -492,6 +597,7 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
     const size = (await fh.stat()).size
     let offset = 0
     let parsed: Parsed | undefined
+    let folded: Pick<FileEntry, 'daily' | 'ids' | 'runs'> = {}
     if (cached?.agent === f.agent && cached.offset !== undefined && cached.fp !== undefined && cached.offset <= size) {
       const from = Math.max(0, cached.offset - FP_BYTES)
       const before = Buffer.alloc(cached.offset - from)
@@ -500,6 +606,7 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
         offset = cached.offset
         // copies: a read that fails midway must leave the cached entry as it was
         parsed = { models: [...cached.models], sessions: [...cached.sessions], events: [...cached.events], state: cached.state && { ...cached.state } }
+        folded = { daily: cached.daily, ids: cached.ids, runs: cached.runs }
       }
     }
     parsed ??= parse('', f.file)
@@ -528,7 +635,7 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
     const before = Buffer.alloc(offset - from)
     await fh.read(before, 0, before.length, from)
     // the size read: a change after it is seen by the next scan
-    return { agent: f.agent, mtime: f.mtime, size: f.size, ...parsed, offset, fp: fingerprint(before) }
+    return { agent: f.agent, mtime: f.mtime, size: f.size, ...parsed, ...folded, offset, fp: fingerprint(before) }
   } finally {
     await fh.close()
   }
@@ -537,13 +644,14 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
 // ---------- aggregation ----------
 
 const zero = (): Tot => ({ input: 0, output: 0, cacheCreate: 0, cacheRead: 0, total: 0 })
-const add = (t: Tot, e: Ev) => {
-  t.input += e[2]
-  t.output += e[3]
-  t.cacheCreate += e[4]
-  t.cacheRead += e[5]
-  t.total += e[2] + e[3] + e[4] + e[5]
+const addCounts = (t: Tot, [input, output, cacheCreate, cacheRead]: Counts) => {
+  t.input += input
+  t.output += output
+  t.cacheCreate += cacheCreate
+  t.cacheRead += cacheRead
+  t.total += input + output + cacheCreate + cacheRead
 }
+const add = (t: Tot, e: Ev) => addCounts(t, [e[2], e[3], e[4], e[5]])
 const startOfDay = (t: number) => {
   const d = new Date(t)
   d.setHours(0, 0, 0, 0)
@@ -568,50 +676,91 @@ interface FlatEv {
   e: Ev
 }
 
-const flat = new Map<UsageAgent, { generation: number; events: FlatEv[] }>()
+/** what an agent's logs hold: the events still kept one by one, and what the older ones were folded into */
+interface AgentLog {
+  events: FlatEv[]
+  daily: { day: string; model: string; n: Counts }[]
+  runs: { session: string; run: Run }[]
+}
+
+const flat = new Map<UsageAgent, { generation: number; log: AgentLog }>()
 
 /**
  * All events of one agent across files, deduplicated (resumed sessions repeat history), oldest first.
  * Built once per change to the cache: limits() asked for it per agent on every poll, each time a
  * flat copy and a sort of everything the user had ever run.
  */
-function eventsOf(agent: UsageAgent): FlatEv[] {
+function logOf(agent: UsageAgent): AgentLog {
   const known = flat.get(agent)
-  if (known && known.generation === generation) return known.events
-  const events = buildEvents(agent)
-  flat.set(agent, { generation, events })
-  return events
+  if (known && known.generation === generation) return known.log
+  const log = buildLog(agent)
+  flat.set(agent, { generation, log })
+  return log
 }
 
-function buildEvents(agent: UsageAgent): FlatEv[] {
+/** Whether an event is the first of its message, given the logs it is counted with: a folded one was before it. */
+function firstOf(files: Iterable<FileEntry>) {
+  const folded = new Set<string>()
+  for (const f of files) for (const id of f.ids ?? []) folded.add(id)
   const seen = new Set<string>()
+  return (agent: UsageAgent, e: Ev) => {
+    const id = messageId(agent, e)
+    if (id === null) return true
+    if (seen.has(id) || (folded.size > 0 && folded.has(hashOf(e)))) return false
+    seen.add(id)
+    return true
+  }
+}
+
+function buildLog(agent: UsageAgent): AgentLog {
+  const files = [...cache].filter(([, f]) => f.agent === agent)
+  const first = firstOf(files.map(([, f]) => f))
   const out: FlatEv[] = []
-  for (const [file, f] of cache) {
-    if (f.agent !== agent) continue
+  const daily: AgentLog['daily'] = []
+  const runs: AgentLog['runs'] = []
+  for (const [file, f] of files) {
+    for (const [day, models] of Object.entries(f.daily ?? {})) for (const [model, n] of Object.entries(models)) daily.push({ day, model, n })
+    for (const [session, list] of Object.entries(f.runs ?? {})) for (const run of list) runs.push({ session, run })
     for (const e of f.events) {
-      const id = e[7]
-      if ((agent === 'claude' && id !== ':') || (agent === 'gemini' && id.startsWith('gm:'))) {
-        if (seen.has(id)) continue
-        seen.add(id)
-      }
+      if (!first(agent, e)) continue
       out.push({ t: e[0], model: f.models[e[1]] ?? 'unknown', session: f.sessions[e[6]] ?? file, e })
     }
   }
   out.sort((a, b) => a.t - b.t)
-  return out
+  daily.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+  return { events: out, daily, runs }
 }
 
-function agentUsage(agent: UsageAgent, evs: FlatEv[]): AgentUsage {
+/** when an agent was last used, folded events included */
+const lastSeenOf = (log: AgentLog) => log.runs.reduce<number | null>((t, { run }) => (t === null || run[1] > t ? run[1] : t), log.events.at(-1)?.t ?? null)
+
+function agentUsage(agent: UsageAgent, log: AgentLog): AgentUsage {
   const lifetime = zero()
   const last30 = zero()
   const cut30 = startOfDay(Date.now()) - 29 * DAY
   const models = new Map<string, { lifetime: Tot; last30: Tot }>()
   const daily = new Map<string, number>()
-  const sessions = new Map<string, number[]>()
-  for (const x of evs) {
+  const sessions = new Map<string, Run[]>()
+  const modelOf = (model: string) => {
+    let m = models.get(model)
+    if (!m) models.set(model, (m = { lifetime: zero(), last30: zero() }))
+    return m
+  }
+  const active = (session: string, run: Run) => {
+    const known = sessions.get(session)
+    if (known) known.push(run)
+    else sessions.set(session, [run])
+  }
+  // what was folded is older than the last 30 days, so it counts towards the all-time figures only
+  for (const { day, model, n } of log.daily) {
+    addCounts(lifetime, n)
+    addCounts(modelOf(model).lifetime, n)
+    daily.set(day, (daily.get(day) ?? 0) + n[0] + n[1] + n[2] + n[3])
+  }
+  for (const { session, run } of log.runs) active(session, run)
+  for (const x of log.events) {
     add(lifetime, x.e)
-    let m = models.get(x.model)
-    if (!m) models.set(x.model, (m = { lifetime: zero(), last30: zero() }))
+    const m = modelOf(x.model)
     add(m.lifetime, x.e)
     if (x.t >= cut30) {
       add(last30, x.e)
@@ -619,16 +768,14 @@ function agentUsage(agent: UsageAgent, evs: FlatEv[]): AgentUsage {
     }
     const k = dayKey(x.t)
     daily.set(k, (daily.get(k) ?? 0) + x.e[2] + x.e[3] + x.e[4] + x.e[5])
-    let s = sessions.get(x.session)
-    if (!s) sessions.set(x.session, (s = []))
-    s.push(x.t)
+    active(x.session, [x.t, x.t])
   }
   const byModel = [...models.entries()]
     .map(([model, v]) => ({ model, ...v }))
     .sort((a, b) => b.lifetime.total - a.lifetime.total)
 
   let peakDay: AgentUsage['peakDay'] = null
-  for (const [date, total] of daily) if (!peakDay || total > peakDay.total) peakDay = { date, total }
+  for (const [date, total] of [...daily].sort(([a], [b]) => (a < b ? -1 : 1))) if (!peakDay || total > peakDay.total) peakDay = { date, total }
 
   // streaks over calendar days
   const activeKeys = new Set(daily.keys())
@@ -652,17 +799,15 @@ function agentUsage(agent: UsageAgent, evs: FlatEv[]): AgentUsage {
     }
   }
 
-  // longest session: active time, ignoring idle gaps over 30 minutes
-  let longestSession: AgentUsage['longestSession'] = null
-  for (const times of sessions.values()) {
-    const started = times[0]
-    if (started === undefined) continue
-    let ms = 0
-    for (const [a, b] of pairs(times)) {
-      const gap = b - a
-      if (gap < 30 * 60_000) ms += gap
-    }
-    if (!longestSession || ms > longestSession.ms) longestSession = { ms, date: dayKey(started) }
+  // longest session: active time, ignoring idle gaps over 30 minutes; of equals, the first
+  let longest: { ms: number; started: number } | null = null
+  let firstSeen: number | null = null
+  for (const list of sessions.values()) {
+    const runs = joinRuns(list)
+    const started = runs[0]![0]
+    const ms = runs.reduce((sum, [start, end]) => sum + end - start, 0)
+    if (!longest || ms > longest.ms || (ms === longest.ms && started < longest.started)) longest = { ms, started }
+    firstSeen = Math.min(firstSeen ?? started, started)
   }
 
   const heatmap = dayRange(364).map((date) => ({ date, total: daily.get(date) ?? 0 }))
@@ -677,11 +822,11 @@ function agentUsage(agent: UsageAgent, evs: FlatEv[]): AgentUsage {
     peakDay,
     currentStreak,
     longestStreak,
-    longestSession,
+    longestSession: longest && { ms: longest.ms, date: dayKey(longest.started) },
     favoriteModel: favorite?.model ?? null,
     heatmap,
-    firstSeen: evs[0]?.t ?? null,
-    lastSeen: evs[evs.length - 1]?.t ?? null,
+    firstSeen,
+    lastSeen: lastSeenOf(log),
     files
   }
 }
@@ -692,12 +837,19 @@ function buildReport(): UsageReport {
   const days = dayRange(90).map((date) => ({ date, claude: zero(), codex: zero(), gemini: zero() }))
   const dayIdx = new Map(days.map((d, i) => [d.date, i]))
   for (const a of USAGE_AGENTS) {
-    const evs = eventsOf(a)
-    agents[a] = agentUsage(a, evs)
-    for (const x of evs) {
-      const i = dayIdx.get(dayKey(x.t))
-      const day = i !== undefined ? days[i] : undefined
-      if (day) add(day[a], x.e)
+    const log = logOf(a)
+    agents[a] = agentUsage(a, log)
+    const tot = (key: string) => {
+      const i = dayIdx.get(key)
+      return i !== undefined ? days[i]?.[a] : undefined
+    }
+    for (const { day, n } of log.daily) {
+      const t = tot(day)
+      if (t) addCounts(t, n)
+    }
+    for (const x of log.events) {
+      const t = tot(dayKey(x.t))
+      if (t) add(t, x.e)
     }
   }
   report = { generatedAt: Date.now(), agents, days, roots: roots() }
@@ -742,13 +894,13 @@ function windowOf(evs: FlatEv[], span: number): UsageWindow {
 }
 
 function limits(agent: UsageAgent): UsageLimits {
-  const evs = eventsOf(agent)
+  const log = logOf(agent)
   return {
     agent,
     estimate: true,
-    session: windowOf(evs, 5 * HOUR),
-    week: windowOf(evs, 7 * DAY),
-    lastActivity: evs[evs.length - 1]?.t ?? null
+    session: windowOf(log.events, 5 * HOUR),
+    week: windowOf(log.events, 7 * DAY),
+    lastActivity: lastSeenOf(log)
   }
 }
 
@@ -785,17 +937,12 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
   const out: Record<string, Tot | null> = {}
   for (const cwd of cwds) {
     const files = byFolder.get(folderFor(cwd, [...byFolder.keys()]) ?? '') ?? []
-    const seen = new Set<string>()
+    // resumed sessions replay their history into a new file; count each message once
+    const first = firstOf(files)
     let tot: Tot | null = null
     for (const f of files) {
-      for (const e of f.events) {
-        // resumed sessions replay their history into a new file; count each message once
-        if (e[7] !== ':') {
-          if (seen.has(e[7])) continue
-          seen.add(e[7])
-        }
-        add((tot ??= zero()), e)
-      }
+      for (const models of Object.values(f.daily ?? {})) for (const n of Object.values(models)) addCounts((tot ??= zero()), n)
+      for (const e of f.events) if (first('claude', e)) add((tot ??= zero()), e)
     }
     out[cwd] = tot
   }
