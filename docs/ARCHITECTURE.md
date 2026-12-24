@@ -190,7 +190,9 @@ src/renderer/src/
   model API (test/support/mock-responses.ts), so no account is needed.
 - test/unit/agent-flags.test.ts checks every flag passed to Claude Code, Codex and Gemini CLI against the
   installed CLI's `--help` (skipped for a CLI that is not installed; `FLEETBOARD_CLI_PATH` adds places to
-  look). CLIs drop flags: run it after upgrading one.
+  look). CLIs drop flags: run it after upgrading one. It also fails when an installed one is newer than
+  `TESTED` (src/shared/capabilities.ts), the newest version any cast was recorded with (which screens is
+  noted there): re-record, then raise it.
 - test/e2e/leaks.test.ts opens and closes panels, consoles and workspaces over and over and checks that
   memory, DOM nodes, listeners and processes do not pile up.
 - **Invariant tests** encode rules a reviewer would otherwise have to remember. They read the source, so

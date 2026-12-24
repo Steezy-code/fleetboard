@@ -199,7 +199,8 @@ export interface AgentDef {
 export interface AgentAvailability {
   id: string
   path: string | null
-  version?: string
+  /** what its --version printed; null when it did not say. Absent for a CLI that is not installed */
+  version?: string | null
 }
 
 export interface PtySpawnRequest {

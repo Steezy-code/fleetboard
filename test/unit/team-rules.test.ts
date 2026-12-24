@@ -38,6 +38,8 @@ test('commandOf: the command itself, from each CLI that asks for one', async () 
   assert.equal(commandOf(await promptAt('gemini-session.cast', 'needs-you: shell approval')), 'touch made-by-gemini.txt')
   assert.equal(commandOf(await promptAt('codex-approval.cast', 'needs-you: command approval')), 'touch made-by-codex.txt')
   assert.equal(commandOf(await promptAt('codex-approval.cast', 'needs-you: command approval 2')), 'touch second.txt')
+  assert.equal(commandOf(await promptAt('codex-approval-0.166.cast', 'needs-you: command approval')), 'touch made-by-codex.txt')
+  assert.equal(commandOf(await promptAt('codex-approval-0.166.cast', 'needs-you: command approval 2')), 'touch second.txt')
 })
 
 test('commandOf: nothing for prompts that are not about a shell command', async () => {

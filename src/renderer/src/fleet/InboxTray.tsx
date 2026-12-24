@@ -16,6 +16,7 @@ import { billed, type Spent } from '@shared/spend'
 import { agentColor } from '../engine/consoles'
 import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
+import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
 import { ago, charterHead, cycleFront, frontItem, openConsole, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
@@ -108,7 +109,8 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const need = items.filter(blocks).length
   const Icon = iconOf(item)
   const tone = toneOf(item)
-  const dot = item.consoleId ? agentColor((allConsoles().find((c) => c.id === item.consoleId)?.data.agentId as string) ?? '') : undefined
+  const agentId = (item.consoleId && (allConsoles().find((c) => c.id === item.consoleId)?.data.agentId as string)) || ''
+  const dot = item.consoleId ? agentColor(agentId) : undefined
 
   return (
     <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
@@ -186,6 +188,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
                 .join(' · ')}
             </div>
           </div>
+          {item.kind === 'approval' && <VersionChip agentId={agentId} />}
           {item.consoleId && (
             <button className="icon-btn sm" title="Open the console full screen" onClick={() => openConsole(item.consoleId!)}>
               <Maximize2 size={13} />

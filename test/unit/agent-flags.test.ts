@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { findExecutable, launch, launchOptions, pathOf } from '../../src/main/platform'
 import { AGENTS } from '../../src/shared/agents'
+import { TESTED, versionState } from '../../src/shared/capabilities'
 
 // Found and started the way the app does it. On Windows npm puts an extensionless sh script beside the
 // .cmd: looking for the bare name picked that up, could not start it, and read its silence as the help.
@@ -58,5 +59,18 @@ for (const agent of AGENTS) {
         if (args[i].startsWith('-') && /^[a-z][\w-]*$/.test(args[i + 1]) && args[i + 1] !== 'x' && args.indexOf(args[i + 1]) > sub.length - 1)
           assert.ok(text.includes(args[i + 1]), `${agent.bin} ${args[i]}: no value ${args[i + 1]}`)
     }
+  })
+}
+
+// Prompt detection reads each CLI's screens, and an update can redraw them. A failure here is a reminder,
+// not a bug: record the new version (test/tools/record.mjs), see the casts pass, then raise TESTED.
+for (const id of Object.keys(TESTED)) {
+  const agent = AGENTS.find((a) => a.id === id)!
+  const bin = which(agent.bin)
+  test(`${agent.name}: the installed version is one the recordings cover`, { skip: !bin && `${agent.bin} is not installed` }, () => {
+    const installed = run(bin!, ['--version']).trim()
+    const state = versionState(id, installed)
+    assert.notEqual(state, 'unknown', `${agent.bin} is installed, but its --version has no version in it: ${JSON.stringify(installed)}`)
+    assert.notEqual(state, 'newer', `${agent.bin} is ${installed}, TESTED is ${TESTED[id]}: re-record casts, then bump TESTED`)
   })
 }

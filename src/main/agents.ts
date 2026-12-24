@@ -1,21 +1,36 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import type { AgentAvailability } from '@shared/types'
 import { AGENTS } from '@shared/agents'
 import type { MainContext } from './context'
 import { loginEnv, which } from './env'
-import { launch, launchOptions } from './platform'
+import { IS_WIN, killTree, launch, launchOptions } from './platform'
 
 let cache: AgentAvailability[] | null = null
 
-async function version(bin: string): Promise<string | undefined> {
-  const env = await loginEnv()
-  return new Promise((resolve) => {
+/** The first line of `<bin> --version`, or null: a CLI that fails or hangs must not hold up the agent list. */
+export async function probeVersion(bin: string, timeoutMs = 4000): Promise<string | null> {
+  try {
+    const env = await loginEnv()
     const l = launch(bin, ['--version'], env)
-    execFile(l.file, l.args, { env, timeout: 4000, ...launchOptions(l) }, (err, out) => {
-      if (err) return resolve(undefined)
-      resolve((String(out).trim().split('\n')[0] ?? '').slice(0, 60))
+    return await new Promise((resolve) => {
+      // detached on POSIX (its own process group), so that giving up ends whatever it started too
+      const child = spawn(l.file, l.args, { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'ignore'], ...launchOptions(l) })
+      let out = ''
+      const done = (v: string | null) => {
+        clearTimeout(timer)
+        resolve(v)
+      }
+      const timer = setTimeout(() => {
+        killTree(child.pid)
+        done(null)
+      }, timeoutMs)
+      child.stdout.on('data', (d) => out.length < 4096 && (out += d))
+      child.on('error', () => done(null))
+      child.on('close', (code) => done(code === 0 ? out.trim().split('\n')[0]!.trim().slice(0, 60) || null : null))
     })
-  })
+  } catch {
+    return null
+  }
 }
 
 export async function detectAgents(force = false): Promise<AgentAvailability[]> {
@@ -27,7 +42,7 @@ export async function detectAgents(force = false): Promise<AgentAvailability[]> 
     })
   )
   // Versions only for installed agents, in the background of this call.
-  await Promise.all(all.filter((a) => a.path && a.id !== 'shell').map(async (a) => (a.version = await version(a.path!))))
+  await Promise.all(all.filter((a) => a.path && a.id !== 'shell').map(async (a) => (a.version = await probeVersion(a.path!))))
   cache = all
   return all
 }
