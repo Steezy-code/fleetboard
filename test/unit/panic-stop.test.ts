@@ -15,7 +15,7 @@ process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
 const { wireConsoleEvents, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
-const { tuneConsole, restarts } = await import('@/engine/tune')
+const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
 const { isReply, tellClaude } = await import('@/voice/bar')
 const { parseLocal, runCommand } = await import('@/voice/planner')
@@ -400,6 +400,16 @@ test('a console that is started again for another model is not, once the board i
   ends('b')
   await panicStop()
   assert.equal(restarts('b'), false, 'it stays ended, with Resume on its tile')
+  // its workspace was not on screen: the tile is drawn later, with what the board has for it
+  const launch = () => nodesOf().find((n) => n.id === 'b').data.launch
+  assert.equal(launch(), 'resume', 'as it was asked for before the stop')
+  await resumeAfterPanic()
+  assert.equal(heldRestart('b'), true)
+  assert.equal(launch(), 'ask', 'it waits to be resumed')
+  assert.equal(heldRestart('b'), false, 'once: from here on it is like any console that is asked about')
+  assert.equal(heldRestart('a'), false, 'one that was not ended for this')
+  // the tile asks this first, before it starts what is to be resumed
+  assert.match(fs.readFileSync('src/renderer/src/nodes/ConsoleNode.tsx', 'utf8'), /if \(heldRestart\(node\.id\) \|\| node\.data\.launch === 'ask'\) setPhase\('ask'\)\s+else launch\(node\.data\.launch === 'resume'\)/)
 })
 
 test('a console that used its tokens is only said to be paused when it is, and one that could not be is tried again', async () => {

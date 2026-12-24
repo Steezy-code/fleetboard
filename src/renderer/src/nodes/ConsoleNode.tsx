@@ -13,7 +13,7 @@ import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
 import { useActivity } from '../engine/activity'
-import { delivering, restarting, restarts, useModels } from '../engine/tune'
+import { delivering, heldRestart, restarting, restarts, useModels } from '../engine/tune'
 import { popIn, popOut, popoutOf, usePopouts, windows } from '../engine/popouts'
 import { diffLabel } from '@shared/live'
 import { currentTerminalTheme } from '../ui/theme'
@@ -144,9 +144,8 @@ export function ConsoleTerminal({ node }: Props) {
         if (node.data.launch !== 'ask') useApp.getState().updateNodeData(node.id, { launch: 'ask' })
         return
       }
-      if (node.data.launch === 'resume') launch(true)
-      else if (node.data.launch === 'ask') setPhase('ask')
-      else launch(false)
+      if (heldRestart(node.id) || node.data.launch === 'ask') setPhase('ask')
+      else launch(node.data.launch === 'resume')
     })()
 
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
@@ -192,9 +191,9 @@ export function ConsoleTerminal({ node }: Props) {
   useEffect(() => {
     if (status === 'exited' && phase === 'running') setPhase('exited')
     // ended to change its model or effort: straight back to the same conversation, unless the board was
-    // stopped in between; then it waits to be resumed, here or when it is next drawn
+    // stopped in between
     if (phase === 'exited' && restarts(node.id)) launch(true)
-    else if (phase === 'exited' && restarting.delete(node.id)) useApp.getState().updateNodeData(node.id, { launch: 'ask' })
+    else if (phase === 'exited' && heldRestart(node.id)) return
     // started again, and what was heard of the last one's end came late
     else if (phase === 'exited' && live && status !== 'exited') setPhase('running')
     // eslint-disable-next-line react-hooks/exhaustive-deps

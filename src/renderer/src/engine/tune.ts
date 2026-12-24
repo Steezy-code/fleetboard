@@ -18,6 +18,14 @@ export const restarting = new Map<string, number>()
 /** Its terminal is to start it again: not once the board was stopped, which leaves that to its Resume button. */
 export const restarts = (id: string) => restarting.get(id) === stopCount()
 
+/** Ended to be started again, and the board was stopped before it was: it waits to be resumed, here and whenever it is next drawn. */
+export function heldRestart(id: string): boolean {
+  if (!restarting.has(id) || restarts(id)) return false
+  restarting.delete(id)
+  useApp.getState().updateNodeData(id, { launch: 'ask' })
+  return true
+}
+
 const waiting = new Set<string>()
 
 export function tuneConsole(id: string, patch: { model?: string; effort?: string }) {
