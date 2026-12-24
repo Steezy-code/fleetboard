@@ -77,8 +77,9 @@ export default function FinishPanel({ id }: { id?: string }) {
       if (tidy && shared) left = ' Another console uses the worktree, so it stays.'
       else if (tidy) {
         await killConsoles([node.id], { confirm: false })
-        const gone = await request('solo:remove', ...at).catch(() => false)
-        if (!gone) left = ' The worktree has something else in it, so it stays.'
+        // it says itself what is left, and why
+        const r = await request('solo:remove', ...at).catch((e) => ({ left: `The worktree could not be removed: ${errorText(e)}` }))
+        if (r.left) left = ` ${r.left}`
       }
       app.toast(`Merged ${p.branch} into ${into}.${left}`, 'ok')
     } catch (e) {

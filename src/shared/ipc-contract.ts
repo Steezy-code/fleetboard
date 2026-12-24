@@ -87,7 +87,7 @@ export interface IpcContract {
   'solo:preview': { args: [projectPath: string, projectId: string, cwd: string]; result: SoloPreview }
   'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, head: string, into: string]; result: { into: string } }
   'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string]; result: { url: string } }
-  'solo:remove': { args: [projectPath: string, projectId: string, cwd: string]; result: boolean }
+  'solo:remove': { args: [projectPath: string, projectId: string, cwd: string]; result: { removed: boolean; left: string } }
   'usage:sessions': { args: [sessionIds: string[]]; result: Record<string, number> }
   'sessions:list': { args: []; result: SessionSummary[] }
   'sessions:search': { args: [query: string]; result: SessionSummary[] }

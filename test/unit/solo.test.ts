@@ -1,7 +1,7 @@
 // Solo worktrees against real git: what may be cleared, and above all what may not.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -25,7 +25,11 @@ g(repo, 'add', '.')
 g(repo, 'commit', '-qm', 'one')
 put(path.join(repo, 'node_modules', 'dep', 'index.js'), 'installed')
 const make = () => createSolo(repo, 'proj', 'Maya')
-const sweep = (inUse: string[] = []) => sweepSolo(repo, 'proj', inUse)
+/** the folders main has consoles running in */
+let folders: string[] = []
+register({ ipc: ipcMain, ptys: { folders: () => folders } } as any)
+;(await import('../../src/main/roots')).declareProject(repo)
+const sweep = (inUse: string[] = []) => sweepSolo(repo, 'proj', () => inUse)
 
 test('an unused, untouched worktree goes with its branch; the user’s node_modules stays', async () => {
   const w = await make()
@@ -84,7 +88,7 @@ test('a team’s worktree is not one of these, whatever its goal was called', as
 test('a project inside its repository works in the same folder of the copy', async () => {
   const w = await createSolo(path.join(repo, 'app'), 'sub', 'x')
   assert.ok(fs.existsSync(path.join(w.cwd, 'a.txt')))
-  assert.equal(await sweepSolo(path.join(repo, 'app'), 'sub', [w.cwd]), 0)
+  assert.equal(await sweepSolo(path.join(repo, 'app'), 'sub', () => [w.cwd]), 0)
 })
 
 test('no repository, or no commit yet: said plainly', async () => {
@@ -165,16 +169,65 @@ test('a link in the worktrees folder is not a worktree of this app: what it lead
   fs.mkdirSync(other)
   g(repo, 'worktree', 'add', '-q', '-b', 'own2', path.join(other, 'solo-mine'), 'HEAD')
   fs.symlinkSync(other, path.join(trees, 'linked'), 'junction')
-  await sweepSolo(repo, 'linked', [])
+  await sweepSolo(repo, 'linked', () => [])
   assert.ok(fs.existsSync(path.join(other, 'solo-mine', 'app', 'a.txt')))
   await assert.rejects(previewSolo(repo, 'linked', path.join(trees, 'linked', 'solo-mine')), /no worktree of its own/)
 })
 
+test('a console the board does not know of keeps its worktree, by whatever path it was started in', async () => {
+  const w = await make()
+  // the home folder reached through a link, as when ~/.fleetboard is one
+  const linked = path.join(tmp, 'fb-link')
+  fs.symlinkSync(process.env.FLEETBOARD_HOME!, linked, 'junction')
+  const there = path.join(linked, path.relative(process.env.FLEETBOARD_HOME!, path.resolve(w.cwd)), 'app')
+  assert.ok(fs.existsSync(there))
+  assert.equal(await sweep([there]), 0, 'the same folder under another name')
+  assert.ok(fs.existsSync(path.join(w.cwd, 'app', 'a.txt')))
+  // main's own list counts, not only what the window says
+  folders = [there]
+  assert.equal(await ipcMain.invoke('solo:sweep', repo, 'proj', []), 0)
+  const kept = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+  assert.equal(kept.removed, false)
+  assert.match(kept.left, /A console is running in the worktree/)
+  assert.ok(fs.existsSync(path.join(w.cwd, 'app', 'a.txt')))
+  // one that was just closed takes a moment to end
+  setTimeout(() => (folders = []), 300)
+  assert.deepEqual(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), { removed: true, left: '' })
+  assert.equal(fs.existsSync(w.cwd), false)
+})
+
+test('a worktree another program is in: what became of it is said as it is', async () => {
+  const w = await make()
+  // not a console: an editor or a terminal of the user's. Windows does not delete the folder a program is in
+  const other = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: w.cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  try {
+    await new Promise((r) => other.stdout.once('data', r))
+    const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+    assert.equal(r.removed, true, 'its files are gone and git no longer has it')
+    assert.equal(g(repo, 'branch', '--list', w.branch), '', 'so its branch goes too')
+    assert.doesNotMatch(g(repo, 'worktree', 'list'), new RegExp(path.basename(w.cwd)))
+    if (fs.existsSync(w.cwd)) assert.match(r.left, /folder .* could not be deleted/)
+    else assert.equal(r.left, '')
+  } finally {
+    await new Promise((r) => (other.once('exit', r), other.kill()))
+  }
+})
+
+test('one git will not remove stays whole, and is not said to have something in it', async () => {
+  const w = await make()
+  g(repo, 'worktree', 'lock', w.cwd)
+  const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+  assert.equal(r.removed, false)
+  assert.match(r.left, /could not remove the worktree/)
+  assert.ok(fs.existsSync(path.join(w.cwd, 'app', 'a.txt')))
+  assert.equal(g(repo, 'branch', '--list', w.branch).replace(/^\+ /, ''), w.branch)
+  g(repo, 'worktree', 'unlock', w.cwd)
+  put(path.join(w.cwd, 'new.txt'))
+  assert.match((await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)).left, /has something else in it/)
+})
+
 test('the handlers take the project and the worktree only as folders Fleetboard may use', async () => {
-  const roots = await import('../../src/main/roots')
   const { validateIpc } = await import('../../src/shared/ipc')
-  register({ ipc: ipcMain } as any)
-  roots.declareProject(repo)
   const w = await ipcMain.invoke('solo:create', repo, 'proj', 'Maya')
   const { head } = await ipcMain.invoke('solo:preview', repo, 'proj', w.cwd)
   const outside = path.join(tmp, 'outside')
@@ -192,6 +245,6 @@ test('the handlers take the project and the worktree only as folders Fleetboard 
   // a project id is a folder name here: one that climbs out never reaches a handler
   for (const id of ['..', '../proj', 'a/b', 'a\\b', '', 'proj\n']) assert.throws(() => validateIpc('solo:sweep', [repo, id, []]), Error, JSON.stringify(id))
   assert.ok(fs.existsSync(w.cwd))
-  assert.equal(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), true)
+  assert.deepEqual(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), { removed: true, left: '' })
   assert.equal(fs.existsSync(w.cwd), false)
 })

@@ -72,8 +72,10 @@ test('a console counts as starting from the moment it is asked for until it runs
     const start = ptys.spawn({ id: 'c', agentId: 'absent', cwd: os.tmpdir(), cols: 80, rows: 24 })
     assert.equal(ptys.status('c'), null, 'no status in that gap')
     assert.equal(ptys.isStarting('c'), true)
+    assert.deepEqual(ptys.folders(), [os.tmpdir()], 'and its folder is in use')
     await assert.rejects(start, /not installed/)
     assert.equal(ptys.isStarting('c'), false)
+    assert.deepEqual(ptys.folders(), [])
   } finally {
     await ptys.dispose()
   }

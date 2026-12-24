@@ -92,7 +92,7 @@ export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replac
 export class PtyManager {
   private sessions = new Map<string, Session>()
   /** starts in flight, by console id (spawn) */
-  private starting = new Map<string, Promise<PtyInfo>>()
+  private starting = new Map<string, { cwd: string; done: Promise<PtyInfo> }>()
   private exitListeners = new Set<ExitListener>()
   private spawnListeners = new Set<SpawnListener>()
   /** the app is quitting: consoles exit because of that, not on their own */
@@ -129,12 +129,12 @@ export class PtyManager {
     const existing = this.sessions.get(req.id)
     if (existing) return Promise.resolve(this.info(existing))
     const pending = this.starting.get(req.id)
-    if (pending) return pending
-    const started = this.start(req).finally(() => {
-      if (this.starting.get(req.id) === started) this.starting.delete(req.id)
+    if (pending) return pending.done
+    const done = this.start(req).finally(() => {
+      if (this.starting.get(req.id)?.done === done) this.starting.delete(req.id)
     })
-    this.starting.set(req.id, started)
-    return started
+    this.starting.set(req.id, { cwd: req.cwd, done })
+    return done
   }
 
   private async start(req: PtySpawnRequest): Promise<PtyInfo> {
@@ -593,7 +593,7 @@ export class PtyManager {
 
   /** Once a start in flight is over: whether the console runs. */
   async started(id: string): Promise<boolean> {
-    await this.starting.get(id)?.catch(() => {})
+    await this.starting.get(id)?.done.catch(() => {})
     return this.sessions.has(id)
   }
 
@@ -654,6 +654,11 @@ export class PtyManager {
   /** The folder a live console was started in, or null. */
   cwdOf(id: string): string | null {
     return this.sessions.get(id)?.cwd ?? null
+  }
+
+  /** The folders consoles run in, the ones still starting included. */
+  folders(): string[] {
+    return [...this.sessions.values(), ...this.starting.values()].map((s) => s.cwd)
   }
 
   infoOf(id: string): PtyInfo | null {

@@ -6,7 +6,7 @@ import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
 import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { toRendererPath } from './platform'
-import { allowedPath, outsideMessage } from './roots'
+import { allowedPath, outsideMessage, realPath, within } from './roots'
 import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
@@ -56,32 +56,43 @@ function madeHere(projectId: string, name: string): string | null {
   return name.startsWith(PREFIX) && real(root) && real(dir) && fs.existsSync(path.join(dir, '.git')) ? dir : null
 }
 
+/** One of these folders is the worktree or in it: where they really are, since ~/.fleetboard may be a link. */
+const usedBy = (folders: string[], dir: string) => folders.some((f) => within(realPath(path.resolve(f)), realPath(dir)))
+
 /** Remove this project's leftover solo worktrees that no console uses and that hold no work. Returns how many went. */
-export async function sweepSolo(projectPath: string, projectId: string, inUse: string[]): Promise<number> {
+export async function sweepSolo(projectPath: string, projectId: string, inUse: () => string[]): Promise<number> {
   const root = path.join(treesDir, projectId)
-  const fold = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p))
-  const used = inUse.map(fold)
   let gone = 0
   for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
     const dir = madeHere(projectId, name)
-    if (!dir) continue
-    if (used.some((u) => u === fold(dir) || u.startsWith(fold(dir) + path.sep))) continue
-    if (await removeOne(projectPath, dir)) gone++
+    if (dir && !usedBy(inUse(), dir) && (await removeOne(projectPath, dir, inUse)).removed) gone++
   }
   return gone
 }
 
-/** Take one worktree away with its branch, if nothing at all goes with it. */
-async function removeOne(projectPath: string, dir: string): Promise<boolean> {
+/** Take one worktree away with its branch, if nothing at all goes with it. `left` tells the user what is still there. */
+async function removeOne(projectPath: string, dir: string, inUse: () => string[]): Promise<{ removed: boolean; left: string }> {
+  const kept = (left: string) => ({ removed: false, left })
   // a team's worktree is in the same folder, under a name made from its goal, which can start the same
   const branch = (await git(dir, ['branch', '--show-current'])).stdout.trim()
-  if (!branch.startsWith('solo/') || !(await removable(projectPath, dir))) return false
+  if (!branch.startsWith('solo/')) return kept(`The worktree is on ${branch || 'no branch'} now, not the one made for it, so it stays.`)
+  if (!(await removable(projectPath, dir))) return kept('The worktree has something else in it, so it stays.')
+  // asked last, for one started since: on Windows git empties a folder in use before it fails on it
+  if (usedBy(inUse(), dir)) return kept('A console is running in the worktree, so it stays.')
   // the link to the user's own node_modules goes first, so removing the folder cannot reach through it
-  if (!unlinkHeavyDirs(dir)) return false
+  if (!unlinkHeavyDirs(dir)) return kept('Its link to node_modules could not be removed, so the worktree stays.')
   // never --force: git refuses, and the folder stays, if something changed since the check
-  if (!(await git(projectPath, ['worktree', 'remove', dir])).ok) return false
+  const r = await git(projectPath, ['worktree', 'remove', dir])
+  if (!r.ok && fs.existsSync(path.join(dir, '.git'))) return kept(`Git could not remove the worktree, so it stays: ${r.err}`)
   await git(projectPath, ['branch', '-d', branch])
-  return true
+  // its .git is gone, so it is no worktree any more, but some program is in the folder. Only ever an empty one goes here
+  let left = ''
+  try {
+    if (!r.ok && fs.existsSync(dir)) fs.rmdirSync(dir)
+  } catch {
+    left = `The worktree is removed, but its folder ${dir} could not be deleted. Another program may be using it. Everything that was in it is merged.`
+  }
+  return { removed: true, left }
 }
 
 // ---------------------------------------------------------------- finishing one: merge it here, or open a pull request
@@ -162,7 +173,7 @@ export async function prSolo(projectPath: string, projectId: string, cwd: string
   return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
 
-export function register({ ipc }: MainContext) {
+export function register({ ipc, ptys }: MainContext) {
   /** The folder as it was checked. A relative one is refused: a project and a worktree are never named that way. */
   const folder = (p: string, what: string): string => {
     const abs = path.isAbsolute(p) ? allowedPath(p, what) : null
@@ -170,9 +181,16 @@ export function register({ ipc }: MainContext) {
     return abs
   }
   ipc.handle('solo:create', (_e, projectPath: string, projectId: string, name: string) => createSolo(folder(projectPath, 'solo:create'), projectId, name))
-  ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, inUse))
+  ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, () => [...inUse, ...ptys.folders()]))
   ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
   ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), head, into))
   ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), head, into, title, body))
-  ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => removeOne(folder(projectPath, 'solo:remove'), (await soloOf(projectId, folder(cwd, 'solo:remove'))).dir))
+  ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => {
+    const project = folder(projectPath, 'solo:remove')
+    const { dir } = await soloOf(projectId, folder(cwd, 'solo:remove'))
+    const inUse = () => ptys.folders()
+    // its own console was closed just before this, and takes a moment to end (pty.ts kill)
+    for (let i = 0; i < 40 && usedBy(inUse(), dir); i++) await new Promise((r) => setTimeout(r, 100))
+    return removeOne(project, dir, inUse)
+  })
 }
