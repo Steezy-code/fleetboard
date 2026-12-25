@@ -13,9 +13,12 @@ import { headOf, useInbox, type InboxItem } from './inboxModel'
 
 const KINDS = ['fleet.merge', 'fleet.undo', 'check', 'notice.shown']
 
+/** The cards that only tell something and wait for nothing: what happened while you were away, and the merge you can still undo. */
+const TELLS = /^(away|merged):/
+
 function waitingLine(i: InboxItem): string {
-  // the question, but not the command under it: that can hold a secret, and the tile stays
-  const what = i.kind === 'ask' ? i.ask.question : i.kind === 'approval' ? i.approval?.title : i.sub
+  // not what a console asks: that can be the command itself, with a secret in it, and the tile stays
+  const what = i.kind === 'ask' ? i.ask.question : i.kind === 'approval' ? '' : i.sub
   return `${i.who} ${headOf(i)}${what ? `: ${what}` : ''}`
 }
 
@@ -27,7 +30,7 @@ export async function writeDigest(): Promise<boolean> {
     const [usage, logs] = await Promise.all([
       invoke<UsageReport>('usage:tokens'),
       // kind by kind: it reads the last 5000 entries at most, and a busy day can have more than that of all kinds
-      Promise.all(KINDS.map((kind) => request('journal:read', { days: 1, limit: 5000, kind })))
+      Promise.all(KINDS.map((kind) => request('journal:read', { days: 1, limit: 5000, kind, strict: true })))
     ])
     const app = useApp.getState()
     if (app.project?.id !== asked.id) return false
@@ -37,8 +40,7 @@ export async function writeDigest(): Promise<boolean> {
     const markdown = digestMarkdown({
       date,
       ...loggedOn(logs.flat(), app.project.path, date),
-      // the card that says what happened while you were away waits for nothing
-      waiting: useInbox.getState().items.filter((i) => !i.key.startsWith('away:')).map(waitingLine),
+      waiting: useInbox.getState().items.filter((i) => !TELLS.test(i.key)).map(waitingLine),
       spend: spent ? USAGE_AGENT_IDS.map((a) => ({ agent: USAGE_AGENT_META[a].label, tokens: billed(spent[a]) })) : []
     })
     // one tile for each day, in whichever workspace it is

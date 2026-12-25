@@ -3,7 +3,7 @@
 
 import { shortTokens } from './estimate'
 import { dayKey } from './time'
-import type { JournalEntry } from './types'
+import { MAX_PROJECT, type JournalEntry } from './types'
 
 export interface Digest {
   /** YYYY-MM-DD, the user's own calendar day */
@@ -45,12 +45,12 @@ export function digestMarkdown(d: Digest): string {
     checks.length ? `## Checks\n\n${checks.join(', ')}` : '',
     spend.length ? `## Spend\n\nIn all projects on this computer, not only this one. Cache reads are not counted.\n\n${list(spend)}` : ''
   ].filter(Boolean)
-  return parts.length ? `${[`# Digest ${d.date}`, ...parts].join('\n\n')}\n` : 'Nothing happened today.'
+  return parts.length ? `${[`# Digest ${d.date}`, ...parts].join('\n\n')}\n` : 'Nothing to report today.'
 }
 
 /** What the Night log has on one project's day. An entry that names no project is nobody's, so it is not counted. */
 export function loggedOn(entries: JournalEntry[], project: string, date: string): Pick<Digest, 'merged' | 'checks' | 'notices'> {
-  const day = entries.filter((e) => e.project === project && dayKey(e.at) === date).sort((a, b) => a.at - b.at)
+  const day = entries.filter((e) => e.project === project.slice(0, MAX_PROJECT) && dayKey(e.at) === date).sort((a, b) => a.at - b.at)
   const details = (kind: string) => day.filter((e) => e.kind === kind).map((e) => e.detail ?? {})
   const known = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : null)
   const undone = new Set(details('fleet.undo').map((d) => d.commit))

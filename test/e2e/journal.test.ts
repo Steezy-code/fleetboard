@@ -116,23 +116,24 @@ test('the day as one document: what was merged and checked, on one tile that is 
     git(sb, lead.cwd, 'commit', '-qm', 'a')
     // the Lead's tool, called as it would call it
     await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_finish', arguments: { summary: 'Added a.txt' } } }) })
-    const merged = await app.invoke('fleet:mergeReady', projectId)
-    assert.equal(merged.ok, true, JSON.stringify(merged))
+    // merged from its card, as the user would: for a while there is another in its place, to undo it with
+    await app.waitFor(async () => (await app.texts('.it-card[data-kind="ready"] .it-actions button')).some((t) => t.startsWith('Merge')), { label: 'the Ready card' })
+    await app.click('.it-card[data-kind="ready"] .it-actions button', 'Merge')
+    await app.waitFor(async () => (await app.texts('.it-card')).some((t) => t.includes('merged the team')), { label: 'the card to undo it with' })
 
     // back after a while: the digest is one click on the card that says so
     await app.eval(() => (window as any).__fleetboard.useAway.setState({ summary: { since: Date.now() - 3_600_000, back: Date.now(), lines: ['The team was merged'] } }))
-    // alone in the Inbox: the Ready card goes a moment after the merge
-    await app.waitFor(async () => (await app.texts('.it-count'))[0]?.trim() === '1 in inbox', { label: 'the Ready card is gone' })
     await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
     const page = () => app.eval(() => [...document.querySelectorAll('.docnode .doc-md')].map((e) => e.textContent ?? '').join('\n'))
     await app.click('.it-card .it-actions button', 'Write digest')
     const first = await app.waitFor(async () => /Merged[\s\S]*/.exec(await page())?.[0], { label: 'the digest on the board' })
     assert.ok(first.includes(`${goal}: 1 file, +1 −0`), first)
     assert.match(first, /Checks\s+\d+ passed/)
-    assert.doesNotMatch(first, /Waiting on you/, 'the card for coming back waits for nothing')
+    assert.match((await app.texts('.it-count')).join(), /2 in inbox/)
+    assert.doesNotMatch(first, /Waiting on you/, 'neither the card for coming back nor the one of the merge waits for anything')
     assert.equal(await app.eval(() => document.querySelectorAll('.docnode .doc-md :is(a, img)').length), 0, 'the title is words, not a link or a picture')
 
-    const undone = await app.invoke('fleet:revertMerge', projectId, merged.commit)
+    const undone = await app.invoke('fleet:revertMerge', projectId, git(sb, repo, 'rev-parse', 'HEAD').trim())
     assert.equal(undone.ok, true, JSON.stringify(undone))
     // the Night log has a button for it too, for a day on which you were never away
     await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
@@ -142,7 +143,9 @@ test('the day as one document: what was merged and checked, on one tile that is 
     await app.waitFor(() => app.eval(() => !document.querySelector('.drawer')), { label: 'the drawer is out of the way' })
 
     // and Oracle takes the word for it, typed with the bar on Team
-    await app.invoke('journal:append', { kind: 'notice.shown', text: 'x', project: await app.eval(() => (window as any).__fleetboard.useApp.getState().project.path) })
+    const project = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.path as string)
+    await app.invoke('journal:append', { kind: 'notice.shown', text: 'x', project })
+    await app.invoke('journal:append', { kind: 'fleet.merge', text: 'x', project, detail: { commit: 'c', title: 'x'.repeat(140) } })
     await app.click('.cb-to')
     await app.waitFor(async () => (await app.texts('.cb-to'))[0]?.trim() === 'Team', { label: 'the bar on Team' })
     await app.eval(() => {
@@ -152,6 +155,23 @@ test('the day as one document: what was merged and checked, on one tile that is 
     })
     await app.eval(() => document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
     await app.waitFor(async () => /pointed something out once/.test(await page()), { label: 'what was typed brought it up to date' })
+    // a title with nowhere to break stays on the page, on the tile and in the PDF made of it
+    const over = await app.eval(async () => {
+      const doc = document.querySelector('.docnode .doc-md')!
+      const { useApp, exportHelpers } = (window as any).__fleetboard
+      const md = useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).find((n: any) => n.type === 'doc').data.markdown
+      const pdf = document.createElement('iframe')
+      pdf.style.cssText = 'position:fixed;width:700px;height:900px'
+      pdf.srcdoc = exportHelpers.markdownToHtmlDocument(md, 'Digest')
+      const loaded = new Promise((r) => (pdf.onload = r))
+      document.body.append(pdf)
+      await loaded
+      const page = pdf.contentDocument!.documentElement
+      const by = { li: page.querySelectorAll('li').length, tile: doc.scrollWidth - doc.clientWidth, pdf: page.scrollWidth - page.clientWidth }
+      pdf.remove()
+      return by
+    })
+    assert.deepEqual(over, { li: 1, tile: 0, pdf: 0 })
     const tiles = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).filter((n: any) => n.type === 'doc').length)
     assert.equal(tiles, 1, 'the same tile')
     assert.deepEqual(app.rendererErrors, [])

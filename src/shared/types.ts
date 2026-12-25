@@ -413,6 +413,9 @@ export interface TreeEntry {
   children?: TreeEntry[]
 }
 
+/** The most of a project's path that a Night log entry keeps: what looks for a project cuts its path the same way. */
+export const MAX_PROJECT = 200
+
 /** One line of the Night log (main/journal.ts). */
 export interface JournalEntry {
   at: number
@@ -429,6 +432,8 @@ export interface JournalQuery {
   days?: number
   limit?: number
   kind?: string
+  /** fail when a day is there and cannot be read, rather than leave it out */
+  strict?: boolean
 }
 
 /** fs:stat */

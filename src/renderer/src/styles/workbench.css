@@ -772,6 +772,10 @@
 .doc-md > h1:first-child {
   margin-top: 0.1em;
 }
+/* a word longer than the line stays on the page; not in tables, whose columns would then be cut to letters */
+.doc-md :is(p, li) {
+  overflow-wrap: anywhere;
+}
 .doc-dim {
   color: var(--muted);
 }

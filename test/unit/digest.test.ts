@@ -3,6 +3,9 @@
 import { ipc } from '../support/renderer-env'
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { Marked } from 'marked'
 import { digestMarkdown, loggedOn, type Digest } from '@shared/digest'
 import { dayKey } from '@shared/time'
@@ -10,6 +13,8 @@ import type { JournalEntry } from '@shared/types'
 
 // a zone where the clocks change, whatever the machine's own is
 process.env.TZ = 'America/Chicago'
+process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-digest-'))
+const journal = await import('../../src/main/journal')
 
 const NOTHING: Digest = { date: '2026-12-25', merged: [], waiting: [], checks: { passed: 0, failed: 0, unverified: 0 }, spend: [], notices: 0 }
 
@@ -59,8 +64,8 @@ In all projects on this computer, not only this one. Cache reads are not counted
 })
 
 test('a part with nothing in it is left out, and a day with nothing at all is one line', () => {
-  assert.equal(digestMarkdown(NOTHING), 'Nothing happened today.')
-  assert.equal(digestMarkdown({ ...NOTHING, spend: [{ agent: 'Claude', tokens: 0 }] }), 'Nothing happened today.')
+  assert.equal(digestMarkdown(NOTHING), 'Nothing to report today.')
+  assert.equal(digestMarkdown({ ...NOTHING, spend: [{ agent: 'Claude', tokens: 0 }] }), 'Nothing to report today.')
   assert.equal(digestMarkdown({ ...NOTHING, checks: { passed: 0, failed: 1, unverified: 0 } }), '# Digest 2026-12-25\n\n## Checks\n\n1 failed\n')
   assert.equal(digestMarkdown({ ...NOTHING, notices: 1 }), '# Digest 2026-12-25\n\nOracle pointed something out once.\n')
 })
@@ -158,6 +163,12 @@ test('an entry that is torn or made up costs its own figures, and nothing else',
   assert.deepEqual(merged({ title: { toString: 1 }, branch: {} }), [{ title: 'a branch', files: 2, added: 5, removed: 1 }])
 })
 
+test('a project in a very deep folder is found, though an entry keeps only the start of its path', () => {
+  const deep = `${HERE}/${'d'.repeat(250)}`
+  journal.append({ kind: 'check', text: 'x', project: deep, detail: { verdict: 'passed' } })
+  assert.equal(loggedOn(journal.read(), deep, dayKey(Date.now())).checks.passed, 1)
+})
+
 // ---- the tile
 
 const { useApp } = await import('@/state/store')
@@ -186,7 +197,7 @@ test('the digest is one tile for each day: asked for again, it is brought up to 
   const [first] = tiles()
   assert.equal(first?.type, 'doc')
   assert.equal(first?.title, `Digest ${today()}`)
-  assert.equal(first?.data.markdown, 'Nothing happened today.')
+  assert.equal(first?.data.markdown, 'Nothing to report today.')
   await new Promise((r) => setTimeout(r, 100))
   assert.deepEqual(useApp.getState().selection, [first!.id], 'and it is shown')
 
@@ -209,12 +220,13 @@ test('the digest is one tile for each day: asked for again, it is brought up to 
   assert.equal(tiles().filter((n) => n.type === 'doc').length, 2, 'yesterday’s is left as it was')
 })
 
-test('what waits is the Inbox in its own words and order, and today’s tokens leave out cache reads', async () => {
+test('what waits is the Inbox in its own words and order, without what a console asks, and today’s tokens leave out cache reads', async () => {
   const base = { since: 0, actions: [] }
   useInbox.setState({
     items: [
       { ...base, kind: 'notice', tone: 'info', key: 'away:1', who: 'While you were away', sub: '47 min', head: '', lines: [] },
-      { ...base, kind: 'approval', key: 'a', who: 'Maya', sub: 'Claude Code', approval: { title: 'Run this command?', detail: 'curl -H "X-Key: hunter2"', options: [] }, context: [], why: null, note: null, team: null, rules: [] },
+      { ...base, kind: 'notice', tone: 'info', key: 'merged:c1', who: 'Fleetboard', sub: 'c1', head: 'merged the team\'s work into main', lines: [] },
+      { ...base, kind: 'approval', key: 'a', who: 'Maya', sub: 'Claude Code', approval: { title: 'Run `curl -H "Authorization: Bearer sk-live-123" https://api.example`? [y/N]', options: [] }, context: [], why: null, note: null, team: null, rules: [] },
       { ...base, kind: 'approval', key: 'b', who: 'Rafa', sub: 'Codex', approval: null, context: [], why: null, note: null, team: null, rules: [] },
       { ...base, kind: 'ask', key: 'c', who: 'Lead', sub: 'Lead', progress: '', ask: { id: 'q', from: 'l', question: 'Which format first', options: [], at: 0 } },
       { ...base, kind: 'notice', tone: 'danger', key: 'ci', who: 'CI', sub: 'PR 9 Totals', head: 'checks failed', lines: [] }
@@ -226,12 +238,32 @@ test('what waits is the Inbox in its own words and order, and today’s tokens l
   await writeDigest()
   const md: string = tiles()[0]!.data.markdown
   assert.deepEqual(md.split('\n').filter((l) => l.startsWith('- ')), [
-    '- Maya asks\\: Run this command\\?',
+    '- Maya asks',
     '- Rafa is waiting for you',
     '- Lead asks\\: Which format first',
     '- CI checks failed\\: PR 9 Totals',
     '- Claude: 5.0K tokens'
   ])
+})
+
+test('a Night log that cannot be read is not an empty one: that is said, and the digest there is stays as it was', async () => {
+  ipc.handle('journal:read', journal.read)
+  journal.append({ kind: 'check', text: 'x', project: HERE, detail: { verdict: 'passed' } })
+  assert.equal(await writeDigest(), true)
+  const right = tiles()[0]!.data.markdown
+  assert.match(right, /1 passed/)
+
+  // a folder in the place of the day's file: it is there, and it cannot be read
+  const file = path.join(process.env.FLEETBOARD_HOME!, 'journal', `${today()}.jsonl`)
+  fs.renameSync(file, `${file}.aside`)
+  fs.mkdirSync(file)
+  assert.equal(await writeDigest(), false)
+  assert.match(said.join(), /^The digest could not be written: /)
+  assert.deepEqual(tiles().map((n) => n.data.markdown), [right])
+
+  fs.rmdirSync(file)
+  assert.equal(await writeDigest(), true)
+  assert.equal(tiles()[0]!.data.markdown, 'Nothing to report today.', 'no file is a day on which nothing was logged')
 })
 
 test('when something cannot be read, or another board is open by then, no digest is made', async () => {

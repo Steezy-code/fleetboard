@@ -51,6 +51,18 @@ test('what it records cannot make it grow without bound', () => {
   assert.equal(read()[0]!.text, 'MET the tests pass now')
 })
 
+test('a day that is there and cannot be read is left out, or said to who asks for it to be', () => {
+  const file = path.join(DIR, today())
+  const all = read().length
+  assert.equal(read({ strict: true }).length, all, 'days with no file are only empty')
+  // a part that was set aside, and is a folder: no file to read
+  fs.mkdirSync(`${file}.7`)
+  assert.equal(read().length, all)
+  assert.throws(() => read({ strict: true }), { code: 'EISDIR' })
+  fs.rmdirSync(`${file}.7`)
+  assert.equal(read({ strict: true }).length, all)
+})
+
 test('nowhere to write is not a reason to stop whatever was being recorded', () => {
   fs.rmSync(DIR, { recursive: true, force: true })
   fs.writeFileSync(DIR, 'not a directory')

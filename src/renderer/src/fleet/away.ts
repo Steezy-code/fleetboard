@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { invoke, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
+import { MAX_PROJECT } from '@shared/types'
 import { awaySummary, spanMs } from './awaySummary'
 import { writeDigest } from './digest'
 import type { InboxItem } from './inboxModel'
@@ -40,7 +41,7 @@ async function back() {
   useAway.setState({ since: null })
   const now = Date.now()
   if (now - since < AWAY_MS) return
-  const project = useApp.getState().project?.path
+  const project = useApp.getState().project?.path.slice(0, MAX_PROJECT)
   const days = Math.ceil((now - since) / 86_400_000) + 1
   const entries = await request('journal:read', { days, limit: 2000 }).catch(() => [])
   // the journal is app-wide: another project's loops and merges are not news about this board
