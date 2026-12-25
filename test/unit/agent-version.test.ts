@@ -10,10 +10,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { probeVersion } from '../../src/main/agents'
 import { IS_WIN } from '../../src/main/platform'
 import { TESTED } from '../../src/shared/capabilities'
 
+// giving up writes a script beside the hooks (suspend.ts)
+process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-ver-home-'))
+const { probeVersion } = await import('../../src/main/agents')
 const { useApp } = await import('@/state/store')
 const { VersionChip } = await import('@/chrome/VersionChip')
 
@@ -41,12 +43,28 @@ test('probe: a CLI that never answers is given up on, whatever it started', asyn
   assert.ok(Date.now() - from < 5000, `took ${Date.now() - from} ms`)
 })
 
-test('probe: giving up ends what the CLI started, not only the CLI', async () => {
-  // the CLI's own child writes a file 2 seconds in, unless it was ended with it
-  const file = cli('cmd /c "ping -n 3 127.0.0.1 >nul & echo x>%~dp0left"', '(sleep 2; echo x > "$(dirname "$0")/left") &\nwait')
-  assert.equal(await probeVersion(file, 500), null)
-  await new Promise((r) => setTimeout(r, 3500))
-  assert.equal(fs.existsSync(path.join(path.dirname(file), 'left')), false)
+test('probe: giving up ends all that the CLI started, and what it starts while it is given up on', async () => {
+  // a CLI that starts a program, which starts another, and so on. Each writes a dot 20 times a second for as long as it runs
+  const file = cli(`"${process.execPath}" "%~dp0next.cjs" 1`, `"${process.execPath}" "$(dirname "$0")/next.cjs" 1 & wait`)
+  const dots = path.join(path.dirname(file), 'dots')
+  fs.writeFileSync(
+    path.join(path.dirname(file), 'next.cjs'),
+    `setInterval(() => require('node:fs').appendFileSync(${JSON.stringify(dots)}, '.'), 50)
+    const n = Number(process.argv[2])
+    setTimeout(() => n < 60 && require('node:child_process').spawn(process.execPath, [__filename, String(n + 1)], { stdio: 'ignore', windowsHide: true }), 100)
+    // over by itself after a while, so that a failure here leaves nothing running for long
+    setTimeout(() => process.exit(), 90_000)`
+  )
+  // how long anything takes is the machine's: what counts is that the CLI was running, and that all of it comes to an end
+  let ms = 250
+  do assert.equal(await probeVersion(file, (ms *= 2)), null)
+  while (!fs.existsSync(dots))
+  const until = Date.now() + 60_000
+  for (let was = -1, now = 0; was !== now; now = fs.statSync(dots).size) {
+    was = fs.statSync(dots).size
+    assert.ok(Date.now() < until, 'something it started still runs')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
 })
 
 test('probe: a child that came back with no pipes (out of file handles) is null, its error handled', async (t) => {

@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Freeze } from '@shared/stop'
 import { dirs } from './paths'
-import { IS_WIN, systemProgram } from './platform'
+import { IS_WIN, killTree, systemProgram } from './platform'
 
 /** A frozen process. On Windows with when it started: once it has ended, its number may be another's. */
 interface Held {
@@ -460,6 +460,21 @@ export const thawTrees = (trees: Tree[]) =>
     for (const t of open) if (!holds(t)) holding.delete(t)
     return batch.map((t) => !holds(t))
   })
+
+/**
+ * End a tree that may still be growing. taskkill lists the processes once and ends those, and on a busy
+ * machine seconds pass in between: what the tree starts meanwhile runs on, with nothing that leads to it.
+ * A frozen process starts nothing, so here the tree is frozen first, then ended.
+ */
+export async function endTree(root: number | undefined) {
+  if (!root || !IS_WIN) return killTree(root)
+  const t: Tree = { root, held: [] }
+  const how = await freezeTrees([t])[0]!
+  await release([t], 'end')
+  if (!holds(t)) holding.delete(t)
+  // no PowerShell here, or it was cut off: what taskkill can reach. It ends a frozen process too
+  if (holds(t) || how === 'failed' || how === 'unconfirmed') killTree(root)
+}
 
 /** POSIX: the console is being closed. Let it run again at once, and stop nothing more of it. */
 export function wake(t: Tree) {

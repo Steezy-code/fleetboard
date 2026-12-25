@@ -3,7 +3,8 @@ import type { AgentAvailability } from '@shared/types'
 import { AGENTS } from '@shared/agents'
 import type { MainContext } from './context'
 import { loginEnv, which } from './env'
-import { GUARDED, IS_WIN, killTree, launch, launchOptions } from './platform'
+import { GUARDED, IS_WIN, launch, launchOptions } from './platform'
+import { endTree } from './suspend'
 
 let cache: AgentAvailability[] | null = null
 
@@ -23,7 +24,7 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
         resolve(v)
       }
       const timer = setTimeout(() => {
-        killTree(child.pid)
+        void endTree(child.pid)
         done(null)
       }, timeoutMs)
       child.stdout?.on('data', (d) => out.length < 4096 && (out += d))
