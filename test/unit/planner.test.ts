@@ -331,6 +331,13 @@ test('panels by name: the night log and the sweep can be asked for, and a panel 
   assert.equal(panelFor('spaceship'), null)
 })
 
+test('"digest" is today’s, said in any of the usual ways; another day’s is not something the rules know', () => {
+  for (const text of ['digest', 'Digest please', 'write the digest', "show me today's digest", 'give me the daily digest', 'end of day digest', 'make a digest for today', 'can you write a digest of the day?'])
+    assert.deepEqual(plan(text)?.actions, [{ type: 'digest' }], text)
+  assert.deepEqual(confirmFor('digest'), [])
+  for (const text of ["yesterday's digest", 'digest the logs', 'write a digest module', 'tell maya to write a digest']) assert.notDeepEqual(plan(text)?.actions, [{ type: 'digest' }], text)
+})
+
 test('"team, …" and "everyone, …" address every console, unless a group is called that', async () => {
   const { parseDictation } = await import('@/voice/planner')
   for (const word of ['team', 'everyone', 'all']) assert.deepEqual(parseDictation(`${word}, run the tests`), { targets: ['all'], text: 'run the tests' }, word)

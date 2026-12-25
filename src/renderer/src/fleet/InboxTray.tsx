@@ -19,15 +19,12 @@ import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
 import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
-import { ago, charterHead, cycleFront, frontItem, openConsole, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
+import { ago, cycleFront, frontItem, headOf, openConsole, readyBlocked, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
 // The Inbox, docked on top of the command bar: the front item in full, the rest a click (or Ctrl+I)
 // away. Number keys, Tab and Enter in the bar answer it (CommandBar.tsx); voice too (planner.ts).
 
 const KIND_ICON = { charter: ClipboardCheck, approval: ShieldQuestion, ask: MessageCircleQuestion, ready: CircleCheck, stopped: OctagonAlert, notice: CircleX } as const
-
-/** Finished work that cannot be merged is not a finished job: the whole card says so, not only its body. */
-const readyBlocked = (i: InboxItem) => i.kind === 'ready' && !!i.review?.blocked
 
 function iconOf(i: InboxItem) {
   if (i.kind === 'notice' && i.tone === 'info') return MessageSquareText
@@ -36,14 +33,6 @@ function iconOf(i: InboxItem) {
 }
 const toneOf = (i: InboxItem) =>
   readyBlocked(i) || i.kind === 'approval' || i.kind === 'stopped' ? 'warn' : i.kind === 'ask' || i.kind === 'charter' ? 'accent' : i.kind === 'ready' ? 'ok' : i.tone === 'danger' ? 'danger' : 'info'
-function headOf(i: InboxItem): string {
-  if (i.kind === 'charter') return charterHead(i.charter)
-  if (i.kind === 'approval') return i.approval ? 'asks' : 'is waiting for you'
-  if (i.kind === 'ask') return 'asks'
-  if (i.kind === 'ready') return readyBlocked(i) ? 'finished, but touched what you ruled out' : 'finished the goal'
-  if (i.kind === 'stopped') return 'stopped before finishing'
-  return i.head
-}
 const blocks = (i: InboxItem) => i.kind === 'charter' || i.kind === 'approval' || i.kind === 'ask' || i.kind === 'stopped'
 
 export function InboxTray({ floating }: { floating?: boolean }) {

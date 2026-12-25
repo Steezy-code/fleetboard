@@ -12,6 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
 const { createSolo, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
 const { existingPr } = await import('../../src/main/fleet')
+const { read } = await import('../../src/main/journal')
 
 const repo = path.join(tmp, 'repo')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8' }).trim()
@@ -151,6 +152,32 @@ test('finishing: what was looked at is merged, not a commit made since; then it 
   assert.equal(fs.existsSync(path.join(repo, 'late.txt')), false)
   assert.equal(await sweep(), 0, 'the later commit keeps it')
   await mergeSolo(repo, 'proj', w.cwd, w.branch, (await previewSolo(repo, 'proj', w.cwd)).head, 'main')
+  assert.equal(await sweep(), 1)
+})
+
+test('a merge is in the Night log with its commit, title and size; nothing to merge, or a merge that failed, is not', async () => {
+  const w = await make()
+  put(path.join(w.cwd, 'log', 'one.txt'), 'a\nb\n')
+  put(path.join(w.cwd, 'app', 'a.txt'), 'other')
+  g(w.cwd, 'add', '.')
+  g(w.cwd, 'commit', '-qm', 'Keep a log\n\nand why')
+  const { head } = await previewSolo(repo, 'proj', w.cwd)
+  const before = read({ kind: 'fleet.merge' }).length
+  put(path.join(repo, 'log', 'one.txt'), 'mine')
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was/)
+  fs.rmSync(path.join(repo, 'log'), { recursive: true })
+  assert.equal(read({ kind: 'fleet.merge' }).length, before, 'it failed')
+
+  // the folder as the board names it, on Windows mostly with forward slashes: what reads the log compares the two
+  const board = repo.replaceAll('\\', '/')
+  await ipcMain.invoke('solo:merge', board, 'proj', w.cwd, w.branch, head, 'main')
+  const [e] = read({ kind: 'fleet.merge' })
+  assert.deepEqual(e?.detail, { branch: w.branch, into: 'main', commit: g(repo, 'rev-parse', 'HEAD'), files: 2, title: 'Keep a log', added: 3, removed: 1 })
+  assert.deepEqual([e?.text, e?.project], [`the branch ${w.branch} was merged into main`, board])
+
+  await mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main')
+  assert.equal(read({ kind: 'fleet.merge' }).length, before + 1, 'it was in already')
+  assert.deepEqual(read({ kind: 'team' }), [], 'one agent is no team, for the estimate of the next plan')
   assert.equal(await sweep(), 1)
 })
 

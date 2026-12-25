@@ -174,6 +174,15 @@ test('awaySummary: finished work and questions first, then what was decided for 
   ])
 })
 
+test('awaySummary: a merge that was undone meanwhile is not one of the things that happened', () => {
+  const merge = (branch: string, detail?: object) => ({ at: SINCE + 1, kind: 'fleet.merge', text: `the branch ${branch} was merged into main`, detail: detail as Record<string, unknown> })
+  const undo = (detail?: object) => ({ at: SINCE + 2, kind: 'fleet.undo', text: 'the merge c1 was undone', detail: detail as Record<string, unknown> })
+  const say = (...entries: ReturnType<typeof undo>[]) => awaySummary({ since: SINCE, entries, fleet: null })
+  assert.deepEqual(say(merge('a', { commit: 'c1' }), merge('b', { commit: 'c2' }), undo({ commit: 'c1' })), ['The branch b was merged into main'])
+  // an undo that does not say of what takes nothing away, not even a merge that does not say its commit either
+  assert.equal(say(merge('a', { commit: 'c1' }), merge('b'), merge('c', { commit: '' }), undo(), undo({ commit: '' })).length, 3)
+})
+
 test('awaySummary: nothing recorded, nothing to say; too much, and the rest is in the Night log', () => {
   assert.deepEqual(awaySummary({ since: SINCE, entries: [{ at: SINCE - 1, kind: 'loop.fire', text: 'x' }], fleet: team() }), [])
   const many = Array.from({ length: 8 }, (_, i) => ({ at: SINCE + i, kind: 'guard.ceiling', text: `ceiling ${i}` }))

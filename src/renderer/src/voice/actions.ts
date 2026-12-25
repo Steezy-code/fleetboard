@@ -11,6 +11,7 @@ import { panicStop } from '../engine/panic'
 import { handoff } from '../engine/handoff'
 import { memberOf } from '../engine/fleet'
 import { gateCharter } from '../fleet/charter'
+import { writeDigest } from '../fleet/digest'
 import { ensureOrchestratorNode } from '../orchestration/connect'
 import { DRAWER_NAMES, MODALS, isDrawer } from '../panels/names'
 import { deleteItems } from '../board/deleteSelection'
@@ -32,6 +33,7 @@ export type Action =
   | { type: 'focus'; target: string }
   | { type: 'zoom'; mode: 'in' | 'out' | 'fit' }
   | { type: 'newWorkspace'; name?: string }
+  | { type: 'digest' }
   | { type: 'say'; text: string }
 
 // ---------------------------------------------------------------- context
@@ -357,6 +359,8 @@ export function describe(a: Action): string {
       return a.mode === 'fit' ? 'fit the board' : `zoom ${a.mode}`
     case 'newWorkspace':
       return `new workspace${a.name ? ` ${a.name}` : ''}`
+    case 'digest':
+      return 'write today’s digest'
     case 'say':
       return `say “${clip(a.text)}”`
   }
@@ -647,6 +651,10 @@ export async function runAction(a: Action): Promise<ActionResult> {
       app.addWorkspace(a.name ? titleCase(a.name) : undefined)
       return { ok: true, line: `New workspace${a.name ? ` ${titleCase(a.name)}` : ''}` }
     }
+    case 'digest': {
+      const ok = await writeDigest()
+      return { ok, line: ok ? 'Today’s digest is on the board' : 'Today’s digest could not be written' }
+    }
     case 'say':
       return { ok: true, line: '' }
   }
@@ -689,6 +697,7 @@ export function coerceAction(raw: any): Action | null {
       return { type: 'wire', from: s(raw.from), to: s(raw.to) }
     case 'orchestrator':
     case 'pauseAll':
+    case 'digest':
       return { type: raw.type }
     case 'handoff':
       return { type: 'handoff', from: arr(raw.from), toAgent: raw.toAgent ? s(raw.toAgent) : undefined, to: raw.to ? arr(raw.to) : undefined, note: raw.note ? s(raw.note) : undefined }

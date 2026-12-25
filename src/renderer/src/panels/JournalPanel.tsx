@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Users } from 'lucide-react'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FileText, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Users } from 'lucide-react'
+import { writeDigest } from '../fleet/digest'
 import { request } from '../lib/api'
+import { useApp } from '../state/store'
 import type { JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
 
@@ -60,6 +62,9 @@ export default function JournalPanel() {
       width={420}
       headerRight={
         <>
+          <button className="icon-btn sm" title="Write today’s digest" onClick={() => void writeDigest().then((ok) => ok && useApp.getState().closeDrawer())}>
+            <FileText size={13} />
+          </button>
           <button className="icon-btn sm" title="Open the folder" onClick={() => void request('journal:open')}>
             <FolderOpen size={13} />
           </button>

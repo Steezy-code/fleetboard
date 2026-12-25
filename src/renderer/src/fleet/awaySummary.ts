@@ -37,7 +37,8 @@ export function awaySummary({ since, entries, fleet }: { since: number; entries:
   const name = (id: string) => fleet?.members[id]?.name ?? 'The Lead'
 
   if (fleet?.ready && fleet.ready.at >= since) lines.push(`${name(fleet.ready.leadId)} finished the goal; it is ready to merge`)
-  for (const e of of('fleet.merge')) lines.push(e.text.replace(/^the /, 'The '))
+  const undone = new Set(of('fleet.undo').map((e) => e.detail?.commit))
+  for (const e of of('fleet.merge')) if (!e.detail?.commit || !undone.has(e.detail.commit)) lines.push(e.text.replace(/^the /, 'The '))
   const asks = fleet?.asks.filter((a) => !a.answer && a.at >= since) ?? []
   if (asks.length) lines.push(`${name(asks[0]!.from)} has ${plural(asks.length, 'question')} for you`)
   const reports = fleet ? reported(fleet, since) : null

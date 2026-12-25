@@ -360,6 +360,19 @@ const answerQuestion = (c: Charter, option: string) => useCharter.getState().edi
  */
 export const charterHead = (c: Charter) => (c.followUpTo ? 'gets this next' : c.replaces ? `starts with this, replacing ${c.replaces}’s team` : 'starts with this')
 
+/** Finished work that cannot be merged is not a finished job: the whole card says so, not only its body. */
+export const readyBlocked = (i: InboxItem) => i.kind === 'ready' && !!i.review?.blocked
+
+/** What a card says after the name on it. */
+export function headOf(i: InboxItem): string {
+  if (i.kind === 'charter') return charterHead(i.charter)
+  if (i.kind === 'approval') return i.approval ? 'asks' : 'is waiting for you'
+  if (i.kind === 'ask') return 'asks'
+  if (i.kind === 'ready') return readyBlocked(i) ? 'finished, but touched what you ruled out' : 'finished the goal'
+  if (i.kind === 'stopped') return 'stopped before finishing'
+  return i.head
+}
+
 /**
  * The card on the command bar: what the user asked for, as it was understood, before anything runs.
  * Confirm is the primary answer, so Enter in the bar starts it; what the user types there edits

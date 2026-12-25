@@ -114,6 +114,12 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   await app.waitFor(() => git(sb, repo, 'branch', '--list', 'solo/*') === '', { label: 'its branch gone' })
 })
 
+test('that merge is in the Night log, under the folder the board knows it by', async () => {
+  const [e] = await app.invoke('journal:read', { days: 1, kind: 'fleet.merge' })
+  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 1, 1, 1])
+  assert.equal(e.project, await state('s.project.path'))
+})
+
 test('the quick switcher opens over a terminal, and goes to a file, a session and a console', async () => {
   const [fork] = await nodes()
   await app.eval(() => (document.querySelector('.xterm-helper-textarea') as HTMLElement).focus())

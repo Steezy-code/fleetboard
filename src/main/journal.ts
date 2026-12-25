@@ -6,7 +6,7 @@ import { dirs } from './paths'
 import { logError } from './errors'
 import type { PauseResult } from '@shared/stop'
 import { dayKey } from '@shared/time'
-import type { JournalEntry, JournalQuery } from '@shared/types'
+import { MAX_PROJECT, type JournalEntry, type JournalQuery } from '@shared/types'
 
 // What happened while nobody was watching.
 //
@@ -43,13 +43,19 @@ function rotate(file: string) {
   fs.renameSync(file, `${file}.${n}`)
 }
 
+/** What could not be read is as good as not there, unless `strict`: then only what is not there is. */
+function skip(e: unknown, strict?: boolean) {
+  if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+}
+
 /** A day's parts, newest first: the file being written, then what was set aside, last first. */
-function partsOf(file: string): string[] {
+function partsOf(file: string, strict?: boolean): string[] {
   const base = path.basename(file)
   let names: string[] = []
   try {
     names = fs.readdirSync(DIR)
-  } catch {
+  } catch (e) {
+    skip(e, strict)
     return [file]
   }
   const rotated = names
@@ -97,7 +103,7 @@ export function append(entry: Omit<JournalEntry, 'at'> & { at?: number }): void 
     kind: String(entry.kind).slice(0, 60),
     text: String(entry.text).replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT)
   }
-  if (entry.project) line.project = String(entry.project).slice(0, 200)
+  if (entry.project) line.project = String(entry.project).slice(0, MAX_PROJECT)
   try {
     if (entry.detail) {
       // bounded, because some of this comes from the renderer and some of it from a model's output;
@@ -132,12 +138,13 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
   const mark = opts.kind === undefined ? '' : `"kind":${JSON.stringify(String(opts.kind))}`
   const out: JournalEntry[] = []
   for (let i = 0; i < days && out.length < limit; i++) {
-    for (const file of partsOf(fileFor(Date.now() - i * 86_400_000))) {
+    for (const file of partsOf(fileFor(Date.now() - i * 86_400_000), opts.strict)) {
       if (out.length >= limit) break
       let text = ''
       try {
         text = fs.readFileSync(file, 'utf8')
-      } catch {
+      } catch (e) {
+        skip(e, opts.strict)
         continue // no such day
       }
       for (const l of text.split('\n').reverse()) {

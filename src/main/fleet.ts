@@ -1843,13 +1843,15 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       // own, which an Undo would revert)
       const after = (await git(s.projectPath, ['rev-parse', 'HEAD'])).out.trim()
       const commit = after && after !== before ? after : ''
+      const lines = s.ready?.stat?.reduce((sum, f) => ({ add: sum.add + f.add, del: sum.del + f.del }), { add: 0, del: 0 })
       journal({
         kind: 'fleet.merge',
         text: commit ? `the team's branch ${lead.branch} was merged into ${current.out}` : `the team's branch ${lead.branch} was already in ${current.out}`,
         project: s.projectPath,
         // which commit: the night log is where you look for a merge you did not watch, and that is
         // the one thing that identifies it afterwards
-        detail: { branch: lead.branch, into: current.out, commit, commits: s.ready?.commits, files: s.ready?.files.length }
+        // title and lines are for the digest (shared/digest.ts); a detail that is too long is dropped whole
+        detail: { branch: lead.branch, into: current.out, commit, commits: s.ready?.commits, files: s.ready?.files.length, title: lead.task?.slice(0, 200), added: lines?.add, removed: lines?.del }
       })
       // what it took, for the next plan's estimate; not waited for, and only when there was something to merge
       if (commit) void recordTeam(s, lead)
@@ -1887,6 +1889,8 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
     if (await unfinishedOperation(s.projectPath)) await git(s.projectPath, ['revert', '--abort'])
     return { ok: false, error: r.err.slice(0, 600) || r.out.slice(0, 600) }
   }
+  // the log says that it was merged, so it has to say this too
+  journal({ kind: 'fleet.undo', text: `the merge ${commit.slice(0, 7)} was undone`, project: s.projectPath, detail: { commit } })
   return { ok: true }
 }
 

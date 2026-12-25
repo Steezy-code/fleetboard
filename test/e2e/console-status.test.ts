@@ -22,6 +22,8 @@ after(async () => {
 })
 
 const spawnClaude = () => app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'claude' })[0] as string)
+// the hook that sets needs-you comes before the dialog is drawn, and until then there is nothing to answer
+const dialogOf = (id: string) => app.waitFor(() => app.invoke('pty:prompt', id), { label: 'the dialog on screen' })
 const send = (id: string, text: string) => app.eval(({ id, text }) => (window as any).__fleetboard.sendToConsole(id, text, true), { id, text })
 
 test('a console goes starting → idle (SessionStart hook) → working → idle', async () => {
@@ -69,6 +71,7 @@ test("a team rule's answer types nothing unless the dialog asks for exactly its 
   await app.waitStatus(id, 'idle')
   await send(id, 'please run the tests')
   await app.waitStatus(id, 'needs-you')
+  await dialogOf(id)
   const fp = await app.invoke('pty:ruleFingerprint', id)
   assert.equal(typeof fp, 'string', 'the definition files of the console’s folder')
   const keysBefore = app.fakeLog((e) => e.event === 'keys').length
@@ -85,6 +88,7 @@ test('a team rule never answers a command a rule may not cover, even word for wo
   await app.waitStatus(id, 'idle')
   await send(id, 'please deploy')
   await app.waitStatus(id, 'needs-you')
+  await dialogOf(id)
   const fp = await app.invoke('pty:ruleFingerprint', id)
   const keysBefore = app.fakeLog((e) => e.event === 'keys').length
   assert.deepEqual(await app.invoke('pty:answerByRule', id, { option: 'Yes' }, 'rm -rf build', 'Maya', fp), { ok: false, reason: 'changed' })
@@ -96,7 +100,7 @@ test('pty:prompt reads the dialog structurally', async () => {
   await app.waitStatus(id, 'idle')
   await send(id, 'deploy again')
   await app.waitStatus(id, 'needs-you')
-  const p = await app.invoke('pty:prompt', id)
+  const p = await dialogOf(id)
   assert.equal(p.kind, 'menu')
   assert.equal(p.question, 'Do you want to proceed?')
   assert.deepEqual(
