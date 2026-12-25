@@ -21,7 +21,7 @@ import { dayKey } from '@shared/time'
 
 /**
  * `at` is who a step is for (of a handoff, whose work it is; `takes` is who gets it) and `starts` the consoles it
- * starts, all as read when the plan was made (freezeTargets).
+ * starts, all as read when the plan was made (freezeTargets). `stays`: started by the plan itself, so a close spares it.
  * `spoken`: said aloud, so in a shell the Enter is left to the user, as a word misheard would run.
  * `byModel`: a model made the plan, so the brief of its handoff is asked about before an agent acts on it by itself.
  */
@@ -31,7 +31,7 @@ export type Action =
   | { type: 'pause'; targets: string[]; at?: string[] }
   | { type: 'resume'; targets: string[]; at?: string[] }
   | { type: 'pauseAll' }
-  | { type: 'kill'; targets: string[]; at?: string[] }
+  | { type: 'kill'; targets: string[]; at?: string[]; stays?: string[] }
   | { type: 'group'; targets: string[]; name: string; role?: Role | string; at?: string[] }
   | { type: 'ungroup'; team: string; id?: string }
   | { type: 'deleteTeam'; team: string; id?: string; at?: string[] }
@@ -386,9 +386,10 @@ export function freezeTargets(actions: Action[]): Action[] {
       case 'kill': {
         // "all", a team or an agent's kind is not said of what the plan itself has just started
         const own = a.targets.some(isPronoun) ? them : []
-        const ids = read(a.targets, 'workspace').ids.filter((id) => !isNew(id) || own?.includes(id) || isNamed(a.targets, id))
+        const all = read(a.targets, 'workspace').ids
+        const ids = all.filter((id) => !isNew(id) || own?.includes(id) || isNamed(a.targets, id))
         them = selectedConsoles().filter((id) => !ids.includes(id))
-        return { ...a, at: ids }
+        return { ...a, at: ids, stays: all.filter((id) => !ids.includes(id)) }
       }
       case 'send':
         return a.at ? a : { ...a, at: forWhom(a.targets, read(a.targets)) }
@@ -542,7 +543,7 @@ export function describe(a: Action, full = false): string {
       return 'pause every console'
     case 'kill': {
       const ids = idsOf(a)
-      return ids.length ? `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}` : `close ${a.targets.join(', ')}`
+      return ids.length ? `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}` : closesNobody(a)
     }
     case 'group':
       return `group ${who(a, idsOf(a))} as ${a.name}`
@@ -576,6 +577,10 @@ export function describe(a: Action, full = false): string {
       return `say “${clip(a.text)}”`
   }
 }
+
+/** A close that finds nobody, and who of those it means stays. */
+const closesNobody = ({ targets, stays = [] }: Of<'kill'>) =>
+  `close ${targets.join(', ')}${stays.length ? `, but ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}` : ''}`
 
 /** Each step of a plan in words. */
 export const describeAll = (actions: Action[]) => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, true))).filter(Boolean)
@@ -671,7 +676,7 @@ export function confirmPrompt(actions: Action[]): string {
     if (a.type === 'kill') {
       const ids = idsOf(a)
       names = names.concat(ids.filter((id) => !isNew(id)).map(nameOf))
-      parts.push(ids.length && !ids.some(isNew) ? `close ${ids.length} console${ids.length === 1 ? '' : 's'}` : `close ${namesOf(ids) || a.targets.join(', ')}`)
+      parts.push(!ids.length ? closesNobody(a) : ids.some(isNew) ? `close ${namesOf(ids)}` : `close ${ids.length} console${ids.length === 1 ? '' : 's'}`)
     } else if (a.type === 'deleteTeam') {
       const g = resolveTeam(a.id ?? a.team)
       const m = goesWith(a)
@@ -791,7 +796,10 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'kill': {
       const ids = idsOf(a, made)
-      if (!ids.length) return { ok: false, line: `No console here matches ${a.targets.join(', ')}.` }
+      const stays = there(a.stays ?? [], made)
+      if (!ids.length) {
+        return { ok: false, line: stays.length ? `Nothing was closed. ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}, as this plan has just started ${stays.length > 1 ? 'them' : 'it'}.` : `No console here matches ${a.targets.join(', ')}.` }
+      }
       const names = namesOf(ids)
       await killConsoles(ids, { confirm: false })
       lastIds = []
@@ -817,6 +825,7 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'ungroup': {
       const g = resolveTeam(a.id ?? a.team)
+      // also where the same plan has made another one of that name since: the step is for the one there was before
       if (!g) return { ok: false, line: `No group called ${a.team}.` }
       touch(teamMembers(g.id))
       app.removeGroup(g.id, false)
@@ -824,6 +833,7 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'deleteTeam': {
       const g = resolveTeam(a.id ?? a.team)
+      // as above
       if (!g) return { ok: false, line: `No group called ${a.team}.` }
       const members = goesWith(a)
       // who joined it since stays, on the board and without the group

@@ -1231,3 +1231,25 @@ test('a handoff that comes to nothing ends the plan, and nobody is closed after 
   await runCommand('confirm', 'typed')
   assert.deepEqual([closed(), lines().at(-1)], [[], 'Not done after that: close 1 console · Maya'])
 })
+
+test('where only what the plan has just started is left to close, the question and the reply say that it stays', async () => {
+  const start = (count: number, team?: string) => ({ type: 'spawn', agent: 'claude', count, team })
+  const cases: [string, object[], string, string][] = [
+    ['start a claude then close all', [start(1), { type: 'kill', targets: ['all'] }], 'about to spawn 1 Claude Code, then close all, but the new Claude Code stays, say confirm', 'Nothing was closed. Zoe stays, as this plan has just started it.'],
+    ['start two in webs and close webs', [start(2, 'Webs'), { type: 'kill', targets: ['Webs'] }], 'about to spawn 2 Claude Code in Webs, then close Webs, but the 2 new Claude Code stay, say confirm', 'Nothing was closed. Zoe, Ada stay, as this plan has just started them.'],
+    // nobody by that name: there is nobody who stays
+    ['start a claude and close Kai', [start(1), { type: 'kill', targets: ['Kai'] }], 'about to spawn 1 Claude Code, then close Kai, say confirm', 'No console here matches Kai.']
+  ]
+  for (const [text, actions, says, line] of cases) {
+    withShells()
+    ipc.handle('pty:kill', () => {})
+    useApp.getState().removeNodes(nodes().map((n) => n.id))
+    ipc.sent.length = 0
+    await withBrief(text, actions)
+    assert.equal(prompt(), says)
+    assert.equal(useVoice.getState().pending!.steps[1], says.replace(/^about to .*, then /, '').replace(', say confirm', ''))
+    await runCommand('confirm', 'typed')
+    assert.equal(lastLine(), line)
+    assert.equal(nodes().length, text.includes('two') ? 2 : 1)
+  }
+})
