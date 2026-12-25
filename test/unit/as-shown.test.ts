@@ -249,7 +249,7 @@ test('a team of such a project: the same, and what the user ruled out is refused
   const one: string = await ipcMain.invoke('fleet:diff', at.id, at.ready().risks![0]!.file)
   assert.match(one, /^\+EVIL$/m)
   assert.ok(!one.includes('infra/prod.tf'))
-  assert.match(await at.merge(), /^Not merged: the team's work brings in app\/\.env, /)
+  assert.match(await at.merge(), /^Not merged: the team's work would overwrite app\/\.env, which git ignores here, /)
   ruledOut('relative', 'infra/prod.tf')
   assert.match(await at.merge(), /infra\/prod\.tf/)
   assert.equal(fs.readFileSync(path.join(at.d, 'app', '.env'), 'utf8'), 'SECRET')
