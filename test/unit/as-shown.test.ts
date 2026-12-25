@@ -31,6 +31,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { declareProject } = await import('../../src/main/roots')
+const { git } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (d: string, files: Record<string, string>) => {
   for (const [name, text] of Object.entries(files)) {
@@ -99,7 +100,7 @@ async function team(id: string, work: (top: string) => void, { mine = (_d: strin
   const at = {
     d, remote, top, branch, id,
     ready: () => fleet.fleetState(id)!.ready!,
-    finish: () => finish(id),
+    finish: () => tool(id, 'fleet_finish', { summary: 'the work' }),
     diff: (): Promise<string> => ipcMain.invoke('fleet:diff', id),
     merge: async () => (await fleet.mergeReady(id, at.ready().head)).error ?? '',
     ask: () => ipcMain.invoke('fleet:beforePr', id),
@@ -111,14 +112,14 @@ async function team(id: string, work: (top: string) => void, { mine = (_d: strin
   teams.set(id, at)
   return at
 }
-/** The Lead's fleet_finish, over the server as its CLI calls it. */
-async function finish(id: string): Promise<string> {
-  const { env, args } = fleet.fleetLaunch({ id, agentId: 'claude', cwd: ALL, cols: 80, rows: 24 }, { HOME: ALL, USERPROFILE: ALL })! as any
-  const token = env?.FB_MCP_TOKEN ?? /Bearer ([^"\\]+)/.exec(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'))![1]
+/** A tool that the Lead calls, over the server as its CLI does. */
+async function tool(id: string, name: string, args: object): Promise<string> {
+  const { env, args: argv } = fleet.fleetLaunch({ id, agentId: 'claude', cwd: ALL, cols: 80, rows: 24 }, { HOME: ALL, USERPROFILE: ALL })! as any
+  const token = env?.FB_MCP_TOKEN ?? /Bearer ([^"\\]+)/.exec(fs.readFileSync(argv[argv.indexOf('--mcp-config') + 1], 'utf8'))![1]
   const r = await fetch(`http://127.0.0.1:${(server!.address() as any).port}/mcp/${id}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_finish', arguments: { summary: 'the work' } } })
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
   })
   return ((await r.json()) as any).result.content[0].text
 }
@@ -186,6 +187,8 @@ await team('relative', template)
 await team('renamed', intoOld)
 await team('pointer', pointer, { mine: submodule, project: '' })
 for (const id of ['one', 'two']) await team(id, work)
+const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
+await team('merges', work, { mine: release })
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
 /** how long it takes to end a console */
@@ -277,6 +280,49 @@ test('a submodule’s new commit is shown whatever .gitmodules says, and is not 
   // the one in the user's folder is not the agents', but .git/config is everyone's
   g(crew.d, 'config', 'submodule.sub.ignore', 'all')
   assert.match(await crew.merge(), /^this work changed sub \(ruled out by "sub"\)/)
+})
+
+/** A merge in `top`, into a branch for which .git/config says how: a conflict stays one, and else the work comes in. */
+async function plainMerge(top: string, merge: () => Promise<string>, conflict: RegExp) {
+  const own = `branch.${g(top, 'symbolic-ref', '--short', 'HEAD')}.mergeOptions`
+  const ways = [[own, '-X theirs'], [own, '-s ours'], ['pull.twohead', 'ours'], ['merge.default', 'union']] as const
+  const before = head(top)
+  commit(top, 'mine', { 'app/a.ts': 'mine\n' })
+  const mine = head(top)
+  for (const [key, value] of ways) {
+    g(top, 'config', key, value)
+    assert.match(await merge(), conflict, `${key} = ${value}`)
+    assert.deepEqual([head(top), g(top, 'status', '--porcelain'), fs.readFileSync(path.join(top, 'app', 'a.ts'), 'utf8')], [mine, '', 'mine\n'])
+    g(top, 'config', '--unset', key)
+  }
+  g(top, 'reset', '-q', '--hard', before)
+  // with `-s ours`, the last of its two, for this branch
+  for (const [key, value] of ways) g(top, 'config', key, value)
+  const said = await merge()
+  assert.equal(fs.readFileSync(path.join(top, 'app', 'a.ts'), 'utf8'), 'b\n')
+  assert.equal(g(top, 'log', '-1', '--format=%P').split(' ').length, 2)
+  return said
+}
+
+test('a merge goes by no option in a config that settles a conflict without a word, or leaves the work out', async () => {
+  const at = await solo(work, release)
+  assert.equal(await plainMerge(at.d, async () => at.merge(await at.look()), /^Not merged, and your checkout is as it was: [\s\S]*CONFLICT \(content\)/), '')
+
+  // a worker's branch into the Lead's
+  const crew = teams.get('merges')!
+  g(crew.top, 'branch', 'worker')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  const { members } = fleet.fleetState('merges')!
+  members.w = { ...members.merges!, id: 'w', name: 'Worker', role: 'worker', leadId: 'merges', cwd: ALL, branch: 'worker' }
+  assert.match(await plainMerge(crew.top, () => tool('merges', 'fleet_merge', { worker: 'Worker' }), /^Merge failed; conflicts in: app\/a\.ts\./), /^Merged Worker's work into fleet\/merges: /)
+  // and the Lead's into the user's
+  await teamOf('merges')
+  assert.equal(await plainMerge(crew.d, crew.merge, /CONFLICT \(content\)/), '')
+})
+
+test('the Git card’s Pull goes by git’s own rules for a merge, or the user’s', async () => {
+  const says = async (hooks: boolean) => (await git(made, ['config', '--get-regexp', '^merge\\.(directoryrenames|default)$'], { hooks })).stdout
+  assert.deepEqual([await says(true), await says(false)], ['', 'merge.directoryrenames false\nmerge.default text\n'])
 })
 
 test('changes that are longer than what is shown say so in their last line', async () => {

@@ -160,12 +160,8 @@ export async function ghEnv(): Promise<Record<string, string>> {
  *
  * `diff.relative` names files from the folder git runs in and leaves out those outside it. Where the project is a folder in
  * its repository, the user was not shown them, and the check before a merge (wouldTouch, fleet.ts) did not know of them.
- *
- * `merge.directoryRenames`: where the user has renamed a folder, git puts what the other branch adds under the old name into
- * the new one, also when it then calls that a conflict. No diff shows it there, and a file in the way that git ignores is
- * overwritten without a word, as nobody looked for one in that folder. Off, a file goes where it was shown.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short', '-c', 'diff.relative=false', '-c', 'merge.directoryRenames=false']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short', '-c', 'diff.relative=false']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and
@@ -309,6 +305,26 @@ const NO_HOOKS = [['core.hooksPath', process.execPath], ['maintenance.auto', 'fa
 const STAY = ['-c', 'submodule.recurse=false']
 
 /**
+ * A merge that the app makes by itself, and undoing one, brings in what the user was shown, or fails. A config can have it
+ * otherwise, and git reports success all the same:
+ * - `merge.directoryRenames`: where the user has renamed a folder, git puts what the other branch adds under the old name
+ *   into the new one, also when it then calls that a conflict. No diff shows it there, and a file in the way that git
+ *   ignores is overwritten without a word, as nobody looked for one in that folder. Off, a file goes where it was shown;
+ * - `merge.default=union` takes both sides of a conflict. An attribute that says so for a file still counts;
+ * - `branch.<name>.mergeOptions` and `pull.twohead` are not here, but in HOW_TO_MERGE.
+ * What the user merges in the Git card goes by their own settings.
+ */
+const AS_SHOWN = ['-c', 'merge.directoryRenames=false', '-c', 'merge.default=text']
+
+/**
+ * `branch.<name>.mergeOptions`, for every merge into that branch: with `-X theirs` a conflict is settled for the other side,
+ * `-s ours` leaves the work out, and `--no-commit` leaves it uncommitted. An empty one resets it. And `pull.twohead`, which
+ * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `recursive` is in
+ * every git; the newer `ort`, the default since 2.34, is what it means since 2.50. So it is said only where the config has one.
+ */
+const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
+
+/**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
  * that an agent made (push.followTags; a release may start from one), options for the server, or commits of a submodule.
  * Where the commit names one of a submodule that no remote has, git refuses the push and says which. Of a submodule that
@@ -327,7 +343,8 @@ const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|for-each-ref|stash l
 
 /**
  * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
- * of them includes. As environment and not as -c, which would end a name at the first "=" in it.
+ * of them includes. And what it says of how to merge (HOW_TO_MERGE). As environment and not as -c, which would end a name
+ * at the first "=" in it. A git before 2.31 does not look at this environment: it has no such hooks, but its merges still go by that.
  *
  * Throws where the names cannot be had. Git is not run then: nobody knows what it would run. Next to nothing is refused
  * that would have worked, as a config git cannot read stops the call itself too: only a hook whose name is not UTF-8,
@@ -346,8 +363,9 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const lost = hooks.find((h) => h.includes('\ufffd'))
   if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
   const at = Number(env.GIT_CONFIG_COUNT)
+  const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false'])]
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'recursive' : ''])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
@@ -381,7 +399,7 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? ONE_COMMIT : STAY)]
+  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? ONE_COMMIT : [...STAY, ...AS_SHOWN])]
   const first = [...GIT_OPTS, ...own, ...gitOpts]
   const env = { ...(await gitEnv()), ...more }
   if (!hooks) {
