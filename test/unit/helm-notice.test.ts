@@ -313,13 +313,29 @@ test('"Summarise what it tried" is picked when there is an answer, and the Night
   later(t)
   ipc.handle('cli:run', () => ({ code: 0, text: '{"doing":"Migrating","failed":"The database","tried":"Three times","next":"Start it"}' }))
   await pick(1)
-  assert.equal(useHelm.getState().card?.tried !== undefined, true)
+  assert.ok(useHelm.getState().tried)
   assert.equal(card(), null)
   assert.deepEqual(night(), [
     'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking”, “Summarise what it tried” and “Show it”.',
     "You picked “Summarise what it tried” on Oracle's notice: Maya has printed the same error 3 times."
   ])
   assert.deepEqual(typed(), [])
+})
+
+test('a summary left open keeps no other notice away', async (t) => {
+  useApp.getState().setStatus('b', 'working')
+  const pass = await stuck(t)
+  later(t)
+  ipc.handle('cli:run', () => ({ code: 0, text: '{"doing":"Migrating","failed":"The database","tried":"Three times","next":"Start it now"}' }))
+  await pick(1)
+  const { tried } = useHelm.getState()
+  assert.equal(card(), null)
+  for (let i = 0; i < 3; i++) {
+    screen.b = [...(screen.b ?? []), 'once more', 'psql: error: the same for Bo']
+    await pass(0.5)
+  }
+  assert.equal(card()?.signal.detail, 'Bo has printed the same error 3 times.')
+  assert.ok(tried && useHelm.getState().tried === tried)
 })
 
 test('a summary that came to nothing leaves the notice with its other buttons', async (t) => {

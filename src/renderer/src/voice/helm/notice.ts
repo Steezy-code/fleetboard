@@ -303,12 +303,12 @@ export async function pick(i: number) {
 
 /** The click on the step that Oracle's card suggests (tried.ts), and the only way it goes out. */
 export async function sendStep() {
-  const { card } = useHelm.getState()
-  const { to, next, at } = card?.tried ?? {}
-  if (!to || !next || Date.now() - at! < SETTLE_MS) return
+  const { tried } = useHelm.getState()
+  if (!tried?.to || Date.now() - tried.at < SETTLE_MS) return
+  const { to, next } = tried
   if (!(await mayRunIn([{ type: 'send', targets: [to.id], text: next, submit: true }]))) return
   // a second click, or another card while that was asked
-  if (useHelm.getState().card !== card) return
+  if (useHelm.getState().tried !== tried) return
   dismissHelm()
   await askNow(to.id, to.name, next, `Sent to ${to.name}`)
 }

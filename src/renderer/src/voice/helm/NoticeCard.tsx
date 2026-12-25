@@ -1,4 +1,5 @@
 import { AppWindow, Pause, Send, Sparkles, X } from 'lucide-react'
+import { useHelm } from './helm'
 import { notNow, pick, useNotice } from './notice'
 
 /**
@@ -7,11 +8,15 @@ import { notNow, pick, useNotice } from './notice'
  */
 export function NoticeCard() {
   const up = useNotice((s) => s.up)
+  const answered = useHelm((s) => s.tried?.request)
   return (
     <>
       {/* always there: a screen reader is told of what is put in it, not of a region that arrives with its text */}
       <div className="sr-only" role="status">
         {up && `Oracle noticed: ${up.signal.detail}`}
+      </div>
+      <div className="sr-only" role="status">
+        {answered && `Oracle answered “${answered}”.`}
       </div>
       {up && <Card {...up} />}
     </>

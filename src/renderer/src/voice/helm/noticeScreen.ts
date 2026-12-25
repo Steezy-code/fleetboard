@@ -5,7 +5,7 @@ import { stripAnsi } from '@shared/ansi'
 
 /** Other people's words on a card: one line, cut short, with nothing in it that is not seen. */
 export function plain(s: string, max = 140): string {
-  const t = [...stripAnsi(s).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/g, ' ').trim()]
+  const t = [...stripAnsi(s).replace(/[\p{Cc}\p{Cf}\p{DI}\u2800]+/gu, ' ').replace(/\s+/g, ' ').trim()]
   return t.length > max ? `${t.slice(0, max - 1).join('')}…` : t.join('')
 }
 

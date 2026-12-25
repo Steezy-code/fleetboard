@@ -13,6 +13,8 @@ import { dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryInd
 /** Helm's card above the command bar: the reply and 1-3 one-click routes. */
 export function HelmCard() {
   const card = useHelm((s) => s.card)
+  const tried = useHelm((s) => s.tried)
+  const up = card ?? tried
   const projectId = useApp((s) => s.project?.id)
   // re-measure whenever the caption below may have changed
   const phase = useVoice((s) => s.phase)
@@ -34,7 +36,7 @@ export function HelmCard() {
 
   // sit above the caption when it shows, else just above the bottom bar
   useLayoutEffect(() => {
-    if (!card) return
+    if (!up) return
     const measure = () => {
       const cap = document.querySelector('.voice-caption') as HTMLElement | null
       const bar = document.querySelector('.bottombar') as HTMLElement | null
@@ -59,7 +61,7 @@ export function HelmCard() {
 
   // Esc dismisses (not while typing in a console or a dialog is up)
   useEffect(() => {
-    if (!card) return
+    if (!up) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       const app = useApp.getState()
@@ -71,12 +73,12 @@ export function HelmCard() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [card])
+  }, [up])
 
-  // nothing left to click (an answer, or the only route already ran): fade out after a while. Four parts take their time to read
+  // nothing left to click (an answer, or the only route already ran): fade out after a while
   const primary = primaryIndex(card)
   useEffect(() => {
-    if (!card || card.tried || primary != null || hover) return
+    if (!card || primary != null || hover) return
     const t = window.setTimeout(() => {
       if (useHelm.getState().card?.id === card.id) dismissHelm()
     }, 15000)
@@ -86,11 +88,11 @@ export function HelmCard() {
   void phase
   void pending
   void capReply
-  if (!card) return null
+  if (!up) return null
 
   return (
     <div
-      className="helm-card"
+      className={`helm-card ${tried ? 'tried' : ''}`}
       style={{ bottom }}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseEnter={() => setHover(true)}
@@ -101,15 +103,16 @@ export function HelmCard() {
           <Sparkles size={13} />
         </span>
         <span className="helm-name">Oracle</span>
-        <span className="helm-req" title={card.request}>
-          “{card.request}”
+        <span className="helm-req" title={up.request}>
+          “{up.request}”
         </span>
         <button className="icon-btn helm-x" title="Dismiss (Esc)" onClick={dismissHelm}>
           <X size={13} />
         </button>
       </div>
-      {card.tried ? <TriedParts {...card.tried} /> : <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>}
-      {card.options.length > 0 && (
+      {tried && <TriedParts {...tried} />}
+      {card && <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>}
+      {card && card.options.length > 0 && (
         <div className="helm-options">
           {card.options.map((o, i) => (
             <OptionRow key={i} o={o} i={i} primary={i === primary} ran={i === card.ran} />

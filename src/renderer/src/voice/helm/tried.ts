@@ -1,15 +1,17 @@
 // "Summarise what it tried" on a stuck notice: the end of a console goes to the planner's CLI, which only
 // reads, and what it says comes up as Oracle's card. Its one step is a model's words, made from what a
 // console printed: only a click on its own button sends it (sendStep in notice.ts), so it is no option of
-// the card, which Enter, a number, a word or "auto" could run.
+// a card, which Enter, a number, a word or "auto" could run.
 import { consoleTail } from '../../engine/consoles'
-import { errorText, uid } from '../../lib/api'
+import { errorText } from '../../lib/api'
 import { allConsoles, useApp } from '../../state/store'
 import { setVoice } from '../thread'
 import { askOracle, useHelm } from './helm'
 import { plain } from './noticeScreen'
 
 export interface Tried {
+  /** what was asked for, as the card's head says it */
+  request: string
   doing: string
   failed: string
   tried: string
@@ -59,13 +61,13 @@ export async function summarise(id: string, name: string): Promise<boolean> {
     const part = (key: string, max = STEP) => (typeof json[key] === 'string' ? plain(json[key], max) : '')
     const said = { doing: part('doing'), failed: part('failed'), tried: part('tried'), next: part('next') }
     if (!said.doing && !said.failed && !said.tried) throw new Error('its reply could not be read')
-    // It begins as a sentence does: a CLI takes "/clear", "!rm" or "#note" as a command of its own. And a
-    // shell runs what it is sent, which a sentence is not made for.
+    // A sentence of two words or more: a CLI takes "/clear", "!rm", "#note" or "exit" as a command of its own,
+    // and attaches the file that an @ names. And a shell runs what it is sent, which a sentence is not made for.
     const c = allConsoles().find((x) => x.id === id)
-    const usable = /^[\p{L}\p{N}"'“‘(`]/u.test(said.next) && part('next', Infinity).length <= STEP
+    const usable = /^[\p{L}\p{N}"'“‘(`]\S* \S/u.test(said.next) && !/(?<![\p{L}\p{N}])@/u.test(said.next) && part('next', Infinity).length <= STEP
     const listens = c && useApp.getState().live[id] && c.data.agentId !== 'shell' && !c.data.command
     setVoice({ captionUntil: 0 })
-    useHelm.setState({ card: { id: uid('helm'), request, source: 'typed', reply: '', options: [], ran: null, tried: { ...said, to: usable && listens ? { id, name } : null, at: Date.now() } } })
+    useHelm.setState({ card: null, tried: { ...said, request, to: usable && listens ? { id, name } : null, at: Date.now() } })
     return true
   } catch (e) {
     if (here()) useApp.getState().toast(`Oracle could not summarise what ${name} tried: ${plain(errorText(e), 200)}`, 'warn')

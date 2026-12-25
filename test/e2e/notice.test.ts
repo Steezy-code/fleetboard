@@ -145,6 +145,7 @@ test('"Summarise what it tried" brings Oracle’s card, and only a click on its 
   await click('.notice-card .helm-opt-main', 'Summarise what it tried')
   const text = await app.waitFor(async () => (await app.texts('.helm-card'))[0], { label: 'the answer' })
   assert.match(text, /Summarise what Cleo tried/)
+  assert.ok((await app.eval(() => (window as any).regions.map((e: Element) => e.isConnected && e.textContent))).includes('Oracle answered “Summarise what Cleo tried”.'), 'a screen reader is told')
   for (const part of Object.values(TRIED)) assert.ok(text.includes(part), part)
   assert.match(text, /once more\.\s+Send this to Cleo\s+Esc dismisses$/)
   assert.equal(await app.eval(() => document.querySelectorAll('.helm-tried :not(div, dt, dd)').length), 0, 'text, and nothing made of it')
@@ -165,6 +166,14 @@ test('"Summarise what it tried" brings Oracle’s card, and only a click on its 
   await new Promise((r) => setTimeout(r, 16_000))
   assert.equal((await app.texts('.helm-card')).length, 1, 'still there after the time in which an answer without a button fades')
   assert.equal(typed(), before)
+
+  // to read it and then write to the agent in one's own words: they go where the bar says, and the summary stays
+  await app.eval((id) => (window as any).__fleetboard.useApp.setState({ selection: [id] }), cleo)
+  await type('use the postgres that runs already')
+  await app.press('Enter', 'Enter', 13)
+  await app.waitFor(() => typed().includes('use the postgres that runs already'), { label: 'the words in the terminal' })
+  assert.equal((await app.texts('.helm-card')).length, 1)
+  assert.equal(app.fakeLog((e) => e.event === 'print').length, 1, 'Oracle was not asked')
 
   await click('.helm-card .helm-opt-main', 'Send this to Cleo')
   await app.waitFor(() => typed().includes(STEP), { label: 'the step in the terminal' })

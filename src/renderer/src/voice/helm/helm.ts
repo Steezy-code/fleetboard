@@ -57,21 +57,24 @@ export interface HelmCardData {
   options: HelmOption[]
   /** index of the option that already ran (auto) */
   ran: number | null
-  /** what a stuck console tried, in place of the reply: its step is no option, so that nothing but its button sends it */
-  tried?: Tried
 }
 
 interface HelmState {
   card: HelmCardData | null
+  /**
+   * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
+   * answer: this only a click can, so to the bar, to speech, to the Inbox and to a notice it is not there.
+   */
+  tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */
   thinking: boolean
   /** text the command bar should take back ("Edit"); n bumps on every request */
   draft: { text: string; n: number; team?: boolean } | null
 }
 
-export const useHelm = create<HelmState>(() => ({ card: null, thinking: false, draft: null }))
+export const useHelm = create<HelmState>(() => ({ card: null, tried: null, thinking: false, draft: null }))
 
-export const dismissHelm = () => useHelm.setState({ card: null })
+export const dismissHelm = () => useHelm.setState({ card: null, tried: null })
 
 export const HELM_PANELS = ['ci', 'missionMap', 'loops', 'memory', 'knowledge', 'documents', 'diagrams', 'code', 'markdown', 'usage', 'settings', 'sweep', 'presets', 'git', 'chat', 'orchestrator', 'accounts', 'skills', 'journal', 'sessions']
 
@@ -294,7 +297,7 @@ export function showHelm(res: HelmResult, request: string, source: Source) {
   reply(res.reply, false)
   if (res.options.length) thread().add('plan', `Oracle suggests · ${res.options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`)
   const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null }
-  useHelm.setState({ card })
+  useHelm.setState({ card, tried: null })
   if (res.auto != null) {
     useHelm.setState({ card: { ...card, ran: res.auto } })
     const o = res.options[res.auto]
