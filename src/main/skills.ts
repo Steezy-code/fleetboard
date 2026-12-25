@@ -6,6 +6,7 @@ import type { MainContext } from './context'
 import { readRegularText } from './paths'
 import { writeText } from './fsops'
 import { userEnv } from './env'
+import { removeTree } from './platform'
 import { allowedPath, outsideMessage } from './roots'
 
 // Claude Code skills: folders with a SKILL.md (YAML frontmatter name + description) under
@@ -154,7 +155,7 @@ export function register(ctx: MainContext) {
 
   ipc.handle('skills:delete', (_e, dir: string, projectPath?: string) => {
     if (!insideRoots(dir, projectPath) || !fs.existsSync(path.join(dir, 'SKILL.md'))) throw new Error('Not a skill folder')
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
     return true
   })
 

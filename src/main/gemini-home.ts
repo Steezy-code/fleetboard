@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { dirs, writeJsonAtomic } from './paths'
-import { homeOf, linkPath } from './platform'
+import { homeOf, linkPath, removeTree } from './platform'
 
 // Gemini CLI takes MCP servers only from its settings files, so a team console gets a Gemini home of
 // its own (GEMINI_CLI_HOME): every entry of the user's ~/.gemini linked in (sign-in, trusted folders,
@@ -85,7 +85,7 @@ export function geminiTeamHome(memberId: string, server: { url: string; token: s
 }
 
 export function removeGeminiTeamHome(memberId: string) {
-  fs.rmSync(path.join(dirs.root, 'gemini-homes', memberId.replace(/[^\w-]/g, '_')), { recursive: true, force: true })
+  removeTree(path.join(dirs.root, 'gemini-homes', memberId.replace(/[^\w-]/g, '_')))
 }
 
 /** Whether the user trusts this folder (or a parent of it) in Gemini CLI. */

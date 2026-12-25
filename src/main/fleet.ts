@@ -206,7 +206,8 @@ export function unlinkHeavyDirs(wt: string): boolean {
   for (const d of LINKED_DIRS) {
     const p = path.join(wt, d)
     try {
-      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.rmSync(p)
+      // not rmSync: in Electron it takes a junction for a folder and refuses
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(p)
     } catch {
       return false
     }
@@ -313,14 +314,7 @@ async function removeWorktree(s: FleetState, m: FleetMember, deleteBranch: 'merg
   if (!ownWorktree(m, Object.values(s.members), treesDir)) return
   const kept = await keepUncommitted(s, m)
   if (kept === 'failed') return
-  for (const d of LINKED_DIRS) {
-    const p = path.join(m.cwd, d)
-    try {
-      if (fs.lstatSync(p).isSymbolicLink()) fs.rmSync(p)
-    } catch {
-      /* not there */
-    }
-  }
+  unlinkHeavyDirs(m.cwd)
   const rm = await git(projectPath, ['worktree', 'remove', '--force', m.cwd])
   if (!rm.ok) return trouble(s, `${m.name}'s folder could not be removed (${rm.err.slice(0, 160)}); it is kept at ${m.cwd}.`)
   const how = branchToDelete(deleteBranch, kept)
@@ -1234,12 +1228,18 @@ async function dismiss(s: FleetState, m: FleetMember, branch: 'merged' | 'force'
   // session into them again (Gemini CLI saves on SIGHUP)
   await ctx.ptys.stop(m.id)
   await removeWorktree(s, m, branch)
-  if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
-  if (m.agentId === 'antigravity' || m.agentId === 'freebuff') {
-    try { removeAgentProfile(m.agentId, m.id) } catch (e) { logError('fleet', 'Could not remove stopped agent profile: ' + String(e)) }
+  try {
+    if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
+    if (m.agentId === 'antigravity' || m.agentId === 'freebuff') removeAgentProfile(m.agentId, m.id)
+  } catch (e) {
+    // one that is still held stays, and the member and the rest of its team are dismissed all the same
+    logError('fleet', 'Could not remove stopped agent profile: ' + String(e))
   }
-  // its MCP config holds its bearer token
-  fs.rmSync(mcpFile(m.id), { force: true })
+  try {
+    fs.rmSync(mcpFile(m.id), { force: true })
+  } catch (e) {
+    logError('fleet', `Could not remove the MCP config of a stopped member, ${mcpFile(m.id)}: ${String(e)}`)
+  }
   changed(s)
 }
 
