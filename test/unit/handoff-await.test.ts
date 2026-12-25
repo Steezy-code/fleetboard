@@ -36,3 +36,14 @@ test('the source closed while the brief is written: said, not spawned somewhere 
   })
   await assert.rejects(handoff({ fromIds: ['src'], toAgentId: 'claude' }), /no longer on the board/)
 })
+
+test('a terminal takes over no work: the brief is a model’s, and the shell would run it', async () => {
+  const p = useApp.getState().project!
+  const [w1, w2] = p.workspaces
+  const con = (id: string, agentId: string) => ({ ...w1!.nodes[0]!, id, data: { name: id, agentId } })
+  useApp.setState({ project: { ...p, workspaces: [{ ...w1!, nodes: [...w1!.nodes, con('sh', 'shell'), con('rafa', 'claude')] }, w2!] } as never, live: { src: true, sh: true, rafa: true } })
+  for (const to of [{ toAgentId: 'shell' }, { toIds: ['sh'] }]) await assert.rejects(handoff({ fromIds: ['src'], ...to }), /A terminal cannot take over work/)
+  assert.deepEqual(ipc.callsTo('cli:run'), [], 'no brief is written for nobody')
+  assert.deepEqual(await handoff({ fromIds: ['src'], toIds: ['sh', 'rafa'], brief: 'the brief' }), ['rafa'])
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste').map((c) => c.args[0]), ['rafa'])
+})

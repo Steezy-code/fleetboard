@@ -6,7 +6,7 @@ import { AGENTS, AGENT_ALIASES } from '@shared/agents'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { pauseNotes, type PauseResult } from '@shared/stop'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive, killConsoles, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
+import { agentLabel, isLive, isShell, killConsoles, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
 import { panicStop } from '../engine/panic'
 import { handoff } from '../engine/handoff'
 import { memberOf } from '../engine/fleet'
@@ -15,10 +15,12 @@ import { writeDigest } from '../fleet/digest'
 import { ensureOrchestratorNode } from '../orchestration/connect'
 import { DRAWER_NAMES, MODALS, isDrawer } from '../panels/names'
 import { deleteItems } from '../board/deleteSelection'
+import { autoApproves } from '../workbench/prFeedback'
 
+/** `left` of a send: the shells that were meant and do not get it (recipients), kept once its targets are ids (freezeTargets). */
 export type Action =
   | { type: 'spawn'; agent: string; count: number; team?: string; role?: Role | string; prompt?: string }
-  | { type: 'send'; targets: string[]; text: string; submit: boolean }
+  | { type: 'send'; targets: string[]; text: string; submit: boolean; left?: string[] }
   | { type: 'pause'; targets: string[] }
   | { type: 'resume'; targets: string[] }
   | { type: 'pauseAll' }
@@ -35,6 +37,8 @@ export type Action =
   | { type: 'newWorkspace'; name?: string }
   | { type: 'digest' }
   | { type: 'say'; text: string }
+
+type Of<T extends Action['type']> = Extract<Action, { type: T }>
 
 // ---------------------------------------------------------------- context
 
@@ -202,6 +206,31 @@ export function resolveRefs(refs: string[], scope: 'all' | 'workspace' = 'all'):
 }
 
 /**
+ * Who a message goes to. A shell runs it, so it is for one only where a target is its name or its id; `left` are the
+ * shells that "all", "it", a team or an agent word meant besides. `before`: the consoles there were when the plan
+ * began, as a model can work out what the shell that its own plan starts will be called.
+ */
+export function recipients(a: Of<'send'>, before?: Set<string>): { ids: string[]; left: string[]; missing: string[] } {
+  const { ids, missing } = resolveRefs(a.targets)
+  const named = (id: string) => (!before || before.has(id)) && a.targets.some((t) => t.trim().replace(/^@/, '') === id || (!!norm(t) && norm(t.replace(/^(the|a)\s+/i, '')) === norm(nameOf(id))))
+  const left = ids.filter((id) => isShell(id) && !named(id))
+  return { ids: ids.filter((id) => !left.includes(id)), left: [...(a.left ?? []), ...left], missing }
+}
+
+/** The shells a message left out, why, and how it would get there. */
+export const leftOut = (left: string[]) =>
+  left.length ? `Left out ${namesOf(left)}, which would run it as a command. To send it there, name ${left.length === 1 ? 'it' : 'one'}.` : ''
+
+/**
+ * Whether a model's message to this console is asked about first (mayRunIn). It acts on it with no model or person in
+ * between: an agent that approves its own prompts, or a shell, where also a line only typed is run by the next Enter.
+ */
+export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || (a.submit && autoApproves(id))
+
+/** The first message a new console gets. A shell gets none: it is a model's (the local rules start consoles without), and would run. */
+const firstMessage = (a: Of<'spawn'>) => (agentFromWord(a.agent) === 'shell' ? undefined : a.prompt)
+
+/**
  * The plan with its targets resolved now, to the consoles and groups they mean at this moment.
  *
  * A plan that waits for "confirm" was described with the targets of when it was asked ("about to
@@ -223,7 +252,10 @@ export function freezeTargets(actions: Action[]): Action[] {
         const { ids } = resolveRefs(a.targets, 'workspace')
         return ids.length ? { ...a, targets: ids } : a
       }
-      case 'send':
+      case 'send': {
+        const { ids, left } = recipients(a)
+        return ids.length || left.length ? { ...a, targets: ids, left } : a
+      }
       case 'pause':
       case 'resume': {
         const { ids } = resolveRefs(a.targets)
@@ -323,9 +355,9 @@ export function panelFor(word: string): { name: string; drawer?: boolean } | nul
 export function describe(a: Action): string {
   switch (a.type) {
     case 'spawn':
-      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${a.prompt ? `, told “${clip(a.prompt)}”` : ''}`
+      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${firstMessage(a) ? `, told “${clip(a.prompt!)}”` : ''}`
     case 'send':
-      return `${a.submit ? 'send' : 'type'} “${clip(a.text)}” → ${who(a.targets)}`
+      return `${a.submit ? 'send' : 'type'} “${clip(a.text)}” → ${who(a.targets, recipients(a).ids)}`
     case 'pause':
       return `pause ${who(a.targets)}`
     case 'resume':
@@ -337,7 +369,7 @@ export function describe(a: Action): string {
       return `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}`
     }
     case 'group':
-      return `group ${who(a.targets, 'workspace')} as ${a.name}`
+      return `group ${who(a.targets, resolveRefs(a.targets, 'workspace').ids)} as ${a.name}`
     case 'ungroup':
       return `ungroup ${resolveTeam(a.team)?.name ?? a.team}`
     case 'deleteTeam': {
@@ -367,9 +399,9 @@ export function describe(a: Action): string {
 }
 
 /** Names for a step's targets; pronouns stay as said until the step runs. */
-function who(targets: string[], scope: 'all' | 'workspace' = 'all') {
+function who(targets: string[], ids = resolveRefs(targets).ids) {
   if (targets.length && targets.every(isPronoun)) return targets.join(', ')
-  return namesOf(resolveRefs(targets, scope).ids) || targets.join(', ')
+  return namesOf(ids) || targets.join(', ')
 }
 
 const clip = (s: string, n = 60) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
@@ -417,16 +449,19 @@ export function confirmReasons(actions: Action[], userText: string, fromPlanner:
       if (g && teamMembers(g.id).some(isLive)) reasons.push('closes live consoles')
       else if (g && groupTiles(g.id).length) reasons.push('deletes the tiles in a group')
     }
-    if (a.type === 'send') for (const id of resolveRefs(a.targets).ids) messaged.add(id)
+    const to = a.type === 'send' ? recipients(a).ids : []
+    for (const id of to) messaged.add(id)
     if (a.type === 'spawn') {
       spawns += Math.max(1, Math.round(Number(a.count) || 1))
       // a new agent sets to work on words a model wrote, in its own console: worth a look first, and
       // always when it would act on them without asking
-      if (a.prompt && (fromPlanner || useApp.getState().settings.autoApprove)) reasons.push('starts an agent with a task')
+      if (firstMessage(a) && (fromPlanner || useApp.getState().settings.autoApprove)) reasons.push('starts an agent with a task')
     }
     if (fromPlanner) {
       const re = ASKED[a.type]
-      if (re && !re.test(userText)) reasons.push(`adds a step you didn't ask for (${a.type})`)
+      // asked about already, with its text in full (mayRunIn)
+      const asked = a.type === 'send' && !!to.length && to.every((id) => asksFirst(a, id))
+      if (re && !re.test(userText) && !asked) reasons.push(`adds a step you didn't ask for (${a.type})`)
     }
   }
   if (messaged.size > 6) reasons.push('messages more than 6 consoles')
@@ -449,8 +484,8 @@ export function confirmPrompt(actions: Action[]): string {
       names = names.concat(m.map(nameOf))
       parts.push(`delete the ${g?.name ?? a.team} group${m.length ? ` and close ${m.length} console${m.length === 1 ? '' : 's'}` : ''}`)
     } else if (a.type === 'send') {
-      const ids = resolveRefs(a.targets).ids
-      parts.push(ids.length > 6 ? `send that to ${ids.length} consoles` : `message ${namesOf(ids, 3)}`)
+      const { ids } = recipients(a)
+      parts.push(ids.length > 6 ? `send that to ${ids.length} consoles` : `message ${namesOf(ids, 3) || a.targets.join(', ')}`)
     } else if (a.type !== 'say') parts.push(describe(a))
   }
   const lead = names.length && names.length <= 6 ? `${names.join(', ')}, ` : ''
@@ -463,6 +498,8 @@ export interface ActionResult {
   ok: boolean
   /** line for the thread ("Docs group notified: run the tests") */
   line: string
+  /** the part of it that is said also where the planner has words of its own: what was not sent */
+  note?: string
 }
 
 function installed(agentId: string): boolean {
@@ -486,7 +523,8 @@ function wireEnd(ref: string): string | null {
 
 const afterLayout = (fn: () => void) => window.setTimeout(fn, 60)
 
-export async function runAction(a: Action): Promise<ActionResult> {
+/** `before`: the consoles there were when the plan it is a step of began (recipients). */
+export async function runAction(a: Action, before?: Set<string>): Promise<ActionResult> {
   const app = useApp.getState()
   switch (a.type) {
     case 'spawn': {
@@ -499,14 +537,16 @@ export async function runAction(a: Action): Promise<ActionResult> {
         const existing = resolveTeam(a.team)
         group = existing ? existing.id : { name: titleCase(a.team), role: roleFor(a.role ?? a.team) ?? 'General' }
       }
-      const ids = spawnConsoles({ agentId, count, group, initialPrompt: a.prompt })
+      const ids = spawnConsoles({ agentId, count, group, initialPrompt: firstMessage(a) })
       touch(ids)
       afterLayout(() => useApp.getState().fitAll())
-      return { ok: !!ids.length, line: `Spawned ${count} ${agentLabel(agentId)} → ${namesOf(ids)}` }
+      const note = a.prompt && !firstMessage(a) ? `“${clip(a.prompt)}” was not typed there: it would run as a command.` : undefined
+      return { ok: !!ids.length, line: `Spawned ${count} ${agentLabel(agentId)} → ${namesOf(ids)}${note ? `. ${note}` : ''}`, note }
     }
     case 'send': {
-      const { ids, missing } = resolveRefs(a.targets)
-      if (!ids.length) return { ok: false, line: `No console matches ${a.targets.join(', ')}.` }
+      const { ids, left, missing } = recipients(a, before)
+      const note = leftOut(left)
+      if (!ids.length) return { ok: false, line: note ? `Nothing was sent. ${note}` : `No console matches ${a.targets.join(', ')}.` }
       // a message submitted to a team member gives the team work, so it crosses the gate; one only typed waits for Enter, which is already a glance
       const members = a.submit ? ids.filter((id) => memberOf(id)) : []
       const direct = ids.filter((id) => !members.includes(id))
@@ -514,7 +554,7 @@ export async function runAction(a: Action): Promise<ActionResult> {
       const to = members[0] && memberOf(members[0])
       if (to) {
         const confirmed = await gateCharter(coerceCharter(null, a.text), to)
-        if (!confirmed) return { ok: false, line: `Not sent to ${namesOf(members)}: the charter was dismissed${direct.length ? ` (${namesOf(direct)} got it)` : ''}.` }
+        if (!confirmed) return { ok: false, line: `Not sent to ${namesOf(members)}: the charter was dismissed${direct.length ? ` (${namesOf(direct)} got it)` : ''}. ${note}`.trim() }
         members.forEach((id) => sendToConsole(id, charterMessage(confirmed, a.text), true))
       }
       touch(ids)
@@ -523,7 +563,8 @@ export async function runAction(a: Action): Promise<ActionResult> {
       const who = team ? `${team.name} group` : namesOf(ids)
       return {
         ok: true,
-        line: `${who} ${a.submit ? 'notified' : 'typed'}: ${clip(a.text, 80)}${missing.length ? ` (no match for ${missing.join(', ')})` : ''}`
+        line: `${who} ${a.submit ? 'notified' : 'typed'}: ${clip(a.text, 80)}${missing.length ? ` (no match for ${missing.join(', ')})` : ''}${note && `. ${note}`}`,
+        note
       }
     }
     case 'pause':

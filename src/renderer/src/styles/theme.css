@@ -476,6 +476,11 @@ button {
   margin-top: 3px;
   line-height: 1.45;
 }
+/* a question shows all of a text that would be run, and keeps its buttons in view */
+.modal.confirm .modal-head {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .modal-body {
   padding: 4px 20px 18px;
   overflow: auto;

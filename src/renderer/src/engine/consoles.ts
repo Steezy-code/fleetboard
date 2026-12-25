@@ -288,6 +288,12 @@ export const closing = new Set<string>()
 
 export const isLive = (id: string) => !!useApp.getState().live[id]
 
+/** Runs what it is sent as a command: what main/pty.ts starts a shell for, which is also a console whose agent is gone. */
+export function isShell(id: string): boolean {
+  const d = allConsoles().find((c) => c.id === id)?.data
+  return !!d && (!!d.command || d.agentId === 'shell' || !agentById(d.agentId, useApp.getState().settings.customAgents))
+}
+
 export async function killConsoles(ids: string[], { confirm = true, remove = true } = {}) {
   const app = useApp.getState()
   const liveIds = ids.filter(isLive)

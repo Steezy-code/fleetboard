@@ -12,6 +12,7 @@ import { agentLabel, isLive } from '../engine/consoles'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
+  type ActionResult,
   agentFromWord,
   coerceAction,
   confirmPrompt,
@@ -22,16 +23,18 @@ import {
   freezeTargets,
   isPronoun,
   beginPlanRun,
+  leftOut,
   namesOf,
   norm,
   panelFor,
+  recipients,
   resolveRef,
   resolveRefs,
   resolveTeam,
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, dismissHelm, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
+import { askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
@@ -557,8 +560,8 @@ function snapshot() {
 
 /** The board-action schema, shared by the planner and Helm prompts. */
 export const ACTION_SCHEMA = `Action schema (use console ids or exact console names, team ids or names):
-- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console>?"}
-- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true}
+- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console; none for a shell>?"}
+- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true} (a console of agent "shell" gets it only by its own id or name)
 - {"type":"pause","targets":[...]} / {"type":"resume","targets":[...]} / {"type":"kill","targets":[...]}
 - {"type":"pauseAll"} (pauses every console in every workspace; only for "stop everything")
 - {"type":"group","targets":[...consoles],"name":"<team name>","role":"<role>"}
@@ -640,11 +643,12 @@ const QUIET: Action['type'][] = ['zoom', 'focus', 'openPanel']
 
 async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
-  const results: { ok: boolean; line: string }[] = []
+  const before = new Set(allConsoles().map((c) => c.id))
+  const results: ActionResult[] = []
   for (const a of actions) {
     if (a.type === 'say') continue
     try {
-      results.push(await runAction(a))
+      results.push(await runAction(a, before))
     } catch (e: any) {
       results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
     }
@@ -653,7 +657,8 @@ async function execute(actions: Action[], sayText: string) {
   const sayActions = actions.flatMap((a) => (a.type === 'say' ? [a.text] : []))
   sayActions.forEach((x) => thread().add('system', x))
   const failures = results.filter((r) => !r.ok)
-  const said = [sayText, ...sayActions].filter(Boolean).join(' ')
+  const words = [sayText, ...sayActions].filter(Boolean)
+  const said = words.length ? [...words, ...results.map((r) => r.note)].filter(Boolean).join(' ') : ''
   const quiet = actions.every((a) => QUIET.includes(a.type))
   const spoken = failures[0]?.line ?? (said || (quiet ? '' : results[results.length - 1]?.line || 'Done.'))
   const caption = failures.length ? failures.map((r) => r.line).join(' · ') : said || results.map((r) => r.line).filter(Boolean).join(' · ')
@@ -706,6 +711,8 @@ export async function plan(actions: Action[], sayText: string, userText: string,
   }
   const steps = actions.filter((a) => a.type !== 'say').map(describe)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
+  // a model's words, which nobody has read yet
+  if (fromPlanner && !(await mayRunIn(actions))) return reply('Cancelled.')
   const reasons = confirmReasons(actions, userText, fromPlanner)
   if (reasons.length) {
     const prompt = confirmPrompt(actions)
@@ -825,13 +832,13 @@ export async function runCommand(raw: string, source: Source) {
   const d = parseDictation(text)
   if (d) {
     const submit = source === 'typed'
-    const { ids, missing } = resolveRefs(d.targets)
-    if (ids.length) {
-      const action: Action = { type: 'send', targets: d.targets, text: d.text, submit }
+    const action = { type: 'send' as const, targets: d.targets, text: d.text, submit }
+    const { ids, left, missing } = recipients(action)
+    if (ids.length || left.length) {
       if (ids.length > 6) return plan([action], '', text, false)
       const r = await runAction(action)
       thread().add(r.ok ? 'system' : 'error', r.line)
-      showReply(submit ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours`)
+      showReply(submit || !r.ok ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours${left.length ? `. ${leftOut(left)}` : ''}`)
       if (missing.length) app.toast(`No console matches ${missing.map((m) => '@' + m).join(', ')}`, 'warn')
       return
     }

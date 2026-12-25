@@ -5,7 +5,7 @@ import type { BoardNode, ConsoleData } from '@shared/types'
 import { runCli } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied } from '../board/place'
-import { CONSOLE_H, CONSOLE_W, agentLabel, consoleTail, isLive, sendToConsole, spawnConsoles } from './consoles'
+import { CONSOLE_H, CONSOLE_W, agentLabel, consoleTail, isLive, isShell, sendToConsole, spawnConsoles } from './consoles'
 
 export interface HandoffRequest {
   /** console ids whose sessions are handed off */
@@ -94,6 +94,9 @@ function message(sources: BoardNode<ConsoleData>[], brief: string, note?: string
 export async function handoff(req: HandoffRequest): Promise<string[]> {
   if (!sourceNodes(req.fromIds).length) throw new Error('Pick at least one console to hand off')
   if (!req.toAgentId && !req.toIds?.length) throw new Error('Pick who receives the work')
+  // a model writes the brief, and a shell would run it
+  const toIds = req.toIds?.filter((id) => !isShell(id))
+  if (req.toIds?.length ? !toIds?.length : req.toAgentId === 'shell') throw new Error('A terminal cannot take over work. Pick an agent')
   const projectId = useApp.getState().project?.id
 
   const brief = req.brief?.trim() || (await writeBrief(req.fromIds, req.note, req.onChunk).promise)
@@ -111,8 +114,8 @@ export async function handoff(req: HandoffRequest): Promise<string[]> {
   const text = message(sources, brief, req.note)
 
   let receivers: string[]
-  if (req.toIds?.length) {
-    receivers = req.toIds.filter((id) => !req.fromIds.includes(id))
+  if (toIds?.length) {
+    receivers = toIds.filter((id) => !req.fromIds.includes(id))
     for (const id of receivers) {
       if (isLive(id)) sendToConsole(id, text)
       else useApp.getState().updateNodeData(id, { pendingPrompt: text })

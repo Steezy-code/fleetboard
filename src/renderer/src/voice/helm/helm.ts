@@ -8,12 +8,12 @@ import { extractJson, runCli, uid } from '../../lib/api'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, coerceAction, describe, resolveRefs } from '../actions'
+import { type Action, asksFirst, coerceAction, describe, recipients, resolveRefs } from '../actions'
 import { setVoice, useThread } from '../thread'
 import { ACTION_SCHEMA, doneThinking, plan, reply, type Source } from '../planner'
 import { boardContext, playbookCatalog } from './context'
 import { ciItems, fixCi, useCi } from '../../workbench/ciStore'
-import { autoApproves, routeFeedback, trustedAuthor, unsent, useFeedback } from '../../workbench/prFeedback'
+import { routeFeedback, trustedAuthor, unsent, useFeedback } from '../../workbench/prFeedback'
 import type { PrFeedback } from '../../../../main/ci'
 import { startBrainstorm } from './brainstorm'
 import { CHARTER_FIELDS } from '../../fleet/charter'
@@ -339,20 +339,20 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
 }
 
 /**
- * Oracle's words are about to be submitted into a console that acts on them without a model or a
- * person in between: a shell or command console (it runs the line), or an agent that approves its
- * own prompts. Those are asked about with the text in full, whatever the card said.
+ * A model's words, Oracle's or the planner's, are about to go to a console that acts on them without a
+ * model or a person in between: a shell or command console (it runs the line), or an agent that approves
+ * its own prompts. Those are asked about with the text in full, whatever the card said.
  */
 export async function mayRunIn(actions: Action[]): Promise<boolean> {
   // every console with what it would be sent: a plan that sends two different things to two consoles
   // used to show only the first text, under both names
   const risky = new Map<string, string[]>()
   for (const a of actions) {
-    if (a.type !== 'send' || !a.submit) continue
-    for (const id of resolveRefs(a.targets).ids) {
+    if (a.type !== 'send') continue
+    for (const id of recipients(a).ids) {
       const c = allConsoles().find((x) => x.id === id)
       if (!c) continue
-      if (c.data.agentId === 'shell' || c.data.command || autoApproves(id)) {
+      if (asksFirst(a, id)) {
         const name = String(c.data.name ?? id)
         risky.set(name, [...(risky.get(name) ?? []), a.text])
       }
@@ -360,8 +360,7 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
   }
   if (!risky.size) return true
   const names = [...risky.keys()]
-  const clip = (t: string) => (t.length > 300 ? t.slice(0, 299) + '…' : t)
-  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map((t) => `“${clip(t)}”`).join(', then ')}`)
+  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map((t) => `“${t}”`).join(', then ')}`)
   return useApp.getState().confirm({
     title: `Send this to ${names.join(', ')}?`,
     body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${lines.join(' · ')}`,
@@ -405,9 +404,8 @@ async function execOption(o: HelmOption, request: string) {
         return await plan([send], '', request, false)
       }
       case 'actions':
-        if (!(await mayRunIn(o.actions!))) return
-        // Oracle wrote these steps, from a context that includes what consoles printed: they are
-        // gated as the planner's are (a step the request did not ask for, a spawn with a task)
+        // Oracle wrote these steps, from a context that includes what consoles printed: they are gated as the
+        // planner's are (mayRunIn, a step the request did not ask for, a spawn with a task)
         return await plan(o.actions!, '', request, true)
       case 'panel':
         return await plan([{ type: 'openPanel', name: o.panel! }], '', request, false)

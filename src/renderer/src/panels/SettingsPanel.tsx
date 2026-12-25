@@ -57,7 +57,8 @@ export default function SettingsPanel({ section }: { section?: string }) {
 
   const installed = useMemo(() => new Set(agents.filter((a) => a.path).map((a) => a.id)), [agents])
   const allAgents = useMemo(() => [...AGENTS, ...settings.customAgents], [settings.customAgents])
-  const installedAgents = allAgents.filter((a) => installed.has(a.id) || a.id === 'shell' || settings.customAgents.some((c) => c.id === a.id))
+  // no shell: it would run what the bar gives its agent (main/store.ts reads it as Claude Code)
+  const installedAgents = allAgents.filter((a) => a.id !== 'shell' && (installed.has(a.id) || settings.customAgents.some((c) => c.id === a.id)))
   // the planner reads console output and PR comments: only a CLI whose headless run can be held to reading
   const headless = allAgents.filter((a) => a.headless && installed.has(a.id) && readsOnly(a.id))
 
@@ -114,7 +115,7 @@ export default function SettingsPanel({ section }: { section?: string }) {
               <div className="settings-row">
                 <div className="grow">
                   <div>Default agent</div>
-                  <div className="muted small">Used by New console, Spawn 4 and voice commands that don't name an agent.</div>
+                  <div className="muted small">Used by the bar, an empty board, New console, Start 4 and whatever else starts an agent without naming one.</div>
                 </div>
                 <select className="select" style={{ width: 200 }} value={settings.defaultAgent} onChange={(e) => set({ defaultAgent: e.target.value })}>
                   {installedAgents.map((a) => (
