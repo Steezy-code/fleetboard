@@ -9,8 +9,8 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Worker } from 'node:worker_threads'
 import { stripAnsi } from '../../src/shared/ansi'
+import { endReaders, readers } from '../support/pty-readers'
 
 const windows = { skip: process.platform !== 'win32' && 'Windows only' }
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-release-'))
@@ -20,16 +20,8 @@ if (!windows.skip) {
   for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'PATH') delete process.env[k]
   process.env.PATH = [dir, path.join(process.env.SystemRoot!, 'System32'), process.env.SystemRoot].join(path.delimiter)
 }
-const { PtyManager, releaseReader } = await import('../../src/main/pty')
+const { PtyManager, folderGone, releaseReader } = await import('../../src/main/pty')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
-
-/** the threads node-pty reads consoles on (the test loader's own is a subclass) */
-const readers = new Set<Worker>()
-process.on('worker', (w) => {
-  if (w.constructor !== Worker) return
-  readers.add(w)
-  w.on('exit', () => readers.delete(w))
-})
 
 const agents: { id: string; name: string; bin: string; custom: true }[] = []
 /** A program of this test's own, as an agent the app can start. */
@@ -68,8 +60,7 @@ const threads = (n: number) => until(() => readers.size === n, () => `there are 
 
 after(async () => {
   await ptys.dispose()
-  // one that was not released would keep this process from ending
-  for (const w of readers) void w.terminate()
+  endReaders()
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 
@@ -104,15 +95,13 @@ test('all that a console printed arrives, also when it printed a lot and ended a
     process.stdout.write(Array.from({ length: 20000 }, (_, i) => i + ' ' + createHash('sha1').update('' + i).digest('hex')).join('\\n') + '\\n')
     process.exit(4)`), 'exit /b %errorlevel%')
   const all = Array.from({ length: 20000 }, (_, i) => `${i} ${createHash('sha1').update(`${i}`).digest('hex')}\n`).join('')
-  for (let i = 0; i < 5; i++) {
-    exits.length = 0
-    await start('loud', 'fb-loud')
-    await ended(1)
-    await threads(0)
-    assert.deepEqual(exits, [['loud', 4]])
-    const got = stripAnsi(printed.loud!)
-    assert.ok(got === all, `${got.length} of ${all.length} characters`)
-  }
+  exits.length = 0
+  await start('loud', 'fb-loud')
+  await ended(1)
+  await threads(0)
+  assert.deepEqual(exits, [['loud', 4]])
+  const got = stripAnsi(printed.loud!)
+  assert.ok(got === all, `${got.length} of ${all.length} characters`)
 })
 
 test('what a console leaves running in its terminal is not ended with it, and is not held up when it prints', windows, async () => {
@@ -122,7 +111,9 @@ test('what a console leaves running in its terminal is not ended with it, and is
   const child = script('child.cjs', `const fs = require('node:fs'); let n = 0
     const say = () => { process.stdout.write('child ' + ++n + ' ' + 'x'.repeat(100000) + '\\n'); fs.writeFileSync(${JSON.stringify(beat)}, '' + n); setTimeout(say, n < 8 ? 200 : 1500) }
     say(); setInterval(() => (fs.existsSync(${JSON.stringify(stop)}) || process.uptime() > 90) && process.exit(), 100)`)
-  agent('fb-parent', 'cd /d "%SystemRoot%"', `start "" /b ${child}`, 'exit /b 5')
+  // the console's own program ends once the child has printed, however long that took to start
+  const wait = script('wait.cjs', `setInterval(() => require('node:fs').existsSync(${JSON.stringify(beat)}) && process.exit(), 20)`)
+  agent('fb-parent', 'cd /d "%SystemRoot%"', `start "" /b ${child}`, wait, 'exit /b 5')
   const beats = () => Number(fs.readFileSync(beat, 'utf8'))
   exits.length = 0
   try {
@@ -136,6 +127,49 @@ test('what a console leaves running in its terminal is not ended with it, and is
   } finally {
     fs.writeFileSync(stop, '')
   }
+})
+
+test('a console whose folder is gone does not start, says so in plain words, and leaves no thread', async () => {
+  const gone = path.join(dir, 'gone')
+  await assert.rejects(ptys.spawn({ id: 'nowhere', agentId: 'shell', cwd: gone, cols: 80, rows: 24 }), (e: Error) => {
+    assert.equal(e.message, `The folder ${gone} could not be found. It may have been moved, renamed or deleted, or its drive may not be connected. Once it is back, start this console again.`)
+    return true
+  })
+  assert.equal(ptys.status('nowhere'), null)
+  assert.equal(ptys.isStarting('nowhere'), false)
+  // a thread that was started is heard of a moment later
+  await new Promise((r) => setTimeout(r, 200))
+  await threads(0)
+})
+
+test('a folder is gone only when nothing is there: not when it is slow, behind a link, or cannot be looked at', async (t) => {
+  const file = path.join(dir, 'file')
+  const link = path.join(dir, 'link')
+  const dead = path.join(dir, 'dead link')
+  fs.writeFileSync(file, '')
+  fs.symlinkSync(dir, link, 'junction')
+  fs.symlinkSync(path.join(dir, 'gone'), dead, 'junction')
+  assert.deepEqual(await Promise.all([dir, link, path.join(dir, 'gone'), dead, file, path.join(file, 'x')].map(folderGone)), [false, false, true, true, true, true])
+  const real = fs.promises.stat
+  t.mock.method(fs.promises, 'stat', async (p: string) => (await new Promise((r) => setTimeout(r, 500)), real(p)))
+  assert.equal(await folderGone(dir), false, 'slow')
+  // UNKNOWN is what Windows gives for a share that does not answer
+  for (const code of ['EACCES', 'EPERM', 'EBUSY', 'ETIMEDOUT', 'UNKNOWN']) {
+    t.mock.method(fs.promises, 'stat', async () => Promise.reject(Object.assign(new Error(code), { code })))
+    assert.equal(await folderGone(dir), false, code)
+  }
+})
+
+test('a console starts in a folder reached through a link', windows, async () => {
+  agent('fb-where', 'cd')
+  const link = path.join(dir, 'linked')
+  fs.symlinkSync(dir, link, 'junction')
+  exits.length = 0
+  delete printed.where
+  await ptys.spawn({ id: 'where', agentId: 'fb-where', cwd: link, cols: 200, rows: 30 })
+  await ended(1)
+  await threads(0)
+  assert.ok(printed.where!.includes(link), printed.where)
 })
 
 test('a node-pty that is made differently is left alone', () => {

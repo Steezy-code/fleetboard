@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import * as pty from 'node-pty'
 import type { WebContents } from 'electron'
 import type { ConsoleStatus, PtyInfo, PtySpawnRequest, Settings } from '@shared/types'
@@ -100,6 +101,18 @@ export function releaseReader(proc: pty.IPty) {
   if (typeof reader?.dispose === 'function') reader.dispose()
 }
 
+/**
+ * Whether there is no folder at this path, links followed. A slow drive is waited for, and only a plain "not
+ * there" counts: what cannot be looked at (no permission, a share that does not answer) is left to the start.
+ */
+export async function folderGone(dir: string): Promise<boolean> {
+  try {
+    return !(await fs.promises.stat(dir)).isDirectory()
+  } catch (e) {
+    return ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
+  }
+}
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 
@@ -155,6 +168,9 @@ export class PtyManager {
   }
 
   private async start(req: PtySpawnRequest): Promise<PtyInfo> {
+    // Windows would say "Cannot create process, error code: 267"; elsewhere the console would open and end at once
+    if (await folderGone(req.cwd))
+      throw new Error(`The folder ${req.cwd} could not be found. It may have been moved, renamed or deleted, or its drive may not be connected. Once it is back, start this console again.`)
 
     const settings = this.settings()
     const agent = agentById(req.agentId, settings.customAgents)
@@ -232,6 +248,9 @@ export class PtyManager {
     // Windows: an npm wrapper (claude.cmd) runs its script with node instead
     const start = launch(file, args, env)
     // node-pty would escape the quotes of a cmd.exe line in a way cmd does not read; a string goes in as it is
+    // ponytail: on Windows a start that fails here still keeps its reader thread (releaseReader): node-pty throws
+    // and hands back nothing to release it by. A folder that is gone was caught above; what is left is rare: a
+    // file that is no program, a command line that is too long, a share that does not answer
     const proc = pty.spawn(start.file, start.line ?? start.args, {
       name: 'xterm-256color',
       cols: Math.max(20, req.cols | 0),
