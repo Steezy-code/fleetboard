@@ -1202,9 +1202,12 @@ async function dismiss(s: FleetState, m: FleetMember, branch: 'merged' | 'force'
   // session into them again (Gemini CLI saves on SIGHUP)
   await ctx.ptys.stop(m.id)
   await removeWorktree(s, m, branch)
-  if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
-  if (m.agentId === 'antigravity' || m.agentId === 'freebuff') {
-    try { removeAgentProfile(m.agentId, m.id) } catch (e) { logError('fleet', 'Could not remove stopped agent profile: ' + String(e)) }
+  try {
+    if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
+    if (m.agentId === 'antigravity' || m.agentId === 'freebuff') removeAgentProfile(m.agentId, m.id)
+  } catch (e) {
+    // one that is still held stays, and the member and the rest of its team are dismissed all the same
+    logError('fleet', 'Could not remove stopped agent profile: ' + String(e))
   }
   // its MCP config holds its bearer token
   fs.rmSync(mcpFile(m.id), { force: true })

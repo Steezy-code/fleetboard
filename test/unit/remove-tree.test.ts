@@ -7,8 +7,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { ipcMain } from '../support/electron-stub'
 
@@ -26,7 +28,7 @@ assert.equal(dirs.root, root)
 const { linkPath, removeTree } = await import('../../src/main/platform')
 const { geminiTeamHome, removeGeminiTeamHome } = await import('../../src/main/gemini-home')
 const { agentProfile, removeAgentProfile } = await import('../../src/main/agent-profile')
-const { unlinkHeavyDirs } = await import('../../src/main/fleet')
+const { register, stateFileFor, stopFleetTicks, unlinkHeavyDirs } = await import('../../src/main/fleet')
 for (const m of [await import('../../src/main/skills'), await import('../../src/main/profiles')])
   m.register({ ipc: ipcMain as never, win: () => null, ptys: null as never, settings: (() => ({})) as never, emit: () => {} })
 after(() => removeTree(tmp))
@@ -68,6 +70,36 @@ test("a Gemini member's home goes, and the user's .gemini stays whole", () => {
   assert.ok(made.startsWith(root) && isLink(path.join(made, '.gemini', 'history')))
   removeGeminiTeamHome('con_g')
   assert.equal(there(made), false)
+  homeIsWhole()
+})
+
+test('a Gemini home that stays held does not stop the dismissal of its member or of the rest of the team', async (t) => {
+  const ids = ['con_held', 'con_next', 'con_lead']
+  const members = ids.map((id) => ({ id, name: id, role: id === 'con_lead' ? 'lead' : 'worker', leadId: id === 'con_lead' ? undefined : 'con_lead', agentId: 'gemini', projectId: 'p', cwd: tmp, status: 'working', createdAt: 1 }))
+  fs.writeFileSync(stateFileFor('p'), JSON.stringify({ projectId: 'p', projectPath: tmp, members: Object.fromEntries(members.map((m) => [m.id, m])), tasks: [], messages: [], asks: [] }))
+  const [held, next] = ids.map((id) => geminiTeamHome(id, { url: 'u', token: 't' }, process.env)) as [string, string]
+  const config = put(dirs.hooks, 'mcp-con_held.json')
+  const rmdir = fs.rmdirSync
+  t.mock.method(fs, 'rmdirSync', (p: string) => {
+    if (p === held) throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${p}'`), { code: 'EBUSY' })
+    rmdir(p)
+  })
+  const created = t.mock.method(http, 'createServer')
+  t.after(() => {
+    for (const c of created.mock.calls) c.result?.close()
+  })
+  const gone: string[] = []
+  const emit = (channel: string, v: string[]) => channel === 'fleet:removeConsoles' && gone.push(...v)
+  await register({ ipc: ipcMain, ptys: { onExit() {}, onSpawn() {}, stop: async () => {} }, emit } as any)
+  stopFleetTicks()
+
+  assert.equal(await ipcMain.invoke('fleet:discard', 'p'), true)
+  assert.deepEqual(gone, ids)
+  assert.deepEqual([held, next, config].map(there), [true, false, false], 'only what is held is left')
+  // saved a moment later
+  const saved = () => Object.values(JSON.parse(fs.readFileSync(stateFileFor('p'), 'utf8')).members as Record<string, { status: string }>).map((m) => m.status)
+  for (let i = 0; i < 100 && saved().includes('working'); i++) await sleep(50)
+  assert.deepEqual(saved(), ['closed', 'closed', 'closed'])
   homeIsWhole()
 })
 
