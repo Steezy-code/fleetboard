@@ -14,6 +14,7 @@
 // again would not find a child whose parent has ended since.
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { Freeze } from '@shared/stop'
 import { dirs } from './paths'
@@ -258,8 +259,8 @@ function ensureScript(): string {
   return p
 }
 
-/** How long one run of the script may take. */
-export const limits = { runMs: 20_000 }
+/** How long one run of the script may take, and the one at quit, which the window waits for. */
+export const limits = { runMs: 20_000, quitMs: 5000 }
 
 /** the runs in flight, to cut each off */
 const runs = new Set<() => void>()
@@ -279,6 +280,12 @@ interface Run {
 const runScript = (root: string, action: 'suspend' | 'resume' | 'end', ms = limits.runMs) =>
   new Promise<Run>((resolve) => {
     const child = spawn(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ensureScript(), '-Root', root, '-Action', action], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    // ahead of the agents it is to stop: with four busy processes to a core a freeze took 13 to 23 s, and 6 s like this
+    try {
+      if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_HIGH)
+    } catch {
+      /* it has ended, or may not be: it runs all the same */
+    }
     let out = ''
     let cutOff = false
     const done = (whole: boolean) => {
@@ -495,5 +502,5 @@ export async function letAllGo() {
   // a freeze or thaw in flight goes no further, and says how far it got
   for (const cut of runs) cut()
   await Promise.all(trees.map((t) => t.busy))
-  await release(trees.filter((t) => t.held.length), 'end', 5000)
+  await release(trees.filter((t) => t.held.length), 'end', limits.quitMs)
 }

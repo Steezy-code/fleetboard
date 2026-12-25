@@ -50,7 +50,7 @@ Then install your agent CLIs in Windows as usual (Claude Code, Codex, Gemini…)
 
 What's different on Windows:
 - Shell consoles are PowerShell (PowerShell 7 when installed, else Windows PowerShell).
-- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect. Pause freezes the agent and every process still linked to it. Something it started through a program that has since ended is not found: it keeps running, and the tile does not say so. Closing a console has the same limit. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part".
+- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and several while the computer is very busy. Pause freezes the agent and every process still linked to it. Something it started through a program that has since ended is not found: it keeps running, and the tile does not say so. Closing a console has the same limit. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part".
 - The window uses the system's own minimize / maximize / close buttons, with Snap Layouts.
 - Claude Code's status hooks run through a small script (with Node when it's installed, else PowerShell).
 - Teams link dependencies into their worktrees with junctions, which need no admin rights.
