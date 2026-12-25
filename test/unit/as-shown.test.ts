@@ -303,7 +303,7 @@ test('a submodule’s new commit is shown whatever .gitmodules says, and a push 
   const p = await at.look()
   assert.match(p.diff, /^\+Subproject commit /m)
   assert.equal(await at.push(p), OPENED[1].trim())
-  assert.deepEqual([branches(at.remote), g(`${at.d}-sub.git`, 'log', '--all', '--format=%s').split('\n')], [[at.branch], ['s2', 's1']])
+  assert.deepEqual([branches(at.remote), g(`${at.d}-sub.git`, 'log', '--all', '--topo-order', '--format=%s').split('\n')], [[at.branch], ['s2', 's1']])
 
   const crew = await teamOf('pointer')
   assert.deepEqual(crew.ready().files, ['.gitmodules', 'sub'])
