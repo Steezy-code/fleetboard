@@ -137,6 +137,7 @@ Runs of the real `PtyManager` in plain Node, each in a process of its own, with 
 - Still exposed: consoles that end by themselves at the same moment, and in theory one that ends while another starts or is resized (0 of 20 runs each). Only a lock in node-pty closes that. It is in the 1.2.0 betas.
 - A console that ends while it waits is left alone: node-pty knows of the end by its own handle, a second before it reports it, and from then on the process number can be another program's. What is left is the time `taskkill` takes to start and look the number up, 0.2 to 0.7 s: the console would have to end in that time and its number be given out again.
 - One that waits to be ended still counts as running, because it is. Quitting does not ask about it, and ends it. Replacing the board from a backup is refused until it has ended, the phone lists it, and the message after a window crash counts it.
+- One that `taskkill` could not end does not count as closed: a quit asks about it, and a panic stop still pauses and counts it though its tile is gone. Closing it again tries again, but that takes a tile, which only the Undo after Delete or after closing a workspace brings back.
 
 ### Board saves hold main for about half as long; they are still synchronous
 

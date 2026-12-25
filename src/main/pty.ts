@@ -59,7 +59,7 @@ interface Session {
   frozen?: Promise<Freeze>
   /** set once that is known and it is less than a whole freeze */
   doubt?: Doubt
-  /** asked to end (kill), and perhaps waiting for its turn */
+  /** asked to end (kill), and perhaps waiting for its turn; not once that is known to have failed */
   ending?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
@@ -436,10 +436,17 @@ export class PtyManager {
           if (this.disposing || this.sessions.get(id) !== s || programEnded(s.proc)) return
           // ponytail: it can still end, and its number go to another, before taskkill has started and looked it
           // up, 0.2 to 0.7 s. Only a kill by handle closes that, which neither Node nor node-pty offers.
-          return new Promise<void>((next) => (killTree(s.proc.pid, 'SIGKILL', next), setTimeout(next, END_APART_MS)))
+          return new Promise<void>((next) => {
+            killTree(s.proc.pid, 'SIGKILL', (failed) => {
+              // it runs on, so it is not closed: Close tries again, and a quit asks about it
+              if (failed && !programEnded(s.proc)) s.ending = false
+              next()
+            })
+            setTimeout(next, END_APART_MS)
+          })
         })
         // one that goes wrong must not keep every later one from its turn
-        .catch(() => {})
+        .catch(() => void (s.ending = false))
       return
     }
     // a stopped process cannot act on a hangup until it runs again

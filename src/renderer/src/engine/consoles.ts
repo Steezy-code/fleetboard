@@ -325,7 +325,8 @@ export async function pauseAll(): Promise<PauseResult> {
   stops++
   const project = useApp.getState().project
   if (!project) return NOTHING_PAUSED
-  return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
+  // one that was closed and could not be ended has no tile, and main does not call it closed any more
+  return request('stop:pauseAll', project.id, [...allConsoles().map((c) => c.id), ...closing])
 }
 
 /** Plain-text tail of a console's output. */

@@ -41,9 +41,9 @@ function pretend(...ids: string[]) {
   const sessions = (ptys as any).sessions as Map<string, unknown>
   ids.forEach((id, i) => sessions.set(id, { id, proc: { pid: 1_000_000_001 + i }, tree: { root: 0, held: [] } }))
   const asked: string[] = []
-  const finish: (() => void)[] = []
+  const finish: ((failed?: Error) => void)[] = []
   const who = (args: string[]) => ids[Number(args[1]) - 1_000_000_001]!
-  mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: () => void) => void (asked.push(who(args)), finish.push(done)))
+  mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: (failed?: Error) => void) => void (asked.push(who(args)), finish.push(done)))
   mock.method(childProcess, 'execFileSync', (_file: string, args: string[]) => void asked.push(`${who(args)} at quit`))
   syncBuiltinESMExports()
   return { ptys, sessions, asked, finish }
@@ -107,6 +107,30 @@ test('one that cannot be ended does not keep the others from it', windows, async
   ptys.kill('next')
   await settle()
   assert.deepEqual(asked, ['next'])
+  assert.equal(ptys.open, 1, 'and it is still open')
+})
+
+test('one that could not be ended can be closed again, and until then a quit asks about it', windows, async () => {
+  const { ptys, sessions, asked, finish } = pretend('a')
+  const denied = new Error('Access is denied')
+  ptys.kill('a')
+  await settle()
+  assert.equal(ptys.open, 0)
+  finish[0]!(denied)
+  assert.equal(ptys.open, 1)
+  // said late, when the next one has long had its turn, it counts as much
+  ptys.kill('a')
+  await new Promise((r) => setTimeout(r, 600))
+  assert.equal(ptys.open, 0)
+  finish[1]!(denied)
+  assert.equal(ptys.open, 1)
+  ptys.kill('a')
+  await settle()
+  assert.deepEqual(asked, ['a', 'a', 'a'])
+  // taskkill also fails when there is nothing left to end, and that one is as good as gone
+  ;(sessions.get('a') as any).proc._agent = { exitCode: 0 }
+  finish[2]!(new Error('not found'))
+  assert.equal(ptys.open, 0)
 })
 
 test('what was closed is not among the consoles a quit asks about', windows, () => {

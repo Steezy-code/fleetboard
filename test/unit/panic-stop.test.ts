@@ -222,6 +222,17 @@ test('nor does the bar say "All paused" over a closed one that could not be paus
   assert.equal(label(), 'All paused')
 })
 
+test('a closed one that could not be ended has no tile, and is stopped and counted all the same', async () => {
+  await killConsoles(['a'], { confirm: false })
+  // main does not call it closed any more
+  waits.delete('a')
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b'])
+  assert.equal(label(), 'All paused')
+  await resumeAll(['a'])
+  assert.equal(label(), '2 paused · 1 still running')
+})
+
 test('nor over one that is closed after the stop, until it has ended', async () => {
   await panicStop()
   await resumeAll(['a'])
