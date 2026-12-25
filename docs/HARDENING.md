@@ -98,19 +98,23 @@ A camera step writes the camera into the open project, so everything that select
 - The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers. The panels had little in them: a large open file or a long memory list was not measured.
 - Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
 
-### Board saves hold main for half as long; they are still synchronous
+### Board saves hold main for about half as long; they are still synchronous
 
-A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, median and p95:
+A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, 400 ms apart, in Electron's Node outside the running app, median and p95:
 
 | Tiles | File before | File after | Before | After | Change |
 |---:|---:|---:|---:|---:|---:|
 | 200 | 1.2 MiB | 0.8 MiB | 20 ms (27) | 11 ms (14) | −45% (−47%) |
-| 500 | 4.0 MiB | 2.4 MiB | 53 ms (67) | 26 ms (35) | −50% (−48%) |
+| 500 | 4.0 MiB | 2.4 MiB | 53 ms (67) | 26 ms (35) | −49.7% (−48%) |
 | 1,000 | 9.2 MiB | 5.3 MiB | 126 ms (165) | 54 ms (65) | −57% (−60%) |
 
-- That was the second set of three rounds of 100, at 24–34% machine load. The first, at 28–34%, gave −56 to −57% for the median at 1,000 tiles and −50 to −61% for the p95, one round of it 0.2 points short of half. The boards are the made-up ones described below.
-- Every save first checks that no newer Fleetboard wrote the file (`schemaOf`). The answer is remembered by the file's size and time, but the save itself changed both, so each save read and parsed the whole of the one before: 100 of 100. A save now remembers the size and time of the file it wrote, taken before the rename puts it in place. A newer version's file that lands at that moment or later does not match, so it is read and refused as before.
-- The board file under `~/.fleetboard/projects` and its regular snapshots are compact. Indented boards and snapshots open as before, and the previous version opens compact ones. Exports, and the backup made before a restore, are still indented.
+- Only 1,000 tiles is down by half or more, which is where the bar was set beforehand. 200 and 500 tiles fall just short of it.
+- That was the second set of three rounds of 100, at 24–34% machine load. In the first, at 28–34%, one round's p95 at 1,000 tiles was 0.2 points short of half, and its single samples had not been kept to pool. So one more set was run, with the decision to judge it on its 300 pooled saves made before it started. The first set, by round, median and p95: 200 tiles −40 to −45% and −40 to −51%; 500 tiles −48 to −50% and −46 to −51%; 1,000 tiles −56 to −57% and −50 to −61%.
+- The boards are the made-up ones described below.
+- Every save first checks that no newer Fleetboard wrote the file (`schemaOf`). The answer is remembered by the file's size and time, but the save itself changed both, so each save read and parsed the whole of the one before: 100 of 100. A save now remembers the size, time and file number (inode) of the file it wrote, taken before the rename puts it in place. A newer version's file that lands at that moment or later differs in at least one of them, so it is read and refused; only a file system that gives no usable numbers and has coarse times could hide one of the very same size.
+- A board file that is there but cannot be read, held by a virus scanner or a sync client for example, is not written over either: it may be a newer one. Such a save used to go ahead. Now it is refused, the user is told, the board stays open with its changes, and the window tries again every five seconds until it works. Closing the project, opening another and quitting wait a second, try once more, and then ask.
+- A newer file that arrives between the check and the rename, a few tens of milliseconds on a big board, can still be replaced.
+- The board file under `~/.fleetboard/projects` and its regular snapshots are compact. Indented boards and snapshots open as before, and v0.2.1 opens compact ones and recovers from them. The backup made before a restore is compact too: indented, a very large board's could pass the 20 MiB limit and be left out of the list. Exports are still indented.
 - The disk pause remains: usually a few milliseconds, sometimes over 100.
 
 #### Measured, not changed: writing the board asynchronously

@@ -73,8 +73,9 @@ export function register(ctx: MainContext) {
     if (ctx.ptys.size) throw new Error('Close running consoles before replacing the board')
     if (Object.values(fleetState(p.id)?.members ?? {}).some((m) => m.status !== 'closed')) throw new Error('Finish or discard the current team before replacing the board')
     const board = pending.board
-    // A dedicated snapshot, even inside the normal five-minute snapshot interval.
-    writeJsonAtomic(path.join(dirs.history, `${p.id}-${Date.now()}.json`), p)
+    // A dedicated snapshot, even inside the normal five-minute snapshot interval. On one line, as those
+    // are: indented, a very large board passed MAX_BYTES and its backup was never listed.
+    writeJsonAtomic(path.join(dirs.history, `${p.id}-${Date.now()}.json`), p, undefined, { pretty: false })
     saveProject(board)
     pending = undefined
     return board

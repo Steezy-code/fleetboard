@@ -181,33 +181,48 @@ const projectFile = (id: string) => path.join(dirs.projects, `${id}.json`)
  * version's, every field that version had added was dropped by the fill-in pass below, and the next
  * save stamped `schema` back to SCHEMA_VERSION — a silent one-way downgrade of the user's board, in
  * the one file the app has no other copy of.
+ *
+ * Throws when the file is there but cannot be looked at (held by a virus scanner or a sync client, no
+ * permission): it may well be a newer board, so it counts as one until it can be read.
  */
 function schemaOf(file: string): number | null {
   // Asked before every save, which is every pause in typing; reading and parsing a whole board each
   // time held up the main process, which also carries every console's output. The answer only
-  // changes when the file does, so it is kept against the file's size and time, and saveProject keeps
-  // it for the file it writes.
+  // changes when the file does, so it is kept against the file's size, time and number, and saveProject
+  // keeps it for the file it writes. The number is for file systems with coarse times, where another
+  // file of the same size can have the same time. Where numbers are rounded or absent this is no worse
+  // than size and time alone; where a rename changes them, the file is read once more.
   let st: fs.Stats
   try {
     st = fs.statSync(file)
-  } catch {
+  } catch (e) {
+    if (!missing(e)) throw unreadable(e)
     schemas.delete(file)
     return null
   }
   const known = schemas.get(file)
-  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.schema
+  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs && known.ino === st.ino) return known.schema
+  let text: string
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (e) {
+    if (missing(e)) return null
+    throw unreadable(e)
+  }
   let schema: number | null = null
   try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const v = JSON.parse(text)
     schema = isObj(v) && Number.isFinite(v.schema) ? Number(v.schema) : null
   } catch {
-    /* unreadable: no schema */
+    /* not JSON: no schema */
   }
   remember(file, schema, st)
   return schema
 }
-const remember = (file: string, schema: number | null, st: fs.Stats) => void schemas.set(file, { schema, size: st.size, mtimeMs: st.mtimeMs })
-const schemas = new Map<string, { schema: number | null; size: number; mtimeMs: number }>()
+const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT'
+const unreadable = (e: unknown) => new Error(`This board's file could not be read (${(e as NodeJS.ErrnoException)?.code ?? (e as Error)?.message}). It was left untouched.`)
+const remember = (file: string, schema: number | null, st: fs.Stats) => void schemas.set(file, { schema, size: st.size, mtimeMs: st.mtimeMs, ino: st.ino })
+const schemas = new Map<string, { schema: number | null; size: number; mtimeMs: number; ino: number }>()
 
 /** Written by a Fleetboard newer than this one, so this build must not touch it. */
 export const tooNew = (schema: number | null): schema is number => schema !== null && schema > SCHEMA_VERSION
@@ -288,8 +303,8 @@ export function saveProject(p: Project) {
   // export is indented, and that is the copy meant for people and for git.
   const written = writeJsonAtomic(projectFile(p.id), p, undefined, { pretty: false })
   // The next save need not read this file back. `written` is what we wrote, not what is there now: a
-  // newer Fleetboard's file that has landed since does not match it, and is read.
-  remember(projectFile(p.id), SCHEMA_VERSION, written)
+  // newer Fleetboard's file that has landed since differs in size, time or number, and is read.
+  if (written) remember(projectFile(p.id), SCHEMA_VERSION, written)
   try {
     const consoles = p.workspaces.reduce((n, w) => n + w.nodes.filter((x) => x.type === 'console').length, 0)
     const meta: ProjectMeta = { id: p.id, name: p.name, path: p.path, lastOpened: p.lastOpened, consoles }

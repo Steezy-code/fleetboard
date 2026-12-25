@@ -1,8 +1,8 @@
 import { TeamGuide } from './chrome/TeamGuide'
 import { useEffect, useRef } from 'react'
-import { useApp } from './state/store'
+import { savedBeforeLeaving, useApp } from './state/store'
 import { SCHEMA_VERSION, type Recovery } from '@shared/types'
-import { request, errorText, fb, on, invoke } from './lib/api'
+import { fb, on, invoke } from './lib/api'
 import { wireConsoleEvents } from './engine/consoles'
 import { wirePanic } from './engine/panic'
 import { wireFleet } from './engine/fleet'
@@ -80,24 +80,8 @@ export function App() {
     startEngines()
     /** Save the board now (the normal save is debounced), then quit. */
     const saveThenQuit = async () => {
-      const p = useApp.getState().project
-      if (p) {
-        // a save that fails must not keep the app from quitting, nor lose the board without a word
-        const failed = await request('store:saveProject', p).then(
-          () => null,
-          (e) => errorText(e)
-        )
-        if (failed) {
-          const anyway = await useApp.getState().confirm({
-            title: 'The board could not be saved',
-            body: `${failed}. Quit anyway? Changes since the last save are lost.`,
-            confirm: 'Quit anyway',
-            danger: true
-          })
-          if (!anyway) return
-        }
-      }
-      invoke('app:quit')
+      // a save that fails must not keep the app from quitting, nor lose the board without a word
+      if (await savedBeforeLeaving('Quit')) invoke('app:quit')
     }
     const offConfirm = on('app:confirmQuit', async (n: number) => {
       // heard: main waits for the answer instead of asking natively (index.ts)
