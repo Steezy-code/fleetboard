@@ -59,7 +59,7 @@ test('of the agents on this machine the app finds none, only its sandbox\'s', op
   }
 })
 
-test('a folder the tests need is not left out unseen because an agent is in it', opts, () => {
+test('a folder the tests need is not left out unseen because an agent is in it, and no agent stays unseen', opts, (t) => {
   const { dir } = makeSandbox()
   const folder = (name: string, ...files: string[]) => {
     fs.mkdirSync(path.join(dir, name))
@@ -72,6 +72,26 @@ test('a folder the tests need is not left out unseen because an agent is in it',
   assert.throws(() => pathWithoutAgents(both), (e: Error) => e.message.includes(`git.exe is only in ${both},`) && e.message.includes('codex.cmd'))
   assert.equal(pathWithoutAgents([`"${both}"`, git, npm].join(';')), git)
   assert.equal(pathWithoutAgents([both, git, npm].join(';'), 'claude'), [git, npm].join(';'), 'the real claude, where a run asks for it')
+
+  const mine = folder('mine', 'node.exe', 'codex.cmd')
+  const other = folder('other', 'node.exe')
+  const node = process.execPath
+  process.execPath = path.join(mine, 'node.exe')
+  try {
+    assert.throws(() => pathWithoutAgents([mine, other].join(';')), (e: Error) => e.message.includes(`only in ${mine},`), 'another node does not take over')
+    assert.equal(pathWithoutAgents([other, mine].join(';')), other, 'one that was first already is as it was')
+  } finally {
+    process.execPath = node
+  }
+
+  // Windows still opens a file by its name in a folder it does not list
+  const list = fs.readdirSync
+  t.mock.method(fs, 'readdirSync', ((dir: string, o: any) => {
+    if (dir === both) throw new Error('EPERM')
+    return list(dir, o)
+  }) as typeof fs.readdirSync)
+  assert.throws(() => pathWithoutAgents([git, both].join(';')), (e: Error) => e.message.includes('codex') && e.message.includes(both))
+  assert.equal(pathWithoutAgents([git, both].join(';'), 'codex'), [git, both].join(';'))
 })
 
 test('an agent installed the npm way (claude.cmd) starts in a console', opts, async () => {

@@ -70,7 +70,8 @@ export interface Sandbox {
 export function pathWithoutAgents(from: string, keep?: string): string {
   const ends = [...new Set(['.exe', '.cmd', '.bat', '.com', '.ps1', '', ...pathExts()])]
   const filesOf = (bin: string) => ends.map((e) => bin + e)
-  const agents = new Set(AGENTS.filter((a) => a.bin !== '$SHELL').flatMap((a) => filesOf(a.bin)))
+  const bins = AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL')
+  const agents = new Set(bins.flatMap(filesOf))
   const kept: string[] = []
   const left = new Map<string, string>()
   for (const entry of from.split(';')) {
@@ -80,19 +81,26 @@ export function pathWithoutAgents(from: string, keep?: string): string {
     try {
       files = fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [] : [e.name.toLowerCase()]))
     } catch {
-      /* not there, or not ours to read: nothing is found in it either */
+      /* not there, or not ours to list: looked at by name below */
     }
     const agent = files.find((f) => agents.has(f))
     if (agent && !(keep && files.some((f) => filesOf(keep).includes(f)))) left.set(path.resolve(dir).toLowerCase(), agent)
     else kept.push(entry)
   }
   const PATH = kept.join(';')
+  // Windows finds a program by its name also in a folder that it does not list
+  for (const bin of bins) {
+    const at = findExecutable(bin, { PATH })
+    if (at && !(keep && findExecutable(keep, { PATH: path.dirname(at) }))) throw new Error(`${at} would be started by the app under test: its folder is on the PATH and cannot be listed. Take it off the PATH for this run.`)
+  }
+  const real = (f: string) => fs.realpathSync.native(f)
   for (const names of [['pwsh', 'powershell'], ['git'], ['node'], ['taskkill']]) {
-    const find = (p: string) => names.map((n) => findExecutable(n, { PATH: p })).find(Boolean)
+    // of node only the one that runs the tests will do, not another one further on
+    const find = (p: string) => names.map((n) => findExecutable(n, { PATH: p })).find((f) => f && (names[0] !== 'node' || real(f) === real(process.execPath)))
     const was = find(from)
     if (!was || find(PATH)) continue
     const dir = path.dirname(was)
-    throw new Error(`${path.basename(was)} is only in ${dir}, which the app under test is not given because ${left.get(dir.toLowerCase())} is there too. Put one of them in another folder on the PATH.`)
+    throw new Error(`${names[0] === 'node' ? 'The node that runs the tests' : path.basename(was)} is only in ${dir}, which the app under test is not given because ${left.get(dir.toLowerCase())} is there too. Put one of them in another folder on the PATH.`)
   }
   return PATH
 }
