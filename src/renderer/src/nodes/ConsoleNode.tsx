@@ -63,7 +63,7 @@ function fitToBox(term: Terminal, fit: FitAddon) {
 export function ConsoleTerminal({ node }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
+  const fitAgain = useRef(() => {})
   const live = useApp((s) => !!s.live[node.id])
   const status = useApp((s) => s.statuses[node.id])
   const fontSize = useApp((s) => s.settings.fontSize)
@@ -89,7 +89,6 @@ export function ConsoleTerminal({ node }: Props) {
     term.loadAddon(new WebLinksAddon((_e, uri) => invoke('shell:openExternal', uri)))
     term.open(host.current!)
     termRef.current = term
-    fitRef.current = fit
     fitToBox(term, fit)
 
     // Let the CLI see Shift+Enter as a newline the way it does in common terminals.
@@ -160,7 +159,13 @@ export function ConsoleTerminal({ node }: Props) {
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
     const view = host.current!.ownerDocument.defaultView as (Window & typeof globalThis) | null
     const ro = new (view ?? window).ResizeObserver(() => fitToBox(term, fit))
-    ro.observe(host.current!)
+    ro.observe(box)
+    // A size is reported once, and none while the tile is out of view. Asked anew, it is reported as soon as the
+    // tile is in view, and again when it gets a height.
+    fitAgain.current = () => {
+      ro.unobserve(box)
+      ro.observe(box)
+    }
     return () => {
       cancelled = true
       box.removeEventListener('paste', onPaste, true)
@@ -176,7 +181,7 @@ export function ConsoleTerminal({ node }: Props) {
   useEffect(() => {
     if (termRef.current && termRef.current.options.fontSize !== fontSize) {
       termRef.current.options.fontSize = fontSize
-      if (fitRef.current) fitToBox(termRef.current, fitRef.current)
+      fitAgain.current()
     }
   }, [fontSize])
   useEffect(() => {

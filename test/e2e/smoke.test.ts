@@ -199,6 +199,10 @@ test('a console made, or given another font size, while too small to read gets i
     assert.ok(small && small.rows > 5 && small.cols > 40, JSON.stringify(small))
     assert.equal((await said(id)).at(-1), small.rows)
 
+    // another, which is out of view when the font changes and still is when the board is zoomed in again
+    const far = await spawn()
+    await a.eval((far) => (window as any).__fleetboard.useApp.getState().updateNode(far, { x: 10_000 }), far)
+    await zoom(far, 1)
     await zoom(id, 0.4)
     const before = await told(id)
     await a.eval(() => (window as any).__fleetboard.useApp.getState().setSettings({ fontSize: 18 }))
@@ -208,6 +212,8 @@ test('a console made, or given another font size, while too small to read gets i
     const large = (await told(id)).at(-1)!
     assert.ok(large.rows < small.rows && large.cols < small.cols, `${JSON.stringify(large)} after ${JSON.stringify(small)}`)
     assert.equal((await said(id)).at(-1), large.rows)
+    await zoom(far, 1)
+    assert.deepEqual([(await told(far)).at(-1), (await said(far)).at(-1)], [large, large.rows], 'the one out of view, once it is in view')
   } finally {
     await a.close()
   }
