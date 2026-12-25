@@ -71,6 +71,9 @@ test('frames: how slow the slowest half of the last ten seconds was, and never o
   assert.equal(upToNow(2000, 60, 2000, 60, 1100, 400), 1100, 'the slowest first, down to where they make up half the time')
   assert.equal(upToNow(...Array(150).fill(60)), 60, 'long, but under the limit')
   assert.equal(frameMs([{ start: 31_200, ms: 9500 }, { start: 49_700, ms: 300 }], 50_000), 0, 'of the freeze only 0.7 s is within the ten')
+  assert.equal(upToNow(5000, 300, 300, 300), 0, 'a freeze, and 0.9 s of others')
+  assert.equal(upToNow(5000, 300, 300, 300, 300), 300, 'and 1.2 s')
+  assert.equal(upToNow(5000, 300, ...Array(20).fill(60)), 60, 'a second of short ones does not make the one of 300 ms count')
 })
 
 /** What the chip says over time: `frozen` ms, then `good` ms, again and again for `total`, and then nothing more for half a minute. */
@@ -100,6 +103,12 @@ test('what it shows, and when, for an app that is slow in different ways', () =>
 test('a freeze that is all but out of the ten seconds does not make a slow app of the next slow frame', () => {
   frames(1, 9500)
   later(9)
+  frames(1, 300)
+  assert.equal(slow(), null)
+})
+test('nor does a freeze that is still in them', () => {
+  frames(1, 5000)
+  later(1)
   frames(1, 300)
   assert.equal(slow(), null)
 })

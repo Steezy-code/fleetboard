@@ -35,7 +35,7 @@ test('the page is told when its window is minimized or hidden, and when the comp
   for (const back of ['focus', 'show', 'restore']) {
     assert.deepEqual(on(power, 'suspend'), unseen)
     assert.deepEqual(on(win, back), seen, `somebody is there: the wake-up may never be told (${back})`)
-    assert.deepEqual(on(power, 'resume'), [])
+    assert.deepEqual(on(power, 'resume'), seen, 'the page starts over: what it counted since may be the sleep')
   }
   assert.deepEqual(on(power, 'suspend', { destroyed: true }), [], 'the window is gone')
 })
