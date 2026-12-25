@@ -129,6 +129,9 @@ export async function folderGone(dir: string): Promise<boolean> {
  */
 const END_APART_MS = 500
 
+/** Windows: how long after a taskkill that failed a console must still run to count as one that could not be ended (notEnded). */
+const STILL_RUNS_MS = 2000
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 /** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
@@ -438,15 +441,14 @@ export class PtyManager {
           // up, 0.2 to 0.7 s. Only a kill by handle closes that, which neither Node nor node-pty offers.
           return new Promise<void>((next) => {
             killTree(s.proc.pid, 'SIGKILL', (failed) => {
-              // it runs on, so it is not closed: Close tries again, and a quit asks about it
-              if (failed && !programEnded(s.proc)) s.ending = false
+              if (failed) this.notEnded(s)
               next()
             })
             setTimeout(next, END_APART_MS)
           })
         })
         // one that goes wrong must not keep every later one from its turn
-        .catch(() => void (s.ending = false))
+        .catch(() => this.notEnded(s))
       return
     }
     // a stopped process cannot act on a hangup until it runs again
@@ -458,6 +460,23 @@ export class PtyManager {
     setTimeout(() => {
       if (s.agentGroup || this.sessions.get(id) === s) killGroup(s.proc.pid)
     }, 2500)
+  }
+
+  /**
+   * Windows: taskkill failed. The console can have ended all the same, with only a child refused, or by itself
+   * just before, and node-pty may not have told yet. The exit code does not say which (128 is "not found", but
+   * also two that were refused), so node-pty is asked a moment later. One that does run on is not closed: Close
+   * tries again, a quit asks about it, and the user hears of it, since its tile is usually gone.
+   *
+   * Nothing is promised: whatever refuses taskkill refuses the one at quit too, and can refuse the pause.
+   */
+  private notEnded(s: Session) {
+    setTimeout(() => {
+      if (this.disposing || this.sessions.get(s.id) !== s || programEnded(s.proc)) return
+      s.ending = false
+      const name = agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId
+      this.emit('app:notice', `A console (${name}) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.`)
+    }, STILL_RUNS_MS)
   }
 
   private signal(s: Session, sig: NodeJS.Signals) {

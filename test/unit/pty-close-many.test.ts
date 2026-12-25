@@ -20,9 +20,11 @@ if (!windows.skip) {
 const { PtyManager, programEnded } = await import('../../src/main/pty')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
-function manager() {
+/** `told`: what the user is told (app:notice) */
+function manager(told: string[] = []) {
+  const send = (channel: string, text: string) => void (channel === 'app:notice' && told.push(text))
   const customAgents = [{ id: 'fb-parent', name: 'fb-parent', bin: 'fb-parent', custom: true }] as never[]
-  const ptys = new PtyManager(() => null, () => ({ ...DEFAULT_SETTINGS, customAgents }))
+  const ptys = new PtyManager(() => ({ isDestroyed: () => false, send }) as never, () => ({ ...DEFAULT_SETTINGS, customAgents }))
   clearInterval((ptys as any).tick)
   return ptys
 }
@@ -37,18 +39,23 @@ afterEach(() => {
 
 /** Consoles that are only an id and a number, and a taskkill that ends nothing: whom it was started for, and how each is let finish. */
 function pretend(...ids: string[]) {
-  const ptys = manager()
+  const told: string[] = []
+  const ptys = manager(told)
   const sessions = (ptys as any).sessions as Map<string, unknown>
-  ids.forEach((id, i) => sessions.set(id, { id, proc: { pid: 1_000_000_001 + i }, tree: { root: 0, held: [] } }))
+  ids.forEach((id, i) => sessions.set(id, { id, agentId: 'claude', proc: { pid: 1_000_000_001 + i }, tree: { root: 0, held: [] } }))
   const asked: string[] = []
   const finish: ((failed?: Error) => void)[] = []
   const who = (args: string[]) => ids[Number(args[1]) - 1_000_000_001]!
   mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: (failed?: Error) => void) => void (asked.push(who(args)), finish.push(done)))
   mock.method(childProcess, 'execFileSync', (_file: string, args: string[]) => void asked.push(`${who(args)} at quit`))
   syncBuiltinESMExports()
-  return { ptys, sessions, asked, finish }
+  return { ptys, sessions, asked, finish, told }
 }
 const settle = () => new Promise((r) => setTimeout(r, 5))
+/** The same without a clock, for tests that move it themselves. */
+const turns = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+/** How taskkill fails, as seen on Windows 11: 128 when nothing has the number, but also when two were refused; 255 when one was, be it a child only. */
+const exit = (code: number) => Object.assign(new Error('taskkill'), { code })
 
 test('closed together, each is ended once the one before it has been', windows, async () => {
   const { ptys, sessions, asked, finish } = pretend('a', 'b', 'c', 'd')
@@ -100,37 +107,68 @@ test('one that has ended is left alone before its exit is told, for its number m
   assert.deepEqual(asked, ['a', 'a at quit', 'c at quit'])
 })
 
-test('one that cannot be ended does not keep the others from it', windows, async () => {
+test('one that cannot be ended does not keep the others from it', windows, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const { ptys, sessions, asked } = pretend('broken', 'next')
   Object.defineProperty((sessions.get('broken') as any).proc, 'pid', { get() { throw new Error('no number') } })
   ptys.kill('broken')
   ptys.kill('next')
-  await settle()
+  await turns()
   assert.deepEqual(asked, ['next'])
+  t.mock.timers.tick(2000)
   assert.equal(ptys.open, 1, 'and it is still open')
 })
 
-test('one that could not be ended can be closed again, and until then a quit asks about it', windows, async () => {
-  const { ptys, sessions, asked, finish } = pretend('a')
-  const denied = new Error('Access is denied')
+test('one that could not be ended can be closed again, a quit asks about it, and the user is told, once', windows, async (t) => {
+  const { ptys, asked, finish, told } = pretend('a')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   ptys.kill('a')
-  await settle()
-  assert.equal(ptys.open, 0)
-  finish[0]!(denied)
+  await turns()
+  finish[0]!(exit(255))
+  assert.equal(ptys.open, 0, 'it may be a child that was refused, and the console about to be gone')
+  t.mock.timers.tick(2000)
   assert.equal(ptys.open, 1)
+  assert.deepEqual(told, ['A console (Claude Code) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.'])
   // said late, when the next one has long had its turn, it counts as much
   ptys.kill('a')
-  await new Promise((r) => setTimeout(r, 600))
-  assert.equal(ptys.open, 0)
-  finish[1]!(denied)
+  await turns()
+  t.mock.timers.tick(600)
+  finish[1]!(exit(128))
+  t.mock.timers.tick(60_000)
   assert.equal(ptys.open, 1)
+  assert.equal(told.length, 2)
   ptys.kill('a')
-  await settle()
+  await turns()
   assert.deepEqual(asked, ['a', 'a', 'a'])
-  // taskkill also fails when there is nothing left to end, and that one is as good as gone
-  ;(sessions.get('a') as any).proc._agent = { exitCode: 0 }
-  finish[2]!(new Error('not found'))
+})
+
+test('one that has ended is not said to run on, whatever taskkill made of it', windows, async (t) => {
+  const { ptys, sessions, finish, told } = pretend('not found', 'child refused', 'exited')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const [i, id] of [...sessions.keys()].entries()) {
+    ptys.kill(id)
+    await turns()
+    finish[i]!(exit(i ? 255 : 128))
+    await turns()
+  }
+  // the exit code does not tell them from one that runs on: node-pty does, a moment later
+  t.mock.timers.tick(1000)
+  for (const id of ['not found', 'child refused']) (sessions.get(id) as any).proc._agent = { exitCode: 1 }
+  sessions.delete('exited')
+  t.mock.timers.tick(60_000)
   assert.equal(ptys.open, 0)
+  assert.deepEqual(told, [])
+})
+
+test('nor is anything said once the app quits', windows, async (t) => {
+  const { ptys, finish, told } = pretend('a')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  ptys.kill('a')
+  await turns()
+  finish[0]!(exit(255))
+  void ptys.dispose()
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(told, [])
 })
 
 test('what was closed is not among the consoles a quit asks about', windows, () => {
@@ -153,7 +191,6 @@ test('quitting ends the ones that still wait, each once', windows, async () => {
 test('whoever waits for a console to end is not told so while it still waits for its turn', windows, async (t) => {
   const { ptys, asked } = pretend('a', 'b')
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const turns = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
   let gone = false
   ptys.kill('a')
   void ptys.stop('b').then(() => (gone = true))
@@ -214,4 +251,6 @@ test('real consoles closed together have all ended, and what they ran with them,
   await until(() => exits.length === ids.length, 'all have ended')
   assert.deepEqual(exits.sort(), [...ids].sort())
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${pid} has ended`)
+  // the two that ended frozen are being let go, by a script in the folder that goes next
+  await ptys.dispose()
 })

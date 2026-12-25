@@ -265,7 +265,12 @@ export function dropFiles(id: string, files: File[]) {
   if (paths.length) window.fb.send('pty:paste', id, `${paths.join(' ')} `, false)
 }
 
-/** Closed, and perhaps still running: main ends them one after another. For the panic stop's bar (panic.ts). */
+/**
+ * Closed, and perhaps still running: main ends them one after another, and now and then one cannot be ended.
+ * They have no tile, so the panic stop and its bar (panic.ts) go by this.
+ * ponytail: lost when the window reloads. Main still knows the ones that wait to be ended, but one that could
+ * not be ended is then neither stopped nor counted. A quit asks about it and tries again.
+ */
 export const closing = new Set<string>()
 
 export const isLive = (id: string) => !!useApp.getState().live[id]
