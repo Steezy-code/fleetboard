@@ -722,11 +722,22 @@ async function commitOf(cwd: string, branch: string): Promise<string | null> {
  *
  * `-z`: git quotes a non-ASCII name otherwise, and a quoted name matches no exclusion.
  * `--no-renames`: a move touches the file it left.
+ * `--ignore-submodules=none`: .gitmodules is a file as any other, and `ignore = all` in it leaves a submodule out.
  */
 export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
-  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', `HEAD...${commit}`])
+  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `HEAD...${commit}`])
   if (!d.ok) return { ok: false, error: (d.err || d.out).slice(0, 300) }
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
+}
+
+const SHOWN = 400_000
+/** The changes the user is shown before they merge or push them. */
+export async function shownDiff(cwd: string, range: string): Promise<string> {
+  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range])
+  if (!d.ok && !d.out) return `The changes could not be read: ${d.err}`
+  // one too large to read whole fails as well, and what came of it is shown. The backslash is how git marks its own remarks
+  // in a diff, which are no line of a file
+  return d.ok && d.out.length <= SHOWN ? d.out : `${d.out.slice(0, SHOWN)}\n\\ The changes go on after this. The rest is not shown here.`
 }
 
 /**
@@ -1217,8 +1228,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
         const base = m.base ?? `${head}~1`
         const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
-        const names = await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])
-        const lines = await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])
+        const names = await git(m.cwd, ['diff', '--name-only', '--ignore-submodules=none', `${base}..${head}`])
+        const lines = await git(m.cwd, ['diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
         // a card made of these would say that there is nothing to merge
         const failed = [count, names, lines].find((r) => !r.ok)
         if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
@@ -1563,9 +1574,7 @@ export async function register(c: MainContext) {
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
-    const d = await git(lead.cwd, ['-c', 'core.quotepath=off', 'diff', '--stat', '-p', `${base}..${head}`])
-    // one too large to read whole fails as well, and what came of it is shown
-    return d.ok || d.out ? d.out.slice(0, 400_000) : `The changes could not be read: ${d.err}`
+    return shownDiff(lead.cwd, `${base}..${head}`)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))

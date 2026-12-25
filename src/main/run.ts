@@ -87,6 +87,16 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
   })
 }
 
+/**
+ * History as it is, and not as a file in .git says to see it: a replace ref shows another commit or file in the place of
+ * one, and info/grafts gives a commit other parents. A diff follows them, a push does not, so the user was shown one
+ * change and another was pushed. The grafts file is one that cannot be: of any other git says each time that these are old.
+ *
+ * .git/shallow is not switched off, as a shallow clone cannot be read without it. It can make a list of commits too short.
+ * A diff it does not make smaller: that shows more then, or says that it cannot be read.
+ */
+const TRUE_HISTORY = { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(process.execPath, 'none') }
+
 let gitCache: Record<string, string> | null = null
 /**
  * git's environment. Nothing may prompt (a prompt in a child of the main process is a hang nobody
@@ -103,6 +113,7 @@ export async function gitEnv(): Promise<Record<string, string>> {
     GCM_INTERACTIVE: 'never',
     GIT_ASKPASS: '',
     SSH_ASKPASS: '',
+    ...TRUE_HISTORY,
     ...GUARDED,
     ...HARDENED_CONFIG_ENV
   }
@@ -121,6 +132,7 @@ export async function ghEnv(): Promise<Record<string, string>> {
     GH_NO_UPDATE_NOTIFIER: '1',
     GH_SPINNER_DISABLED: '1',
     NO_COLOR: '1',
+    ...TRUE_HISTORY,
     ...GUARDED,
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
@@ -145,8 +157,15 @@ export async function ghEnv(): Promise<Record<string, string>> {
  *
  * `diff.submodule=diff` shows the changes in a submodule with a git of its own there, which has none of the options that
  * DIFFS adds: it would run the `diff.external` of the submodule's config.
+ *
+ * `diff.relative` names files from the folder git runs in and leaves out those outside it. Where the project is a folder in
+ * its repository, the user was not shown them, and the check before a merge (wouldTouch, fleet.ts) did not know of them.
+ *
+ * `merge.directoryRenames`: where the user has renamed a folder, git puts what the other branch adds under the old name into
+ * the new one, also when it then calls that a conflict. No diff shows it there, and a file in the way that git ignores is
+ * overwritten without a word, as nobody looked for one in that folder. Off, a file goes where it was shown.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short', '-c', 'diff.relative=false', '-c', 'merge.directoryRenames=false']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and

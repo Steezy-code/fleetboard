@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { containedIn, createWorktree, ignoredInTheWay, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
@@ -154,13 +154,12 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
   const head = (await git(dir, ['rev-parse', `refs/heads/${branch}`])).stdout.trim()
   const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim()
   const log = await git(projectPath, ['log', '--format=%s', `HEAD..${head}`])
-  const diff = await git(projectPath, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--stat', '-p', `HEAD...${head}`])
   return {
     branch,
     head,
     into,
     commits: log.stdout.split('\n').filter(Boolean),
-    diff: diff.ok ? diff.stdout.slice(0, 400_000) : `The changes could not be read: ${diff.err}`
+    diff: await shownDiff(projectPath, `HEAD...${head}`)
   }
 }
 
