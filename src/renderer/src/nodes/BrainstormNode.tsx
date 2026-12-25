@@ -4,6 +4,7 @@ import type { NodeProps } from './types'
 import { agentColor, agentLabel } from '../engine/consoles'
 import { useApp } from '../state/store'
 import { joinPath } from '../workbench/paths'
+import { shownName } from '@shared/mergeReview'
 import { PERSONAS, dropIdea, evidenceShown, ideaDeeper, ideaToPlan, ideaToTeam, isRunning, rerunBrainstorm, startOn, type BrainstormData, type Evidence, type Idea, type PersonaId } from '../voice/helm/brainstorm'
 
 const PERSONA_TONE: Record<PersonaId, string> = { pragmatist: 'var(--ok)', wildcard: 'var(--accent)', critic: 'var(--info)' }
@@ -173,7 +174,8 @@ function IdeaCard({ nodeId, idea, rank }: { nodeId: string; idea: Idea; rank: nu
         <div className="bs-cites">
           {cites.length === 0 && <span title="It cites no file found in this project">No file cited</span>}
           {cites.map((e) => {
-            const at = e.line ? `${e.file}:${e.line}` : e.file
+            const file = shownName(e.file)
+            const at = e.line ? `${file}:${e.line}` : file
             return (
               <button key={at} className="bs-cite" title={`Open ${at}`} onClick={() => openCited(e)}>
                 {at}

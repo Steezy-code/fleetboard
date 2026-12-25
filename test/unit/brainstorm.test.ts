@@ -204,6 +204,12 @@ test('the card shows up to three file:line chips, or says no file was cited', ()
   assert.match(card({ evidence: [], unverified: true }), /<span title="It cites no file found in this project">No file cited<\/span>/)
 })
 
+test('a file name with characters that turn or hide it is written out, so it does not read as another file', () => {
+  const html = card({ evidence: [{ file: 'src/\u202est.piks', line: 4 }, { file: 'src/a\u200b.ts' }] })
+  assert.deepEqual(chips(html), ['src/\\u{202e}st.piks:4', 'src/a\\u{200b}.ts'])
+  assert.doesNotMatch(html, /[\u202e\u200b]/, 'nor in what a chip says when pointed at')
+})
+
 test('a card saved before ideas carried evidence shows neither', () => {
   assert.doesNotMatch(card({}), /No file cited|bs-cite/)
   assert.equal(evidenceShown({ id: 'i', title: 'A', pitch: 'a', from: [] }), null)
