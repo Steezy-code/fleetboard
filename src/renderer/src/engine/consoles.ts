@@ -1,4 +1,3 @@
-import type { Terminal } from '@xterm/xterm'
 import type { BoardNode, ConsoleData, Role } from '@shared/types'
 import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult } from '@shared/stop'
 import { agentById } from '@shared/agents'
@@ -346,9 +345,6 @@ export async function pauseAll(): Promise<PauseResult> {
   if (!project) return NOTHING_PAUSED
   return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
 }
-
-/** The terminals this window shows, by console: what is in one can be read here without asking main. */
-export const terminals = new Map<string, Terminal>()
 
 /** Plain-text tail of a console's output. */
 export const consoleTail = (id: string, chars = 8000) => request('pty:tail', id, chars)

@@ -1,0 +1,28 @@
+diff --git a/src/api.ts b/src/api.ts
+index 3f1c2aa..9b0d1ee 100644
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -10,6 +10,10 @@ export async function get(url: string) {
+-  return fetch(url)
++  try {
++    return await fetch(url)
++  } catch (error) {
++    throw wrap(url, error)
++  }
+ }
+@@ -30,6 +34,10 @@ export async function post(url: string, body: unknown) {
+-  return fetch(url, { method: 'POST', body })
++  try {
++    return await fetch(url, { method: 'POST', body })
++  } catch (error) {
++    throw wrap(url, error)
++  }
+ }
+@@ -50,6 +58,10 @@ export async function remove(url: string) {
+-  return fetch(url, { method: 'DELETE' })
++  try {
++    return await fetch(url, { method: 'DELETE' })
++  } catch (error) {
++    throw wrap(url, error)
++  }
+ }

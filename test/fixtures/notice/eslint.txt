@@ -1,0 +1,12 @@
+
+/repo/src/api.ts
+  12:17  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/repo/src/db.ts
+  12:17  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+/repo/src/ui.ts
+  12:17  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+✖ 3 problems (3 errors, 0 warnings)
+

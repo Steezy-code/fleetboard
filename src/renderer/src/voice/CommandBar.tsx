@@ -13,7 +13,7 @@ import { cancelPending, runCommand } from './planner'
 import { cancelListening, toggleListening } from './stt'
 import { stopSpeaking } from './tts'
 import { useThread, useVoice } from './thread'
-import { dismissHelm, pickHelmOption, primaryIndex, runHelmOption, useHelm } from './helm/helm'
+import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction, sayAnswered, settled, toggleInbox, useInbox } from '../fleet/inboxModel'
 import { OracleOrb } from './OracleOrb'
 
@@ -296,8 +296,6 @@ export function CommandInput({
     setText('')
     setCaret(0)
     histPos.current = null
-    // a notice came up by itself: words that do not answer it go where they would have gone without it
-    if (useHelm.getState().card?.source === 'notice' && pickHelmOption(t) == null) dismissHelm()
     // a question or finished work in front: the words go to that agent
     const f = primary && !useHelm.getState().card ? frontItem() : null
     // "/data" can be the answer to it: then only a command known here is one

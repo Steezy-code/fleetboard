@@ -31,7 +31,7 @@ import {
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, closeHelm, dismissHelm, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
+import { askHelm, dismissHelm, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
@@ -796,10 +796,9 @@ export async function runCommand(raw: string, source: Source) {
   }
   // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it
   if (useHelm.getState().card) {
-    // the text and not `light`, which has lost the number of "option 2"
-    const pick = pickHelmOption(text)
+    const pick = pickHelmOption(light)
     if (pick === 'dismiss') {
-      closeHelm()
+      dismissHelm()
       stopSpeaking()
       showReply('Okay.', 1500)
       return

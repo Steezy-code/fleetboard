@@ -21,7 +21,7 @@ import { currentKnowledge, refreshKnowledge } from './fleet/knowledge'
 import { useCi, applyCiStatus, ciItems, fixCi } from './workbench/ciStore'
 import { useFeedback, applyFeedback, routeFeedback } from './workbench/prFeedback'
 import { boardContext } from './voice/helm/context'
-import { askHelm, coerceResult, useHelm } from './voice/helm/helm'
+import { askHelm, coerceResult } from './voice/helm/helm'
 import { look } from './voice/helm/notice'
 import { figureItems, figureToExcalidraw, figureToPngBase64, figureToSvg } from './studios/diagrams/export'
 import { NODE_DEFS } from './nodes/registry'
@@ -58,7 +58,7 @@ if ((window as any).fb?.devtools === true) {
     DRAWERS,
     ci: { useCi, applyCiStatus, ciItems, fixCi, useFeedback, applyFeedback, routeFeedback },
     // look: what Oracle does every half minute to see whether there is something to point out
-    helm: { boardContext, askHelm, coerceResult, useHelm, look },
+    helm: { boardContext, askHelm, coerceResult, look },
     exportHelpers: { markdownToHtmlDocument, figureItems, figureToSvg, figureToPngBase64, figureToExcalidraw }
   }
 }

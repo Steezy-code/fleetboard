@@ -18,7 +18,7 @@ const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
 const member = (id: string, status: FleetMember['status']): FleetMember => ({ id, name: id, role: 'lead', agentId: 'claude', projectId: 'p', cwd: '/repo', status, createdAt: 0 })
 const saved = emptyFleet('p', '/repo')
-saved.members = Object.fromEntries([member('live', 'working'), member('paused', 'working'), member('stopped', 'working'), member('starting', 'working'), member('gone', 'closed')].map((m) => [m.id, m]))
+saved.members = Object.fromEntries([member('live', 'working'), member('paused', 'working'), member('stopped', 'working'), member('starting', 'working'), member('gone', 'closed'), { ...member('codexWorker', 'working'), role: 'worker' as const, agentId: 'codex' }, { ...member('codexLead', 'working'), agentId: 'codex' }].map((m) => [m.id, m]))
 fs.mkdirSync(path.dirname(stateFileFor('p')), { recursive: true })
 fs.writeFileSync(stateFileFor('p'), JSON.stringify(saved))
 
@@ -80,12 +80,13 @@ after(() => server?.closeAllConnections())
 
 const handlers = new Map<string, (...a: any[]) => any>()
 // a dismissed member's console can still be shutting down, so it counts as running here
-const running: Record<string, string> = { live: 'working', paused: 'paused', gone: 'idle' }
+const running: Record<string, string> = { live: 'working', paused: 'paused', gone: 'idle', codexWorker: 'idle', codexLead: 'idle' }
+const typed = new Map<string, string>()
 await register({
   ipc: { handle: (ch: string, fn: any) => handlers.set(ch, fn) },
   emit: () => {},
   settings: () => ({ names: [] }),
-  ptys: { onExit: () => {}, onSpawn: () => {}, status: (id: string) => running[id] ?? null, isStarting: (id: string) => id === 'starting' || id === 'gone', readyForInput: () => false, lastOutput: () => null, screen: () => null }
+  ptys: { onExit: () => {}, onSpawn: () => {}, status: (id: string) => running[id] ?? null, isStarting: (id: string) => id === 'starting' || id === 'gone', readyForInput: (id: string) => id.startsWith('codex'), typeAndSubmit: (id: string, text: string) => typed.set(id, text), lastOutput: () => null, screen: () => null }
 } as any)
 after(stopFleetTicks)
 
@@ -115,6 +116,14 @@ for (const [channel, from] of [['fleet:userMessage', 'user'], ['fleet:fromGitHub
     assert.deepEqual(queued(), [])
   })
 }
+
+test('the rules of a Lead go before a message to a Lead that is not Claude, and to nobody else', async () => {
+  fleetState('p')!.messages = []
+  for (const id of ['codexWorker', 'codexLead']) assert.equal(handlers.get('fleet:userMessage')!({}, id, 'where are you up to?'), true)
+  while (typed.size < 2) await new Promise((r) => setTimeout(r, 50))
+  assert.equal(typed.get('codexWorker'), 'where are you up to?')
+  assert.match(typed.get('codexLead')!, /^You are codexLead, the Lead .* where are you up to\?$/)
+})
 
 test('a team’s merge over uncommitted work is refused, also where git is set to stash that work first', async () => {
   const r = await mergeReady('m')

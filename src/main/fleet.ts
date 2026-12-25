@@ -480,7 +480,8 @@ function render(s: FleetState, msg: FleetMessage) {
   switch (msg.kind) {
     case 'goal': {
       const lead = s.members[msg.to]
-      return lead && lead.agentId !== 'claude' ? leadPrompt(lead).replace(/\\n/g, ' ') + ' ' + msg.text : msg.text
+      // (a worker the user writes to is no Lead)
+      return lead?.role === 'lead' && lead.agentId !== 'claude' ? leadPrompt(lead).replace(/\\n/g, ' ') + ' ' + msg.text : msg.text
     }
     case 'report':
       return `[Fleet] ${labelOf(s, msg.from)} reported: ${msg.text}`

@@ -52,7 +52,7 @@ export interface CiPr {
 }
 
 export type CiStatus =
-  | { ok: true; at: number; branch: string; /** the repository's, where a red build is everybody's */ defaultBranch?: string; slug: string; runs: CiRun[]; prs: CiPr[] }
+  | { ok: true; at: number; branch: string; slug: string; runs: CiRun[]; prs: CiPr[] }
   | { ok: false; at: number; error: string; reason: 'no-gh' | 'no-auth' | 'no-remote' | 'not-repo' | 'error' }
 
 const exec = (bin: string, args: string[], cwd: string, env: Record<string, string>, timeout = 20000) =>
@@ -115,14 +115,13 @@ async function status(cwd: string): Promise<CiStatus> {
   const b = await git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 5000 })
   if (b.code !== 0) return { ok: false, at, error: 'Not a git repository', reason: 'not-repo' }
   const branch = b.stdout.trim()
-  // (a line for each of the two)
-  const repo = await exec(gh, ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef', '-q', '.nameWithOwner,.defaultBranchRef.name'], cwd, env)
+  const repo = await exec(gh, ['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], cwd, env)
   if (repo.code !== 0) {
     const msg = firstLine(repo.stderr)
     if (/auth login|not logged/i.test(msg)) return { ok: false, at, error: 'Sign in with `gh auth login` to watch CI.', reason: 'no-auth' }
     return { ok: false, at, error: /no git remote|none of the git remotes|not a git/i.test(msg) ? 'This repo has no GitHub remote.' : msg || 'gh failed', reason: 'no-remote' }
   }
-  const [slug = '', defaultBranch] = repo.stdout.trim().split(/\r?\n/)
+  const slug = repo.stdout.trim()
   const [runsOut, prsOut] = await Promise.all([
     branch === 'HEAD'
       ? Promise.resolve({ code: 0, stdout: '[]', stderr: '' })
@@ -163,7 +162,7 @@ async function status(cwd: string): Promise<CiStatus> {
     const checks = summarizeChecks(p.statusCheckRollup)
     return { number: p.number, title: p.title, branch: p.headRefName, url: p.url, fork: p.isCrossRepository !== false, isDraft: !!p.isDraft, checks, state: overall(checks.map((c) => c.state)) }
   })
-  return { ok: true, at, branch, defaultBranch, slug, runs: [...byWorkflow.values()], prs }
+  return { ok: true, at, branch, slug, runs: [...byWorkflow.values()], prs }
 }
 
 /** Agents start their replies on a PR with this, so their own words are never sent back to them. */

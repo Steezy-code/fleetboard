@@ -352,7 +352,7 @@ export function describe(a: Action): string {
     case 'openPanel':
       return `open ${a.name}`
     case 'focus':
-      return `go to ${nameOf(a.target)}`
+      return `go to ${a.target}`
     case 'zoom':
       return a.mode === 'fit' ? 'fit the board' : `zoom ${a.mode}`
     case 'newWorkspace':
