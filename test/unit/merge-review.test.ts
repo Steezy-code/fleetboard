@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, secretsFirst, stalled } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, stalled } from '../../src/shared/mergeReview'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -530,11 +530,10 @@ test('a file that moved is judged on the name it left as well as the one it took
   assert.deepEqual(moved('src/a.ts', 'src/b.ts'), [])
 })
 
-test('the card shows secrets first, and keeps the rest in order', () => {
+// the card, the phone and Finish show them as they come: the card folds a long list, and a phone is short
+test('secrets come first, before the names in order', () => {
   const risks = riskFlags([change('Makefile'), change('a/Makefile'), change('z.ts', '@@ -1 +1,2 @@\n x\n+' + 'AKIA' + 'A1B2'.repeat(4))])
-  assert.deepEqual(risks.map((r) => r.file), ['Makefile', 'a/Makefile', 'z.ts'])
-  assert.deepEqual(secretsFirst(risks).map((r) => r.file), ['z.ts', 'Makefile', 'a/Makefile'])
-  assert.equal(risks[0]!.file, 'Makefile', 'the list it was given is left alone')
+  assert.deepEqual(risks.map((r) => r.file), ['z.ts', 'Makefile', 'a/Makefile'])
 })
 
 test('only a newline ends a line of a patch: nothing after another line break can pass for a new file', () => {

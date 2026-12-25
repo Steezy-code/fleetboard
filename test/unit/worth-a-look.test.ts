@@ -23,6 +23,12 @@ test('a card that says nothing was found has no such section, and one that nobod
   assert.deepEqual(notLookedAt({ branch: 'b', risksUnread: ['x'] }), ['x'])
 })
 
+test('rows come in the order that was decided where they were made, as on the phone', () => {
+  const at = (file: string) => ({ flag: 'large-deletion' as const, file, why: 'w' })
+  const out = text(createElement(WorthALook, { risks: [at('z'), at('b'), at('c'), at('a'), at('d')], unread: [], open: () => null }))
+  assert.equal(out, '|Worth a look|z|w|b|w|c|w|a|w|1 more|d|w|')
+})
+
 test('what was not read is said above the rows, with a name nobody can mistake', () => {
   const out = text(createElement(WorthALook, { risks: [{ flag: 'secrets-like', file: 'a\u202e.ts', why: 'adds what looks like an AWS key' }], unread: ['Not read, because git gives no text for it: b\u202e.bin.'], open: () => null }))
   assert.equal(out, '|Worth a look|Not read, because git gives no text for it: b\\u{202e}.bin.|a\\u{202e}.ts|adds what looks like an AWS key|')

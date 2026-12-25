@@ -405,9 +405,6 @@ export const notRead = (files: PatchFile[]): string[] => {
 export const notLookedAt = (r: Pick<FleetReady, 'branch' | 'risksUnread'>): string[] =>
   r.risksUnread ?? (r.branch ? ['This card is from an older version, which did not look through the changes.'] : [])
 
-/** The card folds a long list: a secret must not be behind the fold. */
-export const secretsFirst = (risks: Risk[]): Risk[] => [...risks].sort((a, b) => Number(b.flag === 'secrets-like') - Number(a.flag === 'secrets-like'))
-
 const TEST_FILE = /\.(test|spec)\.[^/]+$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)__tests__\//
 const SKIPS = /\.skip\(|\bxit\(|@pytest\.mark\.skip\b/
 
@@ -467,7 +464,8 @@ function changesScripts(hunks: string[]): boolean {
 
 /**
  * What in this diff deserves a second look. No model is asked, and nothing here stops a merge: a flag
- * says where to read first. In order of file, then flag, so the same diff always reads the same.
+ * says where to read first. In order of file, then flag, so the same diff always reads the same, and secrets before all
+ * of that: the card folds a long list, and one must not be behind the fold.
  */
 export function riskFlags(files: PatchFile[]): Risk[] {
   const out: Risk[] = []
@@ -513,5 +511,6 @@ export function riskFlags(files: PatchFile[]): Risk[] {
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
   })
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-  return out.sort((a, b) => by(a.file, b.file) || by(a.flag, b.flag))
+  const secret = (r: Risk) => Number(r.flag === 'secrets-like')
+  return out.sort((a, b) => secret(b) - secret(a) || by(a.file, b.file) || by(a.flag, b.flag))
 }

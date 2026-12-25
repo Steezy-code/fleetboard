@@ -1,5 +1,5 @@
 import { ShieldAlert } from 'lucide-react'
-import { secretsFirst, shownName, type Risk } from '@shared/mergeReview'
+import { shownName, type Risk } from '@shared/mergeReview'
 
 /** enough to see the shape of it; the rest is a count, and the diff is a click away */
 export const MAX_FLAGS = 4
@@ -8,9 +8,8 @@ export const MAX_FLAGS = 4
  * What the diff itself says deserves a second look, and what of it nobody could look at (`unread`), on a team's Ready card
  * and in a console's Finish. A row shows what changed in its file, where `open` knows a way to. Informs, never blocks.
  */
-export function WorthALook({ risks: all, unread, open }: { risks: Risk[]; unread: string[]; open: (r: Risk) => (() => void) | null }) {
-  if (!all.length && !unread.length) return null
-  const risks = secretsFirst(all)
+export function WorthALook({ risks, unread, open }: { risks: Risk[]; unread: string[]; open: (r: Risk) => (() => void) | null }) {
+  if (!risks.length && !unread.length) return null
   const row = (r: Risk) => {
     const go = open(r)
     const line = (
