@@ -207,6 +207,8 @@ export function sweepSoloWorktrees() {
 /** Build the PTY spawn request for a console node and start it. Null: it was closed before it had started. */
 export async function startConsole(node: BoardNode<ConsoleData>, cols: number, rows: number, resume = false) {
   const app = useApp.getState()
+  // closed once, and brought back by Undo: it counts by its tile again, on its own board only
+  closing.delete(node.id)
   const info = await request('pty:spawn', {
     id: node.id,
     agentId: node.data.agentId,
@@ -226,6 +228,8 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
     command: node.data.command
   })
   if (!info) return null
+  // main still had the old one, which ends when its turn comes
+  if (info.ending) closing.add(node.id)
   app.setLive(node.id, true, info.autoApproves)
   app.setStatus(node.id, info.status)
   return info

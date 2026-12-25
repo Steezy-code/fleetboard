@@ -13,7 +13,7 @@ import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
-const { wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
+const { closing, wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated, startConsole } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
@@ -98,6 +98,7 @@ beforeEach(async () => {
   handlers()
   useVoice.setState({ pending: null } as any)
   for (const id of waits) ends(id)
+  closing.clear()
   running.clear()
   useApp.setState({ project: null, live: {}, statuses: {}, doubts: {}, toasts: [] } as any)
   useApp.setState({ project: boardA() })
@@ -231,6 +232,30 @@ test('a closed one that could not be ended has no tile, and is stopped and count
   assert.equal(label(), 'All paused')
   await resumeAll(['a'])
   assert.equal(label(), '2 paused · 1 still running')
+})
+
+test('one that is brought back and started again is its own board’s, not the open one’s', async () => {
+  ipc.handle('pty:spawn', ({ id }: { id: string }) => (running.set(id, 'working'), { id, status: 'working', autoApproves: false, ending: waits.has(id) }))
+  // it had ended before its tile was closed, so no exit follows
+  await killConsoles(['ended'], { confirm: false })
+  waits.delete('ended')
+  useApp.setState({ project: boardA() })
+  await startConsole(consoleNode('ended') as any, 80, 24)
+  useApp.setState({ project: boardB() })
+  await settle()
+  await panicStop()
+  assert.deepEqual(paused, ['elsewhere'])
+  assert.equal(label(), 'All paused')
+})
+
+test('but a start that finds the old one still waiting to be ended leaves it among the closed', async () => {
+  ipc.handle('pty:spawn', ({ id }: { id: string }) => ({ id, status: 'working', autoApproves: false, ending: waits.has(id) }))
+  await killConsoles(['a'], { confirm: false })
+  useApp.setState({ project: boardA() })
+  await startConsole(consoleNode('a') as any, 80, 24)
+  assert.ok(closing.has('a'))
+  ends('a')
+  assert.ok(!closing.has('a'))
 })
 
 test('nor over one that is closed after the stop, until it has ended', async () => {

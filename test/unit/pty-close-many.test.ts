@@ -37,7 +37,10 @@ afterEach(() => {
   syncBuiltinESMExports()
 })
 
-/** Consoles that are only an id and a number, and a taskkill that ends nothing: whom it was started for, and how each is let finish. */
+/**
+ * Consoles that are only an id and a number, and a taskkill that ends nothing: whom it was started for, and how
+ * each is let finish. `gone`: those whose number Windows does not know any more.
+ */
 function pretend(...ids: string[]) {
   const told: string[] = []
   const ptys = manager(told)
@@ -49,7 +52,11 @@ function pretend(...ids: string[]) {
   mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: (failed?: Error) => void) => void (asked.push(who(args)), finish.push(done)))
   mock.method(childProcess, 'execFileSync', (_file: string, args: string[]) => void asked.push(`${who(args)} at quit`))
   syncBuiltinESMExports()
-  return { ptys, sessions, asked, finish, told }
+  const gone = new Set<string>()
+  mock.method(process, 'kill', (pid: number) => {
+    throw Object.assign(new Error('kill'), { code: gone.has(ids[pid - 1_000_000_001]!) ? 'ESRCH' : 'EPERM' })
+  })
+  return { ptys, sessions, asked, finish, told, gone }
 }
 const settle = () => new Promise((r) => setTimeout(r, 5))
 /** The same without a clock, for tests that move it themselves. */
@@ -99,7 +106,7 @@ test('one that has ended is left alone before its exit is told, for its number m
   for (const id of ['a', 'b']) ptys.kill(id)
   await settle()
   // node-pty knows at once, and tells a second later
-  ;(sessions.get('b') as any).proc._agent = { exitCode: 0 }
+  ;(sessions.get('b') as any).proc._agent = { _exitCode: 0 }
   finish[0]!()
   await settle()
   assert.deepEqual(asked, ['a'])
@@ -153,11 +160,31 @@ test('one that has ended is not said to run on, whatever taskkill made of it', w
   }
   // the exit code does not tell them from one that runs on: node-pty does, a moment later
   t.mock.timers.tick(1000)
-  for (const id of ['not found', 'child refused']) (sessions.get(id) as any).proc._agent = { exitCode: 1 }
+  for (const id of ['not found', 'child refused']) (sessions.get(id) as any).proc._agent = { _exitCode: 1 }
   sessions.delete('exited')
   t.mock.timers.tick(60_000)
   assert.equal(ptys.open, 0)
   assert.deepEqual(told, [])
+})
+
+test('before Windows build 18309 Close and Quit end consoles too, and one that is not found is no trouble', windows, async (t) => {
+  const { ptys, sessions, asked, finish, told, gone } = pretend('ended', 'refused', 'open')
+  // node-pty uses winpty there: it asks Windows for the exit code, gets 259 for whatever runs, and keeps none itself
+  for (const s of sessions.values()) (s as any).proc._agent = { _exitCode: undefined, get exitCode() { return 259 } }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  gone.add('ended')
+  for (const [i, id] of ['ended', 'refused'].entries()) {
+    ptys.kill(id)
+    await turns()
+    finish[i]?.(exit(128))
+    await turns()
+  }
+  assert.deepEqual(asked, ['ended', 'refused'])
+  t.mock.timers.tick(60_000)
+  assert.equal(ptys.open, 2, 'the refused one is open again, the ended one is not')
+  assert.equal(told.length, 1)
+  await ptys.dispose()
+  assert.deepEqual(asked.slice(2), ['ended at quit', 'refused at quit', 'open at quit'])
 })
 
 test('nor is anything said once the app quits', windows, async (t) => {

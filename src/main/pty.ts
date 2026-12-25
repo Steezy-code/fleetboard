@@ -108,8 +108,25 @@ export function releaseReader(proc: pty.IPty) {
  * can be another program's. node-pty knows by its own handle, which no other program can come by; asking
  * Windows about the number would find whoever has it now. A node-pty made differently counts as running, as
  * it did before (test/unit/pty-close-many.test.ts then says so).
+ *
+ * The inner field, not `exitCode`: before Windows build 18309 node-pty uses winpty, and there `exitCode` does ask
+ * Windows about the number, and gets 259 for whatever runs. The field is never set there, so every console counts
+ * as running, and taskkill is sent for it.
  */
-export const programEnded = (proc: pty.IPty) => (proc as { _agent?: { exitCode?: number } | null })._agent?.exitCode !== undefined
+export const programEnded = (proc: pty.IPty) => (proc as { _agent?: { _exitCode?: number } | null })._agent?._exitCode !== undefined
+
+/**
+ * Windows: whether no program has this console's number. For where programEnded cannot say (winpty): another
+ * program can have come by the number, so a no is not certain. One that may not be touched does have it (EPERM).
+ */
+const numberFree = (proc: pty.IPty) => {
+  try {
+    process.kill(proc.pid, 0)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+  return false
+}
 
 /**
  * Whether there is no folder at this path, links followed. A slow drive is waited for, and only a plain "not
@@ -465,14 +482,14 @@ export class PtyManager {
   /**
    * Windows: taskkill failed. The console can have ended all the same, with only a child refused, or by itself
    * just before, and node-pty may not have told yet. The exit code does not say which (128 is "not found", but
-   * also two that were refused), so node-pty is asked a moment later. One that does run on is not closed: Close
-   * tries again, a quit asks about it, and the user hears of it, since its tile is usually gone.
+   * also two that were refused), so node-pty and Windows are asked a moment later. One that does run on is not
+   * closed: Close tries again, a quit asks about it, and the user hears of it, since its tile is usually gone.
    *
    * Nothing is promised: whatever refuses taskkill refuses the one at quit too, and can refuse the pause.
    */
   private notEnded(s: Session) {
     setTimeout(() => {
-      if (this.disposing || this.sessions.get(s.id) !== s || programEnded(s.proc)) return
+      if (this.disposing || this.sessions.get(s.id) !== s || programEnded(s.proc) || numberFree(s.proc)) return
       s.ending = false
       const name = agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId
       this.emit('app:notice', `A console (${name}) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.`)

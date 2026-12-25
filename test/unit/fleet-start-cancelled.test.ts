@@ -134,7 +134,7 @@ test('a member closed while it was starting again has ended: its Lead is told, o
   assert.equal(told(), 2)
 })
 
-test('in a repository, the worktree and branch of a member that never ran go, and its name can be used again', async () => {
+test('in a repository, the worktree and branch of a member that never ran go, and its name can be used again; a branch with a commit of its own stays', async () => {
   const repo = path.join(dir, 'repo')
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim()
   const left = () => [git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)!.length, git(repo, 'branch', '--list', 'fleet/*', '--format=%(refname:short)').split('\n').filter(Boolean)]
@@ -161,6 +161,12 @@ test('in a repository, the worktree and branch of a member that never ran go, an
   const r = await worker()
   assert.match(r.text, /^Ada started/)
   assert.deepEqual(left(), [3, [m.branch, `${m.branch}--ada`]])
+
+  // someone committed in it before it had started: the worktree goes, the branch stays, for it holds the only copy
+  onBoard = (w) => void git((w as { cwd: string } & typeof w).cwd, 'commit', '-q', '--allow-empty', '-m', 'by hand')
+  spawn = () => null
+  assert.equal((await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['b'], done_when: 'done', name: 'Bea' })).isError, true)
+  assert.deepEqual(left(), [3, [m.branch, `${m.branch}--ada`, `${m.branch}--bea`]])
 })
 
 test('members the quit kept from starting stay in their team with their tasks, for the next launch', async () => {
