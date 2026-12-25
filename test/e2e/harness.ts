@@ -65,13 +65,14 @@ export interface Sandbox {
 
 /**
  * A Windows PATH without the folders that hold an agent's program: the app looks for all of them at its start
- * and runs `--version` of each it finds, and Freebuff, in a home that is new to it, downloads itself first.
+ * and runs `--version` of each it finds, and Freebuff, in a home that is new to it, downloads itself first. Without
+ * those with GitHub's `gh` as well: the app asks it for releases and CI, with the sign-in of whoever is at this computer.
  * A folder that holds `keep` stays. What the app and its tests need besides must not go with them.
  */
 export function pathWithoutAgents(from: string, keep?: string): string {
   const ends = [...new Set(['.exe', '.cmd', '.bat', '.com', '.ps1', '', ...pathExts()])]
   const filesOf = (bin: string) => ends.map((e) => bin + e)
-  const bins = AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL')
+  const bins = [...AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL'), 'gh']
   const agents = new Set(bins.flatMap(filesOf))
   const kept: string[] = []
   const left = new Map<string, string>()
@@ -177,6 +178,9 @@ export function makeSandbox(opts: { fake?: boolean } = {}): Sandbox {
       fs.writeFileSync(path.join(sb.bin, 'claude.cmd'), `@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\node_modules\\fake-claude\\cli.mjs" %*\r\n`)
     } else fs.writeFileSync(path.join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`, { mode: 0o755 })
   }
+  // the machine's own gh (see pathWithoutAgents) is in a folder that cannot be left out here: one in front of it that is
+  // signed out, unless the test puts its own there
+  if (process.platform !== 'win32') fs.writeFileSync(path.join(sb.bin, 'gh'), '#!/bin/sh\necho "To get started with GitHub CLI, please run:  gh auth login" >&2\nexit 4\n', { mode: 0o755 })
   // the app reads PATH from a login shell, and /etc/profile may reset it: set it where a user would
   fs.writeFileSync(path.join(sb.home, '.bash_profile'), `export PATH="${sb.bin}:${path.dirname(process.execPath)}:$PATH"\n`)
   fs.writeFileSync(path.join(sb.home, '.gitconfig'), '[user]\n\tname = Fleetboard Test\n\temail = test@fleetboard.invalid\n[init]\n\tdefaultBranch = main\n')
