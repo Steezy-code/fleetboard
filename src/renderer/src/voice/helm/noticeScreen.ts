@@ -1,6 +1,14 @@
 // What a working console's screen tells a notice (notice.ts): whether it still says something new, and
 // whether one error keeps coming back.
 
+import { stripAnsi } from '@shared/ansi'
+
+/** Other people's words on a card: one line, cut short, with nothing in it that is not seen. */
+export function plain(s: string, max = 140): string {
+  const t = [...stripAnsi(s).replace(/[\p{Cc}\p{Cf}\p{DI}\u2800]+/gu, ' ').replace(/\s+/g, ' ').trim()]
+  return t.length > max ? `${t.slice(0, max - 1).join('')}…` : t.join('')
+}
+
 /** What makes a line one that reports an error, word for word (any case, singular or plural). */
 const ERROR_WORDS = [
   'error', 'exception', 'err!', 'fail', 'failed', 'failure', 'fatal', 'panic', 'panicked', 'traceback', 'denied', 'refused', 'timed out', 'not found', 'cannot find',

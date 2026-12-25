@@ -202,6 +202,7 @@ test('a notice is quiet: no caption, no speech, nothing in the thread, and it sa
   assert.deepEqual([card()?.signal.detail, card()?.signal.said], ['Maya has printed the same error 3 times.', ERROR])
   assert.deepEqual(card()?.routes.map((r) => [r.label, r.detail]), [
     ['Ask it what is blocking', 'Send to Maya: “What is blocking you? Say it in one or two sentences, and say what you need from me.”'],
+    ['Summarise what it tried', 'Oracle reads the end of its terminal. Nothing is sent to Maya.'],
     ['Show it', 'Go to Maya']
   ])
   assert.deepEqual(useThread.getState().entries, [])
@@ -237,7 +238,7 @@ test('"Not now" keeps it away for 30 minutes from then, and the Night log says s
   notNow()
   assert.equal(card(), null)
   assert.deepEqual(night(), [
-    'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking” and “Show it”.',
+    'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking”, “Summarise what it tried” and “Show it”.',
     "You said “Not now” to Oracle's notice: Maya has printed the same error 3 times."
   ])
   for (let m = 0; m < 29; m++) {
@@ -304,6 +305,97 @@ test('"Asked Maya" is said only when main typed the words: she may have ended wh
   ipc.handle('pty:say', () => false)
   await pick(0)
   assert.deepEqual(toasts(), ['Maya is not running, so nothing was sent.'])
+  useApp.setState({ toasts: [] })
+})
+
+test('"Summarise what it tried" is picked when there is an answer, and the Night log has none of it', async (t) => {
+  await stuck(t)
+  later(t)
+  ipc.handle('cli:run', () => ({ code: 0, text: '{"doing":"Migrating","failed":"The database","tried":"Three times","next":"Start it"}' }))
+  await pick(1)
+  assert.ok(useHelm.getState().tried)
+  assert.equal(card(), null)
+  assert.deepEqual(night(), [
+    'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking”, “Summarise what it tried” and “Show it”.',
+    "You picked “Summarise what it tried” on Oracle's notice: Maya has printed the same error 3 times."
+  ])
+  assert.deepEqual(typed(), [])
+})
+
+test('a summary left open keeps no other notice away', async (t) => {
+  useApp.getState().setStatus('b', 'working')
+  const pass = await stuck(t)
+  later(t)
+  ipc.handle('cli:run', () => ({ code: 0, text: '{"doing":"Migrating","failed":"The database","tried":"Three times","next":"Start it now"}' }))
+  await pick(1)
+  const { tried } = useHelm.getState()
+  assert.equal(card(), null)
+  for (let i = 0; i < 3; i++) {
+    screen.b = [...(screen.b ?? []), 'once more', 'psql: error: the same for Bo']
+    await pass(0.5)
+  }
+  assert.equal(card()?.signal.detail, 'Bo has printed the same error 3 times.')
+  assert.ok(tried && useHelm.getState().tried === tried)
+})
+
+test('what Oracle’s card says is about the board it was asked on: another one, or none, and it is gone', async (t) => {
+  await watch(t)
+  const cards = [
+    { card: null, tried: { request: 'r', doing: 'd', failed: 'f', tried: 't', next: 'Start it now', to: { id: 'a', name: 'Maya' }, at: 0 } },
+    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null }, tried: null }
+  ]
+  const { project } = useApp.getState()
+  for (const up of cards)
+    for (const next of [{ ...project!, id: 'q' }, null]) {
+      useApp.setState({ project })
+      useHelm.setState(up)
+      useApp.setState({ project: { ...project!, name: 'renamed' } })
+      assert.deepEqual([useHelm.getState().card, useHelm.getState().tried], [up.card, up.tried], 'the same board')
+      useApp.setState({ project: next })
+      assert.deepEqual([useHelm.getState().card, useHelm.getState().tried], [null, null])
+    }
+})
+
+test('a summary that came to nothing leaves the notice with its other buttons', async (t) => {
+  await stuck(t)
+  later(t, 5000)
+  hand()
+  ipc.handle('cli:run', () => {
+    assert.equal(card(), null, 'it makes way while Oracle reads')
+    throw new Error('Claude Code (claude) is not on your PATH')
+  })
+  await pick(1)
+  assert.deepEqual(toasts(), ['Oracle could not summarise what Maya tried: Claude Code (claude) is not on your PATH'])
+  assert.deepEqual(labels(), ['Ask it what is blocking', 'Summarise what it tried', 'Show it'])
+  assert.equal(night().length, 1, 'nothing was picked, and it is the same notice')
+
+  later(t)
+  ipc.handle('cli:run', () => (hand(), { code: 1, text: '' }))
+  await pick(1)
+  assert.equal(card(), null, 'not under hands that went on to something else')
+  later(t, 5000)
+  await look()
+  assert.ok(card())
+  assert.equal(night().length, 1)
+})
+
+test('it stays when its agent is ready for a moment, and that moment is no look of its own', async (t) => {
+  useApp.getState().setStatus('b', 'working')
+  await stuck(t)
+  for (let i = 0; i < 3; i++) {
+    screen.b = [...(screen.b ?? []), 'psql: error: the same for Bo']
+    for (const status of ['idle', 'working'] as const) {
+      later(t, 1000)
+      useApp.getState().setStatus('a', status)
+      await new Promise((r) => setImmediate(r))
+      assert.ok(card(), status)
+    }
+  }
+  await look()
+  assert.equal(card()?.signal.consoleIds[0], 'a')
+  notNow()
+  await look()
+  assert.equal(card(), null, 'Bo printed its error in one burst')
 })
 
 test('it goes at once when its console is paused or ends, also in the middle of a look', async (t) => {
@@ -633,5 +725,5 @@ test('a Lead that works alone can be stuck, and a console that is still pausing 
 test('a shell is not typed into: it is shown or paused', async (t) => {
   useApp.setState((s) => ({ project: { ...s.project!, workspaces: [{ ...s.project!.workspaces[0]!, nodes: [node('a', 'dev', { agentId: 'shell' })] as never }] } }))
   await stuck(t)
-  assert.deepEqual(labels(), ['Pause it', 'Show it'])
+  assert.deepEqual(labels(), ['Pause it', 'Summarise what it tried', 'Show it'])
 })

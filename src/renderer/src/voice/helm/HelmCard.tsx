@@ -6,12 +6,15 @@ import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useVoice } from '../thread'
 import { describe } from '../actions'
+import { sendStep } from './notice'
+import type { Tried } from './tried'
 import { dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryIndex, runHelmOption, useHelm } from './helm'
 
 /** Helm's card above the command bar: the reply and 1-3 one-click routes. */
 export function HelmCard() {
   const card = useHelm((s) => s.card)
-  const projectId = useApp((s) => s.project?.id)
+  const tried = useHelm((s) => s.tried)
+  const up = card ?? tried
   // re-measure whenever the caption below may have changed
   const phase = useVoice((s) => s.phase)
   const pending = useVoice((s) => !!s.pending)
@@ -20,19 +23,11 @@ export function HelmCard() {
   const [bottom, setBottom] = useState(150)
   const [hover, setHover] = useState(false)
   const [, tick] = useState(0)
-  const firstProject = useRef(projectId)
-
-  // a different project: the card no longer applies
-  useEffect(() => {
-    if (projectId !== firstProject.current) {
-      firstProject.current = projectId
-      dismissHelm()
-    }
-  }, [projectId])
+  const box = useRef<HTMLDivElement>(null)
 
   // sit above the caption when it shows, else just above the bottom bar
   useLayoutEffect(() => {
-    if (!card) return
+    if (!up) return
     const measure = () => {
       const cap = document.querySelector('.voice-caption') as HTMLElement | null
       const bar = document.querySelector('.bottombar') as HTMLElement | null
@@ -55,9 +50,14 @@ export function HelmCard() {
     }
   })
 
+  // another card is read from its top as well
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = 0
+  }, [up])
+
   // Esc dismisses (not while typing in a console or a dialog is up)
   useEffect(() => {
-    if (!card) return
+    if (!up) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       const app = useApp.getState()
@@ -69,7 +69,7 @@ export function HelmCard() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [card])
+  }, [up])
 
   // nothing left to click (an answer, or the only route already ran): fade out after a while
   const primary = primaryIndex(card)
@@ -84,12 +84,14 @@ export function HelmCard() {
   void phase
   void pending
   void capReply
-  if (!card) return null
+  if (!up) return null
 
   return (
     <div
-      className="helm-card"
-      style={{ bottom }}
+      ref={box}
+      className={`helm-card ${tried ? 'tried' : ''}`}
+      // it ends below the top bar (46 px) and scrolls as a whole: what a button does is written above it
+      style={{ bottom, maxHeight: `calc(100vh - ${bottom + 54}px)` }}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -99,15 +101,16 @@ export function HelmCard() {
           <Sparkles size={13} />
         </span>
         <span className="helm-name">Oracle</span>
-        <span className="helm-req" title={card.request}>
-          “{card.request}”
+        <span className="helm-req" title={up.request}>
+          “{up.request}”
         </span>
         <button className="icon-btn helm-x" title="Dismiss (Esc)" onClick={dismissHelm}>
           <X size={13} />
         </button>
       </div>
-      <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>
-      {card.options.length > 0 && (
+      {tried && <TriedParts {...tried} />}
+      {card && <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>}
+      {card && card.options.length > 0 && (
         <div className="helm-options">
           {card.options.map((o, i) => (
             <OptionRow key={i} o={o} i={i} primary={i === primary} ran={i === card.ran} />
@@ -131,6 +134,37 @@ export function HelmCard() {
         </span>
       </div>
     </div>
+  )
+}
+
+/** What a stuck console tried. Its button is for a click alone, so it looks like no first route that Enter runs. */
+function TriedParts({ doing, failed, tried, next, to }: Tried) {
+  const part = (name: string, text: string) =>
+    text && (
+      <div>
+        <dt>{name}</dt>
+        <dd>{text}</dd>
+      </div>
+    )
+  return (
+    <>
+      <dl className="helm-tried">
+        {part('Doing', doing)}
+        {part('Failed', failed)}
+        {part('Tried', tried)}
+        {part('Suggested next step', next)}
+      </dl>
+      {to && (
+        <div className="helm-opt">
+          <button className="helm-opt-main" onClick={() => void sendStep()}>
+            <span className="helm-opt-icon">
+              <Send size={14} />
+            </span>
+            <span className="helm-opt-label">Send this to {to.name}</span>
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 

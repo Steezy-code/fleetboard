@@ -9,7 +9,7 @@ import { nameOf, norm } from './actions'
 import { barConsole, isReply, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
 import { ModelPicker } from './ModelPicker'
 import { parseSlash, slashOptions } from './slash'
-import { cancelPending, runCommand } from './planner'
+import { cancelPending, runCommand, summaryInView } from './planner'
 import { cancelListening, toggleListening } from './stt'
 import { stopSpeaking } from './tts'
 import { useThread, useVoice } from './thread'
@@ -291,7 +291,7 @@ export function CommandInput({
       if (i != null) return runHelmOption(i)
       const f = primary ? frontItem() : null
       const p = f ? f.actions.findIndex((a) => a.primary) : -1
-      if (f && p >= 0 && settled()) runAction(f, p)
+      if (f && p >= 0 && !summaryInView() && settled()) runAction(f, p)
       return
     }
     setText('')
@@ -335,7 +335,7 @@ export function CommandInput({
       const i = Number(e.key) - 1
       if (f && i < f.actions.length) {
         e.preventDefault()
-        if (settled()) runAction(f, i)
+        if (!summaryInView() && settled()) runAction(f, i)
         return true
       }
     }

@@ -16,6 +16,7 @@ import { ciItems, fixCi, useCi } from '../../workbench/ciStore'
 import { autoApproves, routeFeedback, trustedAuthor, unsent, useFeedback } from '../../workbench/prFeedback'
 import type { PrFeedback } from '../../../../main/ci'
 import { startBrainstorm } from './brainstorm'
+import type { Tried } from './tried'
 import { CHARTER_FIELDS } from '../../fleet/charter'
 import { readOnlyAgent } from '@shared/agents'
 
@@ -60,15 +61,21 @@ export interface HelmCardData {
 
 interface HelmState {
   card: HelmCardData | null
+  /**
+   * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
+   * answer: this only a click can, so to a notice, and to words for anybody else, it is not there. A word can
+   * close it, and while its button is in view a bare answer goes nowhere (summaryInView in planner.ts).
+   */
+  tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */
   thinking: boolean
   /** text the command bar should take back ("Edit"); n bumps on every request */
   draft: { text: string; n: number; team?: boolean } | null
 }
 
-export const useHelm = create<HelmState>(() => ({ card: null, thinking: false, draft: null }))
+export const useHelm = create<HelmState>(() => ({ card: null, tried: null, thinking: false, draft: null }))
 
-export const dismissHelm = () => useHelm.setState({ card: null })
+export const dismissHelm = () => useHelm.setState({ card: null, tried: null })
 
 export const HELM_PANELS = ['ci', 'missionMap', 'loops', 'memory', 'knowledge', 'documents', 'diagrams', 'code', 'markdown', 'usage', 'settings', 'sweep', 'presets', 'git', 'chat', 'orchestrator', 'accounts', 'skills', 'journal', 'sessions']
 
@@ -236,6 +243,12 @@ export function coerceResult(json: any): HelmResult {
 
 /** Ask Helm about a request. Null when cancelled (stop button / "stop"); throws when it can't plan. */
 export async function askHelm(text: string): Promise<HelmResult | null> {
+  const json = await askOracle(async (cancelled) => helmPrompt(text, await boardContext(cancelled)))
+  return json && coerceResult(json)
+}
+
+/** One read-only run of the planner's CLI: the JSON of its reply, or null when cancelled. Throws when there is none. */
+export async function askOracle(prompt: (cancelled: () => boolean) => Promise<string>): Promise<any> {
   const app = useApp.getState()
   const project = app.project
   if (!project) return null
@@ -255,17 +268,17 @@ export async function askHelm(text: string): Promise<HelmResult | null> {
     }
   })
   try {
-    const board = await boardContext(() => cancelled)
+    const text = await prompt(() => cancelled)
     if (cancelled) return null
-    run = runCli({ prompt: helmPrompt(text, board), cwd: project.path, agentId: readOnlyAgent(app.settings.plannerAgent) })
+    run = runCli({ prompt: text, cwd: project.path, agentId: readOnlyAgent(app.settings.plannerAgent) })
     const res = await run.promise
     if (cancelled) return null
     const json = extractJson<any>(res.text)
     if (!json) {
       if (res.code !== 0) throw new Error(res.text.trim().split('\n').pop() || `planner exited with ${res.code}`)
-      throw new Error('no JSON in the reply')
+      throw new Error('its reply could not be read')
     }
-    return coerceResult(json)
+    return json
   } catch (e) {
     if (cancelled) return null
     throw e
@@ -285,7 +298,7 @@ export function showHelm(res: HelmResult, request: string, source: Source) {
   reply(res.reply, false)
   if (res.options.length) thread().add('plan', `Oracle suggests · ${res.options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`)
   const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null }
-  useHelm.setState({ card })
+  useHelm.setState({ card, tried: null })
   if (res.auto != null) {
     useHelm.setState({ card: { ...card, ran: res.auto } })
     const o = res.options[res.auto]
@@ -305,14 +318,16 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
 
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 
-/** Spoken / typed follow-up while a card is up: an option index, 'dismiss', or null (a new request). */
-export function pickHelmOption(light: string): number | 'dismiss' | null {
-  const card = useHelm.getState().card
-  if (!card) return null
+/** Spoken / typed follow-up while a card is up: an option index, 'dismiss', 'step' (the button of a summary, which no word clicks), or null (a new request). */
+export function pickHelmOption(light: string): number | 'dismiss' | 'step' | null {
+  const { card, tried } = useHelm.getState()
+  if (!card && !tried) return null
   const t = light.trim()
-  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it)$/.test(t)) return 'dismiss'
-  if (/^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)) return primaryIndex(card)
+  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
+  const yes = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)
   const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
+  if (!card) return yes || m || /^send (it|this|that)( to .+)?$/.test(t) ? 'step' : null
+  if (yes) return primaryIndex(card)
   if (m) {
     const said = m[1] ?? ''
     const i = said === 'last' ? card.options.length - 1 : ORDINALS[said]

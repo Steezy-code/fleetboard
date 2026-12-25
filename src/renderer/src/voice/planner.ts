@@ -745,6 +745,16 @@ export function inboxPick(light: string): number | 'next' | null {
   return null
 }
 
+/**
+ * Whether a summary is up with its button in view (helm/tried.ts). Enter, a number or a spoken pick may then be
+ * meant for that button, so it answers nothing in the Inbox, and the user is told.
+ */
+export function summaryInView(): boolean {
+  if (!useHelm.getState().tried?.to) return false
+  showReply("Nothing was answered. Close Oracle's summary first, or click its button.")
+  return true
+}
+
 /** Push-to-talk began: remember which Inbox card the user is looking at as they speak. */
 export function noteListening() {
   setVoice({ heardFront: frontItem()?.key ?? null })
@@ -792,6 +802,7 @@ export async function runCommand(raw: string, source: Source) {
     const f = frontItem()
     const action = f && i != null ? f.actions[i] : undefined
     if (f && i != null && action) {
+      if (summaryInView()) return
       // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the
       // front, the prompt is answered elsewhere): a "yes" said to one approval must not approve the next
       if (f.key !== useVoice.getState().heardFront) {
@@ -802,18 +813,20 @@ export async function runCommand(raw: string, source: Source) {
       return runInboxAction(f, i)
     }
   }
-  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it
-  if (useHelm.getState().card) {
-    const pick = pickHelmOption(light)
-    if (pick === 'dismiss') {
-      dismissHelm()
-      stopSpeaking()
-      showReply('Okay.', 1500)
-      return
-    }
-    if (pick != null) return runHelmOption(pick)
+  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it. A summary is
+  // dismissed as well, but no word clicks its button
+  const pick = pickHelmOption(light)
+  if (pick === 'dismiss') {
     dismissHelm()
+    stopSpeaking()
+    // Oracle may be thinking about something else beside a summary
+    useVoice.getState().cancelThinking?.()
+    showReply('Okay.', 1500)
+    return
   }
+  if (pick === 'step' && summaryInView()) return
+  if (typeof pick === 'number') return runHelmOption(pick)
+  if (useHelm.getState().card) dismissHelm()
   if (/^(stop|stop talking|shut up|be quiet|quiet|silence|cancel|never ?mind)$/.test(light)) {
     stopSpeaking()
     useVoice.getState().cancelThinking?.()
