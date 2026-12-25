@@ -59,7 +59,7 @@ function started(t: TestContext, instead?: (real: Start, ...call: Parameters<Sta
     let at = 0
     while (args[at] === '-c') at += 2
     const look = args.includes('--dry-run')
-    if (name !== 'taskkill') calls.push({ what: `${name} ${look ? 'look' : args[at]}`, env: opts.env })
+    calls.push({ what: `${name} ${look ? 'look' : args[at]}`, env: opts.env })
     if (name === 'gh') return setImmediate(done, null, 'https://example.invalid/pull/1\n', '')
     return name === 'git-lfs' && !look && instead ? instead(real, file, args, opts, done) : real(file, args, opts, done)
   }) as never
@@ -359,13 +359,15 @@ test('an upload that is not done after an hour is ended with all it started, and
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const running = hanging(t)
   const upload = uploadLfs(d, head, say).finally(() => (over = true))
-  await until(running)
+  const since = performance.now()
+  await until(() => over || running())
   const pid = running()
   t.mock.timers.tick(60 * 60_000 - 1)
   for (let i = 0; i < 100; i++) await turn()
-  assert.equal(over, false)
+  assert.deepEqual([over, whats(/^taskkill/)], [false, []])
   process.kill(pid, 0)
   t.mock.timers.tick(1)
   assert.match(await upload, /^Nothing was pushed: after an hour .*Git LFS.* stopped/)
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the one that uploads has ended too')
+  assert.ok(performance.now() - since < 10_000, 'it was ended, and did not end by itself (hanging)')
 })

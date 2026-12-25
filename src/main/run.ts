@@ -25,7 +25,10 @@ export interface RunOpts {
   cwd: string
   env: Record<string, string>
   timeout?: number
-  /** ends it before its time is over. With this what it started is ended too, both times; without, only the program itself */
+  /**
+   * Ends it before its time is over. With this what it started is ended too, both times; without, only the program itself.
+   * Off Windows it is only the program either way: execFile gives it no process group of its own.
+   */
   stop?: AbortSignal
   maxBuffer?: number
   /** written to stdin and closed (a commit message, so it never reaches a command line) */
@@ -70,12 +73,14 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
       const end = () => {
         late = true
         // once it has ended, its id may be another program's
-        if (child.exitCode === null) killTree(child.pid, 'SIGTERM')
+        if (child.exitCode === null && child.signalCode === null) killTree(child.pid, 'SIGTERM')
       }
       timer = setTimeout(end, timeout)
       stop.addEventListener('abort', end, { once: true })
     }
     if (input != null) {
+      // one that ends before it has read all of it has its answer in the exit code
+      child.stdin?.on('error', () => {})
       child.stdin?.write(input)
       child.stdin?.end()
     }

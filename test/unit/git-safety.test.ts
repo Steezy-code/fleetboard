@@ -19,7 +19,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-gitsafe-home-'))
-const { git, GIT_OPTS } = await import('../../src/main/run')
+const { git, GIT_OPTS, run } = await import('../../src/main/run')
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 
@@ -103,6 +103,11 @@ test('git is told to ignore a filesystem monitor the repo names, and never to ve
   const r = await git(repo, ['status', '--porcelain=v2', '--branch'])
   assert.equal(r.code, 0, r.stderr)
   assert.equal(fs.existsSync(path.join(repo, 'RAN')), false)
+})
+
+test('a program that ends before it has read all it is given is no crash', async () => {
+  const r = await run(process.execPath, ['-e', 'process.exit(3)'], { cwd: os.tmpdir(), env: process.env as Record<string, string>, input: 'x'.repeat(20_000_000) })
+  assert.equal(r.code, 3)
 })
 
 test('run.ts is the only module that names git as a program to run', () => {

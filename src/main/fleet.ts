@@ -735,7 +735,9 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
   if (!ok) throw unknown(err)
   const present = incoming.filter((f) => fs.existsSync(path.join(top, f)))
   if (!present.length) return []
-  // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are
+  // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are.
+  // ponytail: for that it compares each path with the whole index, so some 10,000 of them in an index of 200,000 may take
+  // longer than this, and the merge is refused. Should that turn up: ask only about the untracked ones (ls-files)
   const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
   if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
   return r.stdout.split('\0').filter(Boolean)
