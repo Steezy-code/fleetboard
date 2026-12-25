@@ -208,7 +208,9 @@ for (const verb of ['Close', 'Leave', 'Quit'] as const) {
     mock.timers.tick(1000)
     await settle()
     assert.ok(saves <= 12, `${saves} saves`)
-    assert.match(String(app().confirms[0]?.body), /keeps changing/)
+    // every save worked: it must not say that one did not
+    const { title, body, confirm } = app().confirms[0]!
+    assert.deepEqual([title, body, confirm], ['The board is still changing', `${verb} anyway? The newest change may not be saved.`, `${verb} anyway`])
     app().confirms[0]!.resolve(false)
     await going
     assert.equal(app().project?.id, 'p')
@@ -356,6 +358,24 @@ test('pressed twice: one question, and the second press never reaches another bo
   app().confirms[0]!.resolve(false)
   await Promise.all(presses)
   assert.equal(app().project?.id, 'p')
+})
+
+test('a folder opened while the project is still being closed is not dropped without a word', async () => {
+  for (const verb of ['Close', 'Leave'] as const) {
+    await reset()
+    let saved = () => {}
+    ipc.handle('store:saveProject', () => new Promise<void>((r) => (saved = r)))
+    const going = leaveBy[verb]()
+    await settle()
+    await app().closeProject()
+    assert.deepEqual(texts(), [], 'closing it twice is one wish')
+    await app().openProject('/tmp/r')
+    assert.deepEqual(texts(), ['The project is still being closed. Try again in a moment.'])
+    saved()
+    ipc.handle('store:saveProject', () => {})
+    await going
+    assert.equal(app().project?.path, verb === 'Close' ? undefined : '/tmp/q')
+  }
 })
 
 test('leaving works again after a no, and after an error on the way', async () => {
