@@ -107,7 +107,7 @@ test('a team’s worktree is not one of these, whatever its goal was called', as
   const head = g(lead, 'rev-parse', 'HEAD')
   await assert.rejects(previewSolo(repo, 'proj', lead), /no worktree of its own/)
   await assert.rejects(mergeSolo(repo, 'proj', lead, head, 'main'), /no worktree of its own/)
-  await assert.rejects(prSolo(repo, 'proj', lead, head, 'main', 'title', ''), /no worktree of its own/)
+  await assert.rejects(prSolo(repo, 'proj', lead, head, 'main', 'title', '', () => {}), /no worktree of its own/)
   // one whose agent went to a branch of its own is kept too: nothing says any more whose it is
   const w = await make()
   g(w.cwd, 'switch', '-qc', 'feature')

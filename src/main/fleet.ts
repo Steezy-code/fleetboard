@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { ghEnv, run, git as runGit, uploadLfs } from './run'
+import { endUpload, ghEnv, run, git as runGit, uploadLfs } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -1540,20 +1540,36 @@ export async function register(c: MainContext) {
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
   /** Push the team's branch and open a draft PR whose description is the lead's summary. */
+  const opening = new Set<string>()
   ipc.handle('fleet:openPr', async (_e, projectId: string) => {
+    // an upload can take long, and the button can be pressed again meanwhile
+    if (opening.has(projectId)) return { ok: false, error: "The pull request for this team's work is already being opened. Nothing was pushed a second time." }
+    opening.add(projectId)
+    try {
+      return await openPr(projectId)
+    } finally {
+      opening.delete(projectId)
+    }
+  })
+  const openPr = async (projectId: string) => {
     const s = states.get(projectId)
-    const lead = s?.ready ? s.members[s.ready.leadId] : undefined
-    if (!s?.ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
-    const base = (await git(s.projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).out || 'main'
+    const ready = s?.ready
+    const lead = ready ? s.members[ready.leadId] : undefined
+    if (!ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
+    // the branch the user is on now, not after the upload. Not waited for here, so that a Discard finds the upload to end
+    const on = git(s.projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
     // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const head = s.ready.head ?? 'HEAD'
-    const held = await uploadLfs(lead.cwd, head)
+    const head = ready.head ?? 'HEAD'
+    const held = await uploadLfs(lead.cwd, head, (message) => trouble(s, message, 'info'))
+    const base = (await on).out || 'main'
+    if (s.ready !== ready || lead.status === 'closed' || merging.has(projectId))
+      return { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
     if (held) return { ok: false, error: held }
     const push = await git(lead.cwd, ['push', '-u', 'origin', `${head}:refs/heads/${lead.branch}`])
     if (!push.ok) return { ok: false, error: `Push failed: ${push.err.slice(0, 400)}` }
-    const summary = s.ready.summary.trim()
+    const summary = ready.summary.trim()
     const title = ((summary.split('\n')[0] ?? '').replace(/^[-*#\s]+/, '').slice(0, 72) || lead.task?.slice(0, 72) || lead.branch).replace(/\.$/, '')
-    const body = `${summary}\n\n---\nGoal: ${lead.task ?? ''}\n\nBuilt by a Fleetboard team (${lead.name} and ${Object.values(s.members).filter((x) => x.leadId === lead.id).length} helpers). ${s.ready.commits} commits, ${s.ready.files.length} files.`
+    const body = `${summary}\n\n---\nGoal: ${lead.task ?? ''}\n\nBuilt by a Fleetboard team (${lead.name} and ${Object.values(s.members).filter((x) => x.leadId === lead.id).length} helpers). ${ready.commits} commits, ${ready.files.length} files.`
     const r = await run('gh', ['pr', 'create', '--draft', '--base', base, '--head', lead.branch, '--title', title, '--body', body], {
       cwd: lead.cwd,
       env: await ghEnv(),
@@ -1562,10 +1578,10 @@ export async function register(c: MainContext) {
     if (r.code !== 0) return { ok: false, error: `gh pr create failed: ${r.stderr.trim().slice(0, 400)}` }
     const out = r.stdout.trim()
     const url = out.split('\n').find((l) => l.startsWith('http')) ?? out
-    s.ready.prUrl = url
+    ready.prUrl = url
     changed(s)
     return { ok: true, url }
-  })
+  }
   /** Close the team. A pushed branch (PR) is kept; an empty report-only branch is deleted. */
   ipc.handle('fleet:done', async (_e, projectId: string) => {
     const s = states.get(projectId)
@@ -1762,6 +1778,7 @@ async function dismissTeam(s: FleetState, lead: FleetMember, branch: 'merged' | 
   verifications.delete(s.projectId)
   // its worktree is about to go: a check still running in it has nothing left to check
   stopCheck(s.projectId)
+  await endUpload(lead.cwd)
   const crew = Object.values(s.members).filter((m) => m.leadId === lead.id && m.status !== 'closed')
   // A worker's branch is only safe to delete once the lead's branch actually contains its commits.
   // It used to be deleted with -D either way, so a worker that reported "blocked", or whose console

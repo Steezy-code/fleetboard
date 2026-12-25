@@ -24,8 +24,8 @@ export interface RunOpts {
   cwd: string
   env: Record<string, string>
   timeout?: number
-  /** when the time is over, end also what it started. Without this only the program itself is ended */
-  tree?: boolean
+  /** ends it before its time is over. With this what it started is ended too, both times; without, only the program itself */
+  stop?: AbortSignal
   maxBuffer?: number
   /** written to stdin and closed (a commit message, so it never reaches a command line) */
   input?: string
@@ -39,7 +39,7 @@ export interface RunOpts {
  * `bin` may be a bare name: it is looked up on PATH and never in `cwd` (programFile).
  */
 export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut> {
-  const { cwd, env, timeout = 20_000, tree, maxBuffer = 16 * 1024 * 1024, input } = opts
+  const { cwd, env, timeout = 20_000, stop, maxBuffer = 16 * 1024 * 1024, input } = opts
   const name = path.basename(bin)
   const failed = (stderr: string): RunOut => ({ code: -1, stdout: '', stderr })
   return new Promise((resolve) => {
@@ -60,17 +60,20 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
     let child: ChildProcess
     try {
       const l = launch(file, args, env)
-      // with `tree` its own time limit is only for what the timer below could not end
-      child = execFile(l.file, l.args, { cwd, env, timeout: tree ? timeout + 5000 : timeout, maxBuffer, ...launchOptions(l) }, done)
+      // with `stop` its own time limit is only for what the timer below could not end
+      child = execFile(l.file, l.args, { cwd, env, timeout: stop ? timeout + 5000 : timeout, maxBuffer, ...launchOptions(l) }, done)
     } catch (e: any) {
       return resolve(failed(String(e?.message ?? e)))
     }
-    if (tree)
-      timer = setTimeout(() => {
+    if (stop) {
+      const end = () => {
         late = true
         // once it has ended, its id may be another program's
         if (child.exitCode === null) killTree(child.pid, 'SIGTERM')
-      }, timeout)
+      }
+      timer = setTimeout(end, timeout)
+      stop.addEventListener('abort', end, { once: true })
+    }
     if (input != null) {
       child.stdin?.write(input)
       child.stdin?.end()
@@ -351,6 +354,15 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
  * not for a server that stops answering, which git-lfs gives up on by itself.
  */
 const LFS_LIMIT = 60 * 60_000
+/** The uploads that run now, by their folder. */
+const uploads = new Map<string, { stop: AbortController; over: Promise<string> }>()
+
+/** Before a folder is removed: ends the upload that runs in it. Windows does not remove a folder that a program works in. */
+export async function endUpload(cwd: string): Promise<void> {
+  const u = uploads.get(path.resolve(cwd))
+  u?.stop.abort()
+  await u?.over.catch(() => {})
+}
 
 /** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
 function lfsReason({ stdout, stderr }: RunOut): string {
@@ -361,7 +373,8 @@ function lfsReason({ stdout, stderr }: RunOut): string {
 /**
  * Before the app pushes `commit` to origin: upload its files that are in Git LFS. Git does not push those, git-lfs does,
  * from a pre-push hook, and on the app's own push no hook runs. Without them the push succeeds, and whoever takes the
- * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on.
+ * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on. An upload can take
+ * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it.
  *
  * git-lfs is started by its own name. For `git lfs`, where it is not installed, git looks for an alias, and the
  * repository can name one. It asks for nothing, as git does not (gitEnv): it leaves passwords to git and ssh.
@@ -371,7 +384,20 @@ function lfsReason({ stdout, stderr }: RunOut): string {
  * .gitattributes the commit no longer has, or for one in a submodule. Should one of these turn up: look for the pointers
  * themselves in what is pushed.
  */
-export async function uploadLfs(cwd: string, commit: string): Promise<string> {
+export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void): Promise<string> {
+  const at = path.resolve(cwd)
+  if (uploads.has(at)) return 'Nothing was pushed a second time: the Git LFS files of this branch are already being uploaded.'
+  const stop = new AbortController()
+  const over = upload(cwd, commit, say, stop.signal)
+  uploads.set(at, { stop, over })
+  try {
+    return await over
+  } finally {
+    uploads.delete(at)
+  }
+}
+
+async function upload(cwd: string, commit: string, say: (message: string) => void, stop: AbortSignal): Promise<string> {
   const env = await gitEnv()
   if (!findExecutable('git-lfs', env)) return ''
   const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
@@ -384,8 +410,17 @@ export async function uploadLfs(cwd: string, commit: string): Promise<string> {
   } catch (e: any) {
     return unknown(e.message)
   }
-  // Git for Windows puts a small program in front of git-lfs, and ending that one alone would leave the upload going
-  const r = await run('git-lfs', ['push', 'origin', commit], { cwd, env: { ...env, ...off }, timeout: LFS_LIMIT, tree: true })
+  const stopped = 'Nothing was pushed: the folder of this work is being removed, so the upload of its Git LFS files was stopped.'
+  // Git for Windows puts a small program in front of git-lfs, and ending that one alone would leave the upload going (stop)
+  const lfs = (args: string[], timeout: number) => run('git-lfs', ['push', ...args, 'origin', commit], { cwd, env: { ...env, ...off }, timeout, stop })
+  if (stop.aborted) return stopped
+  // names each file that would go up. Where it fails, so does the upload, and that one says why
+  const waiting = await lfs(['--dry-run'], 60_000)
+  if (stop.aborted) return stopped
+  if (waiting.code === 0 && !waiting.stdout.trim()) return ''
+  say("Uploading this branch's Git LFS files before the push. That can take a while.")
+  const r = await lfs([], LFS_LIMIT)
+  if (stop.aborted) return stopped
   if (r.code === 0) return ''
   if (r.stderr === 'git-lfs timed out') return 'Nothing was pushed: after an hour the files in Git LFS were still being uploaded, so that was stopped. Try again, and only those that are not there yet are uploaded. Where one file alone takes longer, push the branch yourself in a terminal.'
   return `Nothing was pushed, because the files in Git LFS could not be uploaded first. git-lfs says: ${lfsReason(r)}`
