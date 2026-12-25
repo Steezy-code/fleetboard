@@ -111,16 +111,14 @@ for (const count of [20, 50]) test(`${count} terminals: output, camera frames, i
       samples.sort((a, b) => a - b)
       return { warmupMs, p95: samples[Math.floor(samples.length * 0.95)], max: samples.at(-1), count: samples.length, from, to }
     })
-    // Apart from the frames above, which the counting would slow down.
-    const rendersDuringPan = await countRenders(app, MOVES, true)
-    const rendersAtRest = await countRenders(app, MOVES, false)
     const start = performance.now()
     await app.eval(({ id, ping }) => (window as any).__fleetboard.sendToConsole(id, ping, true), { id: ids[0], ping: PING })
     // on Windows asked often enough that the asking is not most of the answer
     await app.waitFor(async () => /FB_PING/.test(await app.invoke('pty:tail', ids[0], 2000)), { timeout: 5000, label: 'echo response under load', every: WIN ? 10 : undefined })
     const inputMs = performance.now() - start
     const heap = await (app as any).cdp.send('Runtime.getHeapUsage')
-    // Last, so that nothing above is measured with it: the board saved over and over, the terminals still printing.
+    // After the frames, echo and heap, so that none of them is measured with it: the board saved over
+    // and over. On Windows the terminals are still printing; on POSIX their loop may have ended.
     const savesFrom = Date.now()
     await app.eval(async (n) => {
       for (let i = 0; i < n; i++) {
@@ -130,6 +128,9 @@ for (const count of [20, 50]) test(`${count} terminals: output, camera frames, i
     }, SAVES)
     // main's output comes through a pipe, a moment behind the reply
     const timed = await app.waitFor(() => { const s = saves().filter((s) => s.at >= savesFrom); return s.length >= SAVES ? s : null }, { timeout: 5000, label: 'every save timed' })
+    // Last of all: the counting takes seconds and slows the page, so everything else is measured without it.
+    const rendersDuringPan = await countRenders(app, MOVES, true)
+    const rendersAtRest = await countRenders(app, MOVES, false)
     const result = {
       count, frames, inputMs, heapBytes: heap.usedSize,
       // the p95 rests on a handful of slow disk flushes; the median says whether the save itself changed
@@ -140,6 +141,7 @@ for (const count of [20, 50]) test(`${count} terminals: output, camera frames, i
     if (process.env.FB_BENCH_OUT) fs.appendFileSync(process.env.FB_BENCH_OUT, JSON.stringify(result) + '\n')
     console.log(JSON.stringify(result))
     assert.ok(rendersDuringPan.total >= MOVES, `${rendersDuringPan.total} renders counted over ${MOVES} camera steps: the counter is not seeing React`)
+    assert.ok((rendersDuringPan.by.Board ?? 0) >= MOVES, `the board rendered ${rendersDuringPan.by.Board ?? 0} times over ${MOVES} camera steps: the counter is missing commits, or the board no longer draws the camera`)
     assert.ok(frames.p95 < 250, `p95 frame interval ${frames.p95}ms exceeds 250ms`)
     assert.ok(inputMs < 3000, `terminal echo latency ${inputMs}ms exceeds 3s`)
     assert.ok(heap.usedSize < 1024 ** 3, 'renderer JS heap exceeded 1 GiB')

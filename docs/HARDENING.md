@@ -56,8 +56,8 @@ The JSON line also has:
 
 - `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
 - `savesDuringPan`: board saves during the eight sampled seconds.
-- `saveMs` and `saveMedianMs`: p95 and median time main spends in `store:saveProject`, over at least 100 saves made one after another once everything else is measured, while the terminals still print on Windows. Main times them only under `FB_BENCH=1`, which the runner sets.
-- `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. They are counted after the frames are timed, so the counting is not in the frame figures, and per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
+- `saveMs` and `saveMedianMs`: p95 and median time main spends inside `saveProject`, not counting receiving and checking the board, over at least 100 saves made one after another once the frames, echo and heap are measured. On Windows the terminals still print meanwhile; on POSIX their loop may have ended. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. A component that runs and leaves its output unchanged is not counted; it shows only as a commit. The counting comes last, so it is in none of the other figures, and goes per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
 - `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
 
 ### Before the speed work (Windows, 2026-12-24)
@@ -71,9 +71,9 @@ Median of five runs, lowest to highest in brackets. Three were planned; p95 fram
 
 To reproduce: `npm run bench`, five times, and take the median of each figure.
 
-Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles.
+Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles, which load the user's own PowerShell profile. The printing loop runs in a Windows PowerShell 5.1 nested in each of them, without a profile.
 
-- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest figure.
+- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest of the save figures.
 - The window was on screen, as a user has it. Off screen (`FB_E2E_HEADLESS=1`) measured the same within the noise: p95 of 16.1 and 19.1 ms at 20 terminals and 21.9 and 24.4 ms at 50, against 17.7 and 21.8 ms and 23.0 and 22.3 ms on screen, in alternating runs.
 - No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
 - Echo response includes the pause the app leaves between typing a line and pressing Enter.
@@ -85,14 +85,15 @@ A camera step writes the camera into the open project, so everything that select
 | Rendered | Times | Why |
 |---|---:|---|
 | All components | 8,388 (8,388–8,575) | about 17 a step; none in 480 frames with the camera still |
-| `Board`, `InkLayer`, `Minimap`, `ZoomControl` with its four icons | 480 each | they draw the camera: the world's transform, the ink's, the view box, the percentage |
+| `Board`, `InkLayer`, `Minimap`, `ZoomControl` | 480 each | they draw the camera: the world's transform, the ink's, the view box, the percentage |
+| The four icons in `ZoomControl` | 3,840 | two components each, 480 times; they render with the percentage beside them, though they do not change |
 | `WirePreview` | 480 | a child of `Board`; draws nothing unless the connector is armed |
 | `FocusBar` | 480 | selects the workspace; draws nothing outside focus mode |
 | Console tiles, all 50 together | 98 (98–109) | a tile renders when it goes off screen or comes back, not on each step |
 
-- Only `WirePreview` and `FocusBar` render without needing the camera: 960 of 8,388, 11%, and both return nothing.
-- In a separate probe with 50 idle terminals, all the script a camera step runs (the store, every selector, React and the DOM writes) took a median of 1.4–1.6 ms with zoom and 1.2 ms without, p95 at most 2.8 ms. The p95 frame with 50 printing terminals was 22.6–25.6 ms in these runs. Moving the camera out of the project would save a small part of that script.
-- The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers.
+- About 4,800 of the 8,388 (57%) do not need the camera. 3,840 are the icons: small static SVGs, which moving the camera out of the project would not have stopped, because the percentage beside them still changes. The other 960 (11%) are `WirePreview` and `FocusBar`, which return nothing. Those are the most it could have stopped.
+- A separate probe with 50 idle shells timed `setCamera` until React's microtasks had finished: a median of 1.4–1.6 ms with zoom and 1.2 ms without, p95 at most 2.8 ms. It did not measure later animation-frame, observer and timer callbacks, terminal drawing, style, layout, paint or compositing. The p95 frame with 50 printing terminals was 22.6–25.6 ms in these runs, so about 1.5 ms of it is accounted for, and what takes the rest is not known from this.
+- The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers. The panels had little in them: a large open file or a long memory list was not measured.
 - Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
 
 ### Board saves hold main for half as long; they are still synchronous
