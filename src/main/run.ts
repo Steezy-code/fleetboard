@@ -128,21 +128,28 @@ export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=
  * it reaches every git process started under it — the ones gh starts, and the ones git starts for a
  * submodule — which -c on the app's own command line does not.
  */
-export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
-  const pairs = GIT_OPTS.filter((_, i) => i % 2 === 1).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)])
-  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) }
-  pairs.forEach(([k, v], i) => {
-    env[`GIT_CONFIG_KEY_${i}`] = k!
-    env[`GIT_CONFIG_VALUE_${i}`] = v!
-  })
-  return env
-})()
+export const HARDENED_CONFIG_ENV = configEnv(GIT_OPTS.filter((_, i) => i % 2 === 1), 0)
+
+/**
+ * Switches the filter of Git LFS off, on top of HARDENED_CONFIG_ENV: for the sweep, where nobody has vouched for the
+ * repository. git-lfs reads its settings as lines of text, and some of those name a program. So a line break in any
+ * value, or an equals sign in a name, was a program to git-lfs that programsInRepoConfig could not see. `required` too:
+ * with that on, git takes a filter without a program for one that failed.
+ */
+export const LFS_OFF = configEnv(['filter.lfs.clean=', 'filter.lfs.smudge=', 'filter.lfs.process=', 'filter.lfs.required=false'], GIT_OPTS.length / 2)
+
+/** Settings as environment, the first of them with the number `at`. */
+function configEnv(settings: string[], at: number): Record<string, string> {
+  const pairs = settings.flatMap((s, i) => [[`GIT_CONFIG_KEY_${at + i}`, s.slice(0, s.indexOf('='))], [`GIT_CONFIG_VALUE_${at + i}`, s.slice(s.indexOf('=') + 1)]])
+  return { ...Object.fromEntries(pairs), GIT_CONFIG_COUNT: String(at + settings.length) }
+}
 
 /**
  * Config keys a repository can set to name a program that the sweep's own git calls (status, log,
  * an opt-in fetch) could run. core.fsmonitor and log.showSignature are switched off for every call
  * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
  * The part in the middle of a key may be empty and may hold any character, a line separator too.
+ * The filter `lfs` does not count, as the sweep switches it off (LFS_OFF). filter.LFS is another one, and does.
  * An address can name one as well: for foo::x git runs git-remote-foo, or the repository's alias of that name. So the
  * sweep's fetch allows only the kinds of address that are git's own (GIT_ALLOW_PROTOCOL), unless the user has set that
  * list themselves: a shorter one stays short, and a longer one is how to allow a helper of their own.
@@ -154,13 +161,12 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
 const NAMES_A_PROGRAM = /^(filter\..*\.(clean|smudge|process)|hook\..*\.command|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path|standalonetransferagent)|credential\.(.*\.)?helper|core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|remote\..*\.(uploadpack|receivepack|vcs)|protocol\.(.*\.)?allow|uploadpack\.packobjectshook|gc\.recentobjectshook)$/is
 
 /**
- * Filters a repository may name without being suspect: tools the user installed for exactly this, told to do what the
- * key is for. git-lfs has other commands that run a program, send a request or write to the repository, and so does
- * filter-process where git hands it a file of the repository as if git were speaking. The whole command counts, as a
- * shell runs it: nothing may come after the tool. Not "git crypt": where git-crypt is not installed, git takes that for
- * an alias, and the repository can name one.
+ * The one filter a repository may name without being suspect: git-crypt's, told to do what the key is for. Unlike git-lfs
+ * it takes no program from the settings: for this it reads a key file, and asks git only where the repository is. The
+ * whole command counts, as a shell runs it: nothing may come after the tool. Not "git crypt": where git-crypt is not
+ * installed, git takes that for an alias, and the repository can name one.
  */
-const KNOWN_FILTER = /^((clean|smudge) "?git-(lfs|crypt)"? \2|process "?git-lfs"? filter-process)( [\w%./=-]+)*$/i
+const GIT_CRYPT = /^(clean|smudge) "?git-crypt"? \1( [\w%./=-]+)*$/i
 
 /** Whether git could find a repository from this folder: here or in one above it, a bare one too. What cannot be looked at may be one. */
 function mayBeRepo(cwd: string): boolean {
@@ -218,8 +224,8 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
     const nl = entry.indexOf('\n')
     const key = nl < 0 ? entry : entry.slice(0, nl)
     const value = nl < 0 ? '' : entry.slice(nl + 1)
-    if (!key || !value.trim() || !NAMES_A_PROGRAM.test(key)) continue
-    if (/^filter\./i.test(key) && KNOWN_FILTER.test(`${key.slice(key.lastIndexOf('.') + 1)} ${value.trim()}`)) continue
+    if (!key || !value.trim() || !NAMES_A_PROGRAM.test(key) || /^filter\.lfs\.\w+$/.test(key)) continue
+    if (/^filter\./i.test(key) && GIT_CRYPT.test(`${key.slice(key.lastIndexOf('.') + 1)} ${value.trim()}`)) continue
     found.add(key)
   }
   return [...found]
