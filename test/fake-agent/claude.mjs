@@ -432,7 +432,8 @@ async function turn(prompt) {
   try {
     if (me.role === 'lead' && /\[Fleet\] (Fleetboard|Your console) was restarted/.test(prompt)) await leadResumeFlow(prompt)
     else if (me.role === 'lead' && /^\[Fleet\] .+ reported: \(/.test(prompt)) log('report-typed', { prompt })
-    else if (me.role === 'lead' && !prompt.startsWith('[Fleet]')) await leadFlow(prompt)
+    // `lead: false`: the test calls the Lead's tools itself
+    else if (me.role === 'lead' && !prompt.startsWith('[Fleet]') && scenario.lead !== false) await leadFlow(prompt)
     else if (me.role === 'worker' && prompt.includes('Task from')) await workerFlow(prompt)
     else if (me.role === 'reviewer' && prompt.includes('Task from')) await reviewerFlow()
     else if (me.role === 'solo') await soloFlow(prompt)

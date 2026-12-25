@@ -91,7 +91,7 @@ test('the plan card says what past teams suggest it will take, once there are th
   const { USERPROFILE } = process.env
   if (USERPROFILE) process.env.USERPROFILE = sb.home
   try {
-    app = await App.launch({ sandbox: sb, scenario: {} })
+    app = await App.launch({ sandbox: sb, scenario: { lead: false } })
   } finally {
     if (USERPROFILE) process.env.USERPROFILE = USERPROFILE
   }
