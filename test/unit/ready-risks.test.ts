@@ -8,6 +8,9 @@ import os from 'node:os'
 import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-'))
+// neither the user's git config nor the machine's: one that signs commits or shows no renames changes what is made here
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_GLOBAL = path.join(process.env.FLEETBOARD_HOME, 'none')
 const { shownDiff, readyRisks } = await import('../../src/main/fleet')
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-repo-'))

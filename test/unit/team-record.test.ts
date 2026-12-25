@@ -15,6 +15,9 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-team-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.FLEETBOARD_HOME = path.join(home, '.fleetboard')
+// only the git config written below: the machine's may sign commits
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_GLOBAL = path.join(home, '.gitconfig')
 delete process.env.CLAUDE_CONFIG_DIR
 
 const { projectSlug } = await import('../../src/main/usage')
