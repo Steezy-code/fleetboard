@@ -342,7 +342,7 @@ test('what Oracle’s card says is about the board it was asked on: another one,
   await watch(t)
   const cards = [
     { card: null, tried: { request: 'r', doing: 'd', failed: 'f', tried: 't', next: 'Start it now', to: { id: 'a', name: 'Maya' }, at: 0 } },
-    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null }, tried: null }
+    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null, at: 0 }, tried: null }
   ]
   const { project } = useApp.getState()
   for (const up of cards)
@@ -459,7 +459,7 @@ test('it does not come while something else is in front, nor stay when something
     ['a plan to confirm', () => useVoice.setState({ pending: {} as never }), () => useVoice.setState({ pending: null })],
     ['a listening voice', () => useVoice.setState({ phase: 'listening' }), () => useVoice.setState({ phase: 'idle' })],
     ['a thinking Oracle', () => useHelm.setState({ thinking: true }), () => useHelm.setState({ thinking: false })],
-    ['an answer of Oracle’s', () => useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'mine', options: [], ran: null } }), () => dismissHelm()],
+    ['an answer of Oracle’s', () => useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'mine', options: [], ran: null, at: 0 } }), () => dismissHelm()],
     ['text in the bar', () => useBar.setState({ filled: true }), () => useBar.setState({ filled: false })]
   ]
   for (const [what, put, take] of inFront) {

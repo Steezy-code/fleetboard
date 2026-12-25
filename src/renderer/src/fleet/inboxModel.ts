@@ -77,11 +77,14 @@ interface InboxUi {
 
 export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false, shownAt: 0 }))
 
-const firstSeen = new Map<string, number>()
+const firstSeen = new Map<string, { at: number; asks?: string }>()
 const dismissed = new Set<string>()
-const seen = (key: string) => {
-  if (!firstSeen.has(key)) firstSeen.set(key, Date.now())
-  return firstSeen.get(key)!
+/** Since when it waits. All that a console asks has one key, so its time goes with the question, once that is read. */
+export const seen = (key: string, asks?: string | null) => {
+  let was = firstSeen.get(key)
+  if (!was || (asks && was.asks && asks !== was.asks)) firstSeen.set(key, (was = { at: Date.now() }))
+  was.asks = asks || was.asks
+  return was.at
 }
 
 export function frontItem(): InboxItem | null {
@@ -115,8 +118,8 @@ export const toggleInbox = () => useInbox.setState((s) => ({ open: !s.open }))
 /** Fold the card away to its header, or bring it back. Folding also closes the list under it. */
 export const toggleFolded = () => useInbox.setState((s) => (s.folded ? { folded: false } : { folded: true, open: false }))
 
-/** A key or Enter can answer the front card only once it has been on screen a moment. */
-export const settled = () => Date.now() - useInbox.getState().shownAt > 600
+/** A key or Enter can answer the front card, or Oracle's, only once it has been on screen a moment. */
+export const settled = (since = useInbox.getState().shownAt) => Date.now() - since > 600
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
@@ -437,6 +440,7 @@ function build() {
   if (away && !dismissed.has(away.key)) items.push(away)
 
   // 1. permission prompts and other questions a console is stuck on
+  for (const id in app.statuses) if (app.statuses[id] !== 'needs-you') firstSeen.delete(`approval:${id}`)
   for (const id of Object.keys(app.statuses).filter((id) => app.statuses[id] === 'needs-you' && app.live[id])) {
     const c = consoles[id]
     const ap = approvals[id]
@@ -459,7 +463,8 @@ function build() {
       key,
       who: (c?.data.name as string) ?? 'Agent',
       sub: agentLabel(c?.data.agentId ?? ''),
-      since: seen(key),
+      // (a console that gets wider or narrower breaks its lines elsewhere)
+      since: seen(key, approval && `${approval.title}${approval.detail ?? ''}`.replace(/\s+/g, '')),
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],

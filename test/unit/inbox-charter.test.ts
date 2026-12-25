@@ -2,7 +2,7 @@
 // renderings a charter gets, and the two things the Inbox itself does to a team — a reply typed on a
 // Ready card, and the Merge the charter's exclusions refuse.
 import { ipc } from '../support/renderer-env'
-import { test, beforeEach, describe } from 'node:test'
+import { test, beforeEach, describe, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -11,7 +11,7 @@ import { coerceCharter, type Charter } from '@shared/charter'
 const { useApp } = await import('@/state/store')
 const { clearGate, openGate, useCharter } = await import('@/fleet/charter')
 const { useFleet } = await import('@/engine/fleet')
-const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, useInbox } = await import('@/fleet/inboxModel')
+const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, seen, useInbox } = await import('@/fleet/inboxModel')
 
 const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
 
@@ -45,6 +45,35 @@ beforeEach(() => {
   ipc.handle('usage:spentIn', () => ({}))
   ipc.handle('fleet:userMessage', () => true)
   ipc.handle('fleet:mergeReady', () => ({ ok: true }))
+})
+
+// ---------------------------------------------------------------- how long it waits
+
+test('a question waits since it was asked, not since the first one that its console asked', async () => {
+  const at = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: at })
+  try {
+    const is = async (status: string, minutes: number) => {
+      mock.timers.setTime(at + minutes * 60_000)
+      useApp.setState({ statuses: { a: status }, live: { a: true } } as any)
+      return ((await list())[0]?.since ?? at) - at
+    }
+    assert.equal(await is('needs-you', 0), 0)
+    assert.equal(await is('needs-you', 8), 0, 'the same one goes on waiting')
+    await is('working', 9)
+    assert.equal(await is('needs-you', 10), 10 * 60_000)
+
+    // one right behind the other, with nothing in between
+    mock.timers.setTime(1000)
+    assert.equal(seen('approval:b'), 1000)
+    mock.timers.setTime(2000)
+    assert.equal(seen('approval:b', 'npm test'), 1000, 'the question is read a moment after it is asked')
+    mock.timers.setTime(3000)
+    assert.deepEqual([seen('approval:b'), seen('approval:b', 'npm test')], [1000, 1000])
+    assert.equal(seen('approval:b', 'npm run build'), 3000)
+  } finally {
+    mock.timers.reset()
+  }
 })
 
 // ---------------------------------------------------------------- the item

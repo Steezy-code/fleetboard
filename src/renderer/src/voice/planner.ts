@@ -36,8 +36,8 @@ import {
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm, wordsOf } from './helm/helm'
-import { cycleFront, frontItem, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, takesAnswer, useHelm, wordsOf } from './helm/helm'
+import { cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -695,6 +695,8 @@ async function execute(actions: Action[], sayText: string) {
 const CONFIRM_RE = /^(confirm|confirmed|yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|proceed|affirmative|correct|confirm it)( please)?$/
 const CANCELS = "cancel|no|nope|stop|never ?mind|abort|don'?t|wait|forget it|scratch that|not now"
 const CANCEL_RE = new RegExp(`\\b(${CANCELS})\\b`)
+/** The words that a plan asks for, which are for nothing else. All of a longer name is a button's. */
+const FOR_PLAN = /^(confirm(ed| it)?|cancel( it| that| the plan)?)( please)?$/
 /** Nothing but a no: "no, use the other one" is an answer to somebody's question. */
 const ONLY_CANCEL = new RegExp(`^((ok|okay|no) )?(${CANCELS})( it| that| the plan)?( please)?$`)
 const PENDING_MS = 60_000
@@ -777,9 +779,10 @@ export function inboxPick(said: string): number | 'next' | null {
 /** Tells the user what to do where a bare answer went to nobody. */
 function unanswered() {
   const app = useApp.getState()
-  // (the caption has the plan, and no room for a reply)
-  const line = 'Nothing was answered. Say “confirm” or “cancel” for the plan, or click a button.'
-  if (!useVoice.getState().pending) showReply(`Nothing was answered. Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`)
+  const dialog = app.confirms.length > 0
+  // (the caption is behind a dialog, or has the plan and no room for a reply)
+  const line = `Nothing was answered. ${dialog ? 'Click a button in the open question first.' : 'Say “confirm” or “cancel” for the plan, or click a button.'}`
+  if (!dialog && !useVoice.getState().pending) showReply(`Nothing was answered. Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`)
   else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
 }
 
@@ -787,11 +790,11 @@ function unanswered() {
  * An empty Enter, a number, a yes or a button's name that comes with two things in front it could be for: a plan that
  * waits, a card of Oracle's with a button, the Inbox's card. It answers neither, and the user is told what to do.
  * A plan takes no key and no number at all, and a yes only where nothing else is in front. What counts is what
- * is on the screen, so a plan that is too old to run holds them as well.
+ * is on the screen, so a plan that is too old to run holds them as well. A dialog comes before all of them.
  */
 export function held(yes = false): boolean {
-  const others = [useHelm.getState().tried?.to || primaryIndex() !== null, openItem()].filter(Boolean).length
-  if (useVoice.getState().pending ? yes && !others : others < 2) return false
+  const others = [takesAnswer(useHelm.getState()), openItem()].filter(Boolean).length
+  if (!useApp.getState().confirms.length && (useVoice.getState().pending ? yes && !others : others < 2)) return false
   unanswered()
   return true
 }
@@ -807,7 +810,7 @@ export function forOracle(text: string): boolean {
 
 /** Push-to-talk began: remember which Inbox card the user is looking at as they speak. */
 export function noteListening() {
-  setVoice({ heardFront: frontItem()?.key ?? null })
+  setVoice({ heardFront: openItem()?.key ?? null })
 }
 
 /** Entry point for the command bar, the chat drawer and push-to-talk. */
@@ -835,11 +838,13 @@ export async function runCommand(raw: string, source: Source) {
   const pick = pickHelmOption(words)
   const inbox = inboxPick(words)
   const { pending } = useVoice.getState()
+  // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the front, the
+  // prompt is answered elsewhere): a "yes" said to one approval must not approve the next, nor run what is left
+  const moved = source === 'voice' && (openItem()?.key ?? null) !== useVoice.getState().heardFront
+  const sayMoved = () => showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
   const answer = (i: number) => {
     const f = openItem()
-    // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the
-    // front, the prompt is answered elsewhere): a "yes" said to one approval must not approve the next
-    if (!f || f.key !== useVoice.getState().heardFront) return showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
+    if (!f || moved) return sayMoved()
     showReply(`${f.actions[i]!.label}.`, 1500)
     return runInboxAction(f, i)
   }
@@ -851,6 +856,10 @@ export async function runCommand(raw: string, source: Source) {
     showReply('Okay.', 1500)
   }
 
+  const yes = YES.test(light) || CONFIRM_RE.test(light)
+  const bare = yes || NUMBER.test(words) || pick === 'step' || typeof inbox === 'number'
+  if (app.confirms.length && (bare || pick === 'dismiss' || CLOSE.test(words) || (pending && ONLY_CANCEL.test(light)))) return unanswered()
+
   // 1. words that close are for Oracle's card, then for the Inbox's, and never for a plan that waits
   if (pick === 'dismiss' && !CANCEL_RE.test(light)) return closeCard()
   if (CLOSE.test(words)) {
@@ -859,9 +868,11 @@ export async function runCommand(raw: string, source: Source) {
     if (pending) return unanswered()
   }
 
-  // 2. a bare answer, where it could be for two. The "confirm" that a plan asks for is for the plan
-  const yes = YES.test(light) || CONFIRM_RE.test(light)
-  if (!(pending && light.startsWith('confirm')) && (yes || NUMBER.test(words) || pick === 'step' || typeof inbox === 'number') && held(yes)) return
+  // 2. a bare answer, where it could be for two, or was for something that is gone. The words that a plan asks for are for the plan
+  if (bare && !(pending && FOR_PLAN.test(light))) {
+    if (held(yes)) return
+    if (moved) return sayMoved()
+  }
   if (source === 'voice' && inbox === 'next') return cycleFront(1)
 
   // 3. a plan that waits

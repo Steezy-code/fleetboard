@@ -75,7 +75,11 @@ export function enter(t: string) {
   if (!t) {
     // Oracle's first suggestion, else the Inbox's highlighted answer
     if (held()) return
-    if (primaryIndex() != null) return void runHelmOption()
+    const { card } = useHelm.getState()
+    if (card && primaryIndex(card) != null) {
+      if (settled(card.at)) void runHelmOption()
+      return
+    }
     const item = openItem()
     const p = item?.actions.findIndex((a) => a.primary) ?? -1
     if (item && p >= 0 && settled()) void runInboxAction(item, p)

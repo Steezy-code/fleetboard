@@ -498,7 +498,7 @@ test('"stop everything" is the board’s stop with a question or a charter in fr
     () => {},
     () => useVoice.setState({ pending: { id: 'x', actions: [], steps: [], prompt: '', projectId: 'p', at: Date.now() } } as any),
     () => useHelm.setState({ tried: { request: '', doing: '', failed: '', tried: '', next: 'go on', to: { id: 'a', name: 'a' } } } as any),
-    () => useHelm.setState({ tried: null, card: { id: 'c', request: '', source: 'typed', reply: '', options: [{ kind: 'panel', label: 'Loops', detail: '', panel: 'loops' }], ran: null } } as any)
+    () => useHelm.setState({ tried: null, card: { id: 'c', request: '', source: 'typed', reply: '', options: [{ kind: 'panel', label: 'Loops', detail: '', panel: 'loops' }], ran: null, at: 0 } } as any)
   ]
   for (const put of beside) {
     useInbox.setState({ items: [question], front: 'q' } as any)

@@ -19,6 +19,8 @@ import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
 import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
+import { takesAnswer, useHelm } from '../voice/helm/helm'
+import { useVoice } from '../voice/thread'
 import { ago, cycleFront, frontItem, headOf, openConsole, readyBlocked, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
 // The Inbox, docked on top of the command bar: the front item in full, the rest a click (or Ctrl+I)
@@ -41,6 +43,9 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const open = useInbox((s) => s.open) && !floating && !folded
   useInbox((s) => s.front)
   const item = frontItem()
+  // beside a plan or a card of Oracle's a number answers nothing (held in planner.ts), so none is shown
+  const plan = useVoice((s) => !!s.pending)
+  const numbers = !useHelm(takesAnswer) && !plan
   const motion = useMotion()
   const card = useRef<HTMLDivElement>(null)
   const tray = useRef<HTMLDivElement>(null)
@@ -103,7 +108,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const dot = item.consoleId ? agentColor(agentId) : undefined
 
   return (
-    <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
+    <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''} ${numbers ? '' : 'no-numbers'}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
       <div className="it-top">
         <span className="it-count">
           {need > 0 && <b>{need} need{need === 1 ? 's' : ''} you</b>}
@@ -153,7 +158,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
 
       {!folded && (item.kind === 'approval' || item.kind === 'ask') && (
         <Tip id="inbox">
-          Agents stop and ask here. Number keys pick a button, <span className="kbd">Tab</span> moves to the next card, <span className="kbd">Ctrl</span>+<span className="kbd">I</span> lists them all.
+          Agents stop and ask here. {numbers && 'Number keys pick a button, '}<span className="kbd">Tab</span> moves to the next card, <span className="kbd">Ctrl</span>+<span className="kbd">I</span> lists them all.
         </Tip>
       )}
       {!folded && item.kind === 'ready' && (

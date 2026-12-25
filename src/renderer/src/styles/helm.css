@@ -229,13 +229,20 @@
   opacity: 1;
 }
 
+/* what Enter runs is in view however long the routes are; it covers them to the edges of the card (its padding: 12, 9 and 14 px) */
 .helm-foot {
+  position: sticky;
+  bottom: -9px;
+  z-index: 1;
+  margin: -4px -12px -9px -14px;
+  background: var(--panel);
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   font-size: 11px;
   color: var(--dim);
-  padding: 0 2px;
+  padding: 4px 14px 9px 16px;
 }
 .helm-foot .grow {
   flex: 1;

@@ -44,7 +44,7 @@ beforeEach(() => {
   ipc.handle('pty:say', () => true)
   ipc.handle('pty:prompt', () => null)
   useThread.setState({ entries: [] })
-  useVoice.setState({ phase: 'idle', pending: null, cancelThinking: null })
+  useVoice.setState({ phase: 'idle', pending: null, cancelThinking: null, heardFront: null })
   useApp.setState({
     panel: null, confirms: [], toasts: [], approving: {}, live: { a: true }, statuses: { a: 'working' }, focusedNode: null,
     settings: { ...useApp.getState().settings, plannerAgent: 'codex', speakReplies: true },

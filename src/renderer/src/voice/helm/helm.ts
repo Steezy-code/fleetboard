@@ -58,6 +58,8 @@ export interface HelmCardData {
   options: HelmOption[]
   /** index of the option that already ran (auto) */
   ran: number | null
+  /** when it came up: Enter waits a moment, as for a card of the Inbox */
+  at: number
 }
 
 interface HelmState {
@@ -298,7 +300,7 @@ export function showHelm(res: HelmResult, request: string, source: Source) {
   setVoice({ captionUntil: 0 })
   reply(res.reply, false)
   if (res.options.length) thread().add('plan', `Oracle suggests · ${res.options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`)
-  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null }
+  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null, at: Date.now() }
   useHelm.setState({ card, tried: null })
   if (res.auto != null) {
     useHelm.setState({ card: { ...card, ran: res.auto } })
@@ -316,6 +318,9 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
   const i = card.options.findIndex((_, k) => k !== card.ran)
   return i < 0 ? null : i
 }
+
+/** Whether there is a button on Oracle's card that a bare answer could mean. */
+export const takesAnswer = ({ card, tried }: HelmState): boolean => !!tried?.to || primaryIndex(card) !== null
 
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 

@@ -532,6 +532,7 @@ describe('the gate', () => {
         source: 'typed',
         reply: 'ok',
         ran: null,
+        at: 0,
         options: [{ kind: 'team', label: 'Do it', detail: 'd', goal: 'Find the split subcommand in src/cli and write one file per page range.', charter: { understood: 'Make split write a file per page range', doneWhen: 'npm test' } }]
       }
     })
@@ -651,6 +652,7 @@ describe('the gate', () => {
         source: 'typed',
         reply: 'ok',
         ran: null,
+        at: 0,
         options: [{ kind: 'team', label: 'Do it', detail: 'd', goal: 'Add a --json flag, with tests', charter: { understood: 'Add --json', doneWhen: 'npm test', wontTouch: ['src/renderer'] } }]
       }
     })
@@ -669,7 +671,7 @@ describe('the gate', () => {
 
   test("Oracle's team option without a charter is gated on the request, in full, and still costs no second call", async () => {
     withProject()
-    useHelm.setState({ card: { id: 'h', request: 'fix the split thing', source: 'typed', reply: 'ok', ran: null, options: [{ kind: 'team', label: 'Do it', detail: 'd', goal: 'Fix the split thing' }] } })
+    useHelm.setState({ card: { id: 'h', request: 'fix the split thing', source: 'typed', reply: 'ok', ran: null, at: 0, options: [{ kind: 'team', label: 'Do it', detail: 'd', goal: 'Fix the split thing' }] } })
     const run = runHelmOption(0)
     const card = await cardUp()
     assert.equal(card.understood, 'fix the split thing')
@@ -758,7 +760,7 @@ describe('the gate', () => {
     withProject()
     ;(globalThis as any).SpeechSynthesisUtterance ??= class {}
     const option = (id: string, inputs: Record<string, string>) =>
-      useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'ok', ran: null, options: [{ kind: 'playbook', label: 'Go', detail: 'd', playbook: { id, inputs } }] } })
+      useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'ok', ran: null, at: 0, options: [{ kind: 'playbook', label: 'Go', detail: 'd', playbook: { id, inputs } }] } })
     drafts({ understood: 'x' })
     option('hotfix', { bug: 'b' })
     const run = runHelmOption(0)
