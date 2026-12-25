@@ -102,7 +102,7 @@ test('the app knows which Fleetboard it is, and asks GitHub once whether there i
   await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
 
-/** A board of its own, its consoles shells that say over and over how many rows they have. Also what the window told main. */
+/** A board of its own, its consoles shells that say over and over how many rows they have, and count. Also what the window told main. */
 async function sizes() {
   const sb = makeSandbox()
   const repo = makeRepo(sb)
@@ -112,13 +112,29 @@ async function sizes() {
     const { ipcMain } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron')
     globalThis.told = []
     ipcMain.on('pty:resize', (_e, id, cols, rows) => told.push({ id, cols, rows }))
+    globalThis.typed = []
+    ipcMain.on('pty:write', (_e, id, data) => typed.push({ id, data }))
   } 0`)
-  const loop = process.platform === 'win32' ? 'while (1) { "ROWS" + [Console]::WindowHeight + ";"; Start-Sleep -Milliseconds 100 }' : 'while :; do echo "ROWS$(stty size | cut -d" " -f1);"; sleep 0.1; done'
+  const loop = process.platform === 'win32' ? 'while (1) { "ROWS" + [Console]::WindowHeight + ";" + ++$n; Start-Sleep -Milliseconds 100 }' : 'while :; do echo "ROWS$(stty size | cut -d" " -f1);$((++n))"; sleep 0.1; done'
   const said = async (id: string) => [...(await a.invoke<string>('pty:tail', id, 20_000)).matchAll(/ROWS(\d+);/g)].map((m) => Number(m[1]))
   return {
     a,
     said,
     told: (id: string) => a.evalMain<{ cols: number; rows: number }[]>(`told.filter((t) => t.id === '${id}').map(({ cols, rows }) => ({ cols, rows }))`),
+    /** the count main has last, and the last one that can be seen in the window */
+    count: async (id: string) => {
+      const last = (s: string) => Number([...s.matchAll(/ROWS\d+;(\d+)/g)].at(-1)?.[1] ?? 0)
+      const rows = await a.eval((id) => [...document.querySelectorAll(`[data-node-id="${id}"] .xterm-rows > div`)].map((e) => (e.checkVisibility() ? e.textContent : '')).join('\n'), id)
+      return { main: last(await a.invoke<string>('pty:tail', id, 2000)), seen: last(rows) }
+    },
+    /** whether a key pressed now reaches this console */
+    hears: async (id: string) => {
+      const heard = `typed.filter((t) => t.id === '${id}' && t.data === '\\r').length`
+      const was = await a.evalMain<number>(heard)
+      await a.press('Enter', 'Enter', 13)
+      await settle(300)
+      return (await a.evalMain<number>(heard)) === was + 1
+    },
     spawn: async () => {
       const id = await a.eval((loop) => (window as any).__fleetboard.spawnConsoles({ agentId: 'shell', initialPrompt: loop })[0] as string, loop)
       await a.waitFor(async () => (await said(id)).length > 5, { timeout: 40_000, label: 'the shell says its size' })
@@ -137,14 +153,23 @@ async function sizes() {
   }
 }
 
-test('a console keeps its size while its tile is too small to read', async () => {
-  const { a, said, told, spawn, zoom } = await sizes()
+test('a console keeps its size and the keyboard while its tile is too small to read', async () => {
+  const { a, said, told, count, hears, spawn, zoom } = await sizes()
   try {
     const id = await spawn()
     await zoom(id, 1)
     const rows = (await said(id)).at(-1)!
     const before = await told(id)
+    await a.eval((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"] textarea`)!.focus(), id)
     await zoom(id, 0.4)
+    assert.ok(await hears(id), 'the keyboard stays in the console')
+    await a.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('settings'))
+    await a.waitFor(() => a.eval(() => !!document.querySelector('[role=dialog]')?.contains(document.activeElement)), { label: 'the dialog has the keyboard' })
+    await a.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+    await settle()
+    assert.ok(await hears(id), 'and is back in it after a dialog')
+    const far = await count(id)
+    assert.equal(far.seen, 0, 'text nobody can read is not laid out')
     const hit = await a.eval((id) => {
       const tile = document.querySelector(`[data-node-id="${id}"]`)!
       const r = tile.getBoundingClientRect()
@@ -153,6 +178,8 @@ test('a console keeps its size while its tile is too small to read', async () =>
     }, id)
     assert.deepEqual(hit, { tile: 25, terminal: 0 }, 'what is pressed is the tile, never its terminal')
     await zoom(id, 1)
+    const near = await count(id)
+    assert.ok(near.seen > far.main, `the terminal shows what came while it was not laid out, and since: ${JSON.stringify({ far, near })}`)
     assert.deepEqual(await told(id), before, 'the window told main of no other size')
     assert.deepEqual([...new Set(await said(id))], [rows], 'the shell has had one size')
   } finally {

@@ -131,6 +131,9 @@
   opacity: 0;
   transition: opacity var(--motion-duration, 240ms) ease;
 }
+/* Nor is a terminal's text laid out that nobody can read. Its rows and not the whole body: what holds the
+   keyboard would lose it with the body, or could not get it back from a dialog or another window. */
+.board.zoom-compact .xterm-rows { content-visibility: hidden; }
 .board.zoom-compact .node:not(.chromeless):not(.focused) .node-head {
   height: 100%; align-items: flex-start; border-bottom-color: transparent;
 }
