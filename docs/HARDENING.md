@@ -95,9 +95,24 @@ A camera step writes the camera into the open project, so everything that select
 - The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers.
 - Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
 
-### Measured, not changed: saving the board off the main thread
+### Board saves hold main for half as long; they are still synchronous
 
-A save holds main, which also carries every console's output. The plan was to write and flush the file asynchronously and to stop indenting it. That was measured on bigger boards than the benchmark's and not done: the disk is the small part, and the plan could not have halved the pause.
+A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, median and p95:
+
+| Tiles | File before | File after | Before | After | Change |
+|---:|---:|---:|---:|---:|---:|
+| 200 | 1.2 MiB | 0.8 MiB | 20 ms (27) | 11 ms (14) | −45% (−47%) |
+| 500 | 4.0 MiB | 2.4 MiB | 53 ms (67) | 26 ms (35) | −50% (−48%) |
+| 1,000 | 9.2 MiB | 5.3 MiB | 126 ms (165) | 54 ms (65) | −57% (−60%) |
+
+- That was the second set of three rounds of 100, at 24–34% machine load. The first, at 28–34%, gave −56 to −57% for the median at 1,000 tiles and −50 to −61% for the p95, one round of it 0.2 points short of half. The boards are the made-up ones described below.
+- Every save first checks that no newer Fleetboard wrote the file (`schemaOf`). The answer is remembered by the file's size and time, but the save itself changed both, so each save read and parsed the whole of the one before: 100 of 100. A save now remembers the size and time of the file it wrote, taken before the rename puts it in place. A newer version's file that lands at that moment or later does not match, so it is read and refused as before.
+- The board file under `~/.fleetboard/projects` and its regular snapshots are compact. Indented boards and snapshots open as before, and the previous version opens compact ones. Exports, and the backup made before a restore, are still indented.
+- The disk pause remains: usually a few milliseconds, sometimes over 100.
+
+#### Measured, not changed: writing the board asynchronously
+
+The first plan was to write and flush the file asynchronously and to stop indenting it. Measured on the version before the change above, the disk is the small part, and the plan could not have halved the pause.
 
 The boards are made up, from the app's own types: 40% consoles, the rest mostly notes, long text, Kanban, checklists and plans, with groups, wires, pen strokes of 80–150 points, saved documents of 8–20 KB, memory, and the voice thread. `saveProject` itself, 100 saves of each, 400 ms apart, in Electron's Node with nothing else on the thread:
 
@@ -110,9 +125,8 @@ The boards are made up, from the app's own types: 40% consoles, the rest mostly 
 Medians, p95 in brackets. Saves 20 ms apart gave medians within 5 ms of these and lower p95s for the whole save (20, 56 and 129 ms).
 
 - Most of the last column is turning the text into UTF-8, which stays on main with asynchronous writes too. What they would take away is the disk alone, timed apart in six further rounds of 100 saves: at 1,000 tiles a median of 10–12 ms and a p95 of 14–37 ms, at 500 tiles 6–7 ms and 9–21 ms, at 200 tiles 4 ms and 4–10 ms. The flush (`fsync`) is about half of that median and most of the p95, and single flushes took up to 200 ms.
-- The read back is `schemaOf`, which checks that no newer Fleetboard wrote the file. It remembers the answer by the file's size and time, but the save has just changed both, so every save reads and parses the whole of the previous one: 100 of 100.
 
-Adding up the separately timed parts of each save, three rounds of 100 at 1,000 tiles, change against the save as it is:
+Adding up the separately timed parts of each save, three rounds of 100 at 1,000 tiles, change against the save as it was:
 
 | Version | Median | p95 |
 |---|---:|---:|
@@ -123,8 +137,8 @@ Adding up the separately timed parts of each save, three rounds of 100 at 1,000 
 | All three | −63 to −65% | −63 to −66% |
 
 - These count the disk as costing main nothing once asynchronous, so the plan's figures are its best case. It had to halve the pause to be kept, and did not in any round.
-- Asynchronous writes would also need strict ordering, and a flush on every way out of the app, to be as safe as now.
-- Remembering the schema of the file just saved, with compact JSON, would do more with no change to how the file is written. It is not done here. The disk's share, somewhat shorter for the smaller file, would remain.
+- Asynchronous writes would also need strict ordering, and a flush on every way out of the app, to be as safe as synchronous ones.
+- Dropping the read back does more, with no change to how the file is written, so that and compact JSON were built instead. On top of them, asynchronous writes would take away the 7–8 ms median that the disk still costs at 1,000 tiles.
 - A save comes 350 ms after the last change, not during steady typing or dragging. It also copies a snapshot at most every five minutes (2–4 ms, plus clearing old ones) and rewrites `app.json` only when the board's entry in it changes. Receiving the board from the window costs main an estimated 9–18 ms more at 1,000 tiles, which `saveMs` does not include.
 - Same machine as above, not idle (23–54% load in the six rounds). The state folder was on a WD Blue SN570, an NVMe SSD, with NTFS and Defender's real-time protection on. A hard disk or a synced folder was not measured.
 

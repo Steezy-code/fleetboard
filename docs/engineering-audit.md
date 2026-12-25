@@ -533,7 +533,7 @@ The sections above are the audit as it stood at `83d247d`; they are left as writ
 | Finding | Done | Left |
 |---|---|---|
 | M-6 | Claude and Gemini members' MCP tokens moved out of their config files into the console's environment (Gemini: `ea1c660`) | That Gemini CLI expands the variable was read in the source of 0.74.1, not run: `test/e2e/real/gemini-team.test.ts` is still owed. Antigravity and Freebuff members still get theirs in a file under `agent-profiles/` (neither documents expanding variables in MCP headers), and a same-user process can read another's environment through `/proc`. Role checks remain defence in depth, not isolation |
-| M-10 | The schema re-read is cached; `app.json` is rewritten only when its entry changed | Each save still pretty-prints, writes and fsyncs the board on the main thread |
+| M-10 | A save does not read the board back, and writes it on one line; `app.json` is rewritten only when its entry changed | Each save still stringifies, writes and fsyncs the board on the main thread |
 | M-11 | `App`, `TopBar` and `Wires` no longer re-render on every camera frame | The camera is still part of the persisted project (each pan still schedules a save), and `Board` and the other chrome still select the whole project |
 | M-14 | The sorted event list is memoised per cache change; the cache is written at most every five minutes | The cache still holds every event for all time (no rolling index) |
 | M-12 | Pause and resume run in order, and what a freeze did is reported | A process whose parent has ended is not found, so it is neither frozen nor reported |

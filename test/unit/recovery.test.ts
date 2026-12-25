@@ -20,6 +20,7 @@ test('native import/export round trip previews, refuses live consoles and backs 
   const file = path.join(root, 'board.json')
   ;(dialog as any).showSaveDialog = async () => ({ canceled: false, filePath: file })
   assert.equal(await ipcMain.invoke('recovery:export'), file)
+  assert.match(fs.readFileSync(file, 'utf8'), /\n  "workspaces"/, 'an export is for people too: indented')
   const exported = JSON.parse(fs.readFileSync(file, 'utf8'))
   assert.equal(exported.workspaces.length, 1)
   exported.workspaces[0].name = 'Imported workspace'

@@ -185,7 +185,8 @@ const projectFile = (id: string) => path.join(dirs.projects, `${id}.json`)
 function schemaOf(file: string): number | null {
   // Asked before every save, which is every pause in typing; reading and parsing a whole board each
   // time held up the main process, which also carries every console's output. The answer only
-  // changes when the file does, so it is kept against the file's size and time.
+  // changes when the file does, so it is kept against the file's size and time, and saveProject keeps
+  // it for the file it writes.
   let st: fs.Stats
   try {
     st = fs.statSync(file)
@@ -202,9 +203,10 @@ function schemaOf(file: string): number | null {
   } catch {
     /* unreadable: no schema */
   }
-  schemas.set(file, { schema, size: st.size, mtimeMs: st.mtimeMs })
+  remember(file, schema, st)
   return schema
 }
+const remember = (file: string, schema: number | null, st: fs.Stats) => void schemas.set(file, { schema, size: st.size, mtimeMs: st.mtimeMs })
 const schemas = new Map<string, { schema: number | null; size: number; mtimeMs: number }>()
 
 /** Written by a Fleetboard newer than this one, so this build must not touch it. */
@@ -281,7 +283,13 @@ export function saveProject(p: Project) {
   // periodic snapshot — and none of it may be reported as "the board could not be saved", which is
   // what the caller does with a throw. On a full disk that message was a lie, and it came with the
   // pruning that would have freed the space never running.
-  writeJsonAtomic(projectFile(p.id), p)
+  //
+  // On one line: indenting a big board nearly doubles the file and the time this holds up main. An
+  // export is indented, and that is the copy meant for people and for git.
+  const written = writeJsonAtomic(projectFile(p.id), p, undefined, { pretty: false })
+  // The next save need not read this file back. `written` is what we wrote, not what is there now: a
+  // newer Fleetboard's file that has landed since does not match it, and is read.
+  remember(projectFile(p.id), SCHEMA_VERSION, written)
   try {
     const consoles = p.workspaces.reduce((n, w) => n + w.nodes.filter((x) => x.type === 'console').length, 0)
     const meta: ProjectMeta = { id: p.id, name: p.name, path: p.path, lastOpened: p.lastOpened, consoles }
