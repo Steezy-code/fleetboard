@@ -154,7 +154,11 @@ test('while the freeze is on its way the bar says so, and only then that all are
   assert.equal(label(), 'All paused')
 })
 
-test('a console still pausing is no doubt the bar names, next to one that is paused', async () => {
+test('while one console is still pausing the bar says so, also when it was paused again by hand during the stop', async () => {
+  // no stop yet: the bar is not there for a pause on one tile
+  setDoubt('mine', 'pausing')
+  assert.equal(label(), null)
+  setDoubt('mine', null)
   let open = () => {}
   gate = new Promise((r) => (open = r))
   const stop = panicStop()
@@ -165,11 +169,19 @@ test('a console still pausing is no doubt the bar names, next to one that is pau
   assert.equal(label(), 'Pausing…')
   open()
   await stop
-  // paused again on its own tile, once the stop is through
-  setDoubt('a', 'pausing')
   assert.equal(label(), 'All paused')
-  setDoubt('a', 'partial')
-  assert.match(label()!, /a only in part/)
+  // resumed and paused again on its own tile, once the stop is through
+  await resumeAll(['a'])
+  setDoubt('a', 'pausing')
+  setStatus('a', 'paused')
+  assert.equal(label(), 'Pausing…')
+  setDoubt('a', null)
+  assert.equal(label(), 'All paused')
+  // it ends while it pauses: nothing is left of that, for the bar or anyone else
+  setDoubt('a', 'pausing')
+  ends('a')
+  assert.equal(label(), 'All paused')
+  assert.ok(!('a' in useApp.getState().doubts))
 })
 
 test('a console whose freeze failed is named, and a second press tries it again', async () => {

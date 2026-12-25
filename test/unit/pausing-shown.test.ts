@@ -1,4 +1,4 @@
-// What a console's status says while its freeze is still on its way, on its tile and on the Mission map.
+// What a console's status says while its freeze is still on its way: its tile, the Mission map, the orchestrator.
 import { ipc } from '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PAUSE_TEXT, STATUS_TEXT, statusText } from '@/orchestration/fleet'
+import { OrchestratorView } from '@/orchestration/OrchestratorView'
 import MissionMapPanel from '@/panels/MissionMapPanel'
 import { useApp } from '@/state/store'
 
@@ -33,7 +34,7 @@ test('a window that is loaded again while the freeze is on its way says so', asy
   assert.deepEqual(['a', 'b'].map((id) => statusText(statuses[id]!, doubts[id])), ['pausing…', 'paused'])
 })
 
-test('the Mission map says it too', () => {
+test('the Mission map and the orchestrator’s rows say it too', () => {
   const node = (id: string) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: id, agentId: 'claude' } })
   const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'w', nodes: ['a', 'b', 'c', 'd'].map(node), groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
   const board = { project, live: { a: true, b: true, c: true }, statuses: { a: 'paused', b: 'paused', c: 'paused', d: 'exited' }, doubts: { a: 'pausing', c: 'partial', d: 'pausing' } } as any
@@ -43,5 +44,7 @@ test('the Mission map says it too', () => {
   Object.assign(useApp.getInitialState(), board)
   const map = renderToStaticMarkup(createElement(MissionMapPanel, {}))
   assert.deepEqual([...map.matchAll(/mm-row-status">([^<]*)</g)].map((m) => m[1]), ['pausing…', 'paused', 'paused', 'exited'])
-  assert.doesNotMatch(map, /aria-live|role="status"/)
+  const rows = renderToStaticMarkup(createElement(OrchestratorView, { scope: 'all' }))
+  assert.deepEqual([...rows.matchAll(/class="status-dot"><\/span>([^<]*)</g)].map((m) => m[1]), ['pausing…', 'paused', 'paused', 'exited'])
+  for (const html of [map, rows]) assert.doesNotMatch(html, /aria-live|role="status"/)
 })

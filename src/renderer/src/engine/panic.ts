@@ -44,6 +44,8 @@ export function panicLabel(stop: ReturnType<typeof usePanic.getState>, app: Pick
   const running = board.filter((id) => runs(id) && !failed.includes(id)).length
   // one the user paused before the stop is not the stop's, but if it is not wholly paused nor is the board
   const doubtful = (doubt: Doubt) => board.filter((id) => app.statuses[id] === 'paused' && app.doubts[id] === doubt)
+  // paused again on its own tile since, or tried again there
+  if (doubtful('pausing').length) return 'Pausing…'
   const unconfirmed = doubtful('unconfirmed')
   const notes = pauseNotes({ failed, partial: doubtful('partial'), unconfirmed }, consoleNames)
   if (!notes.length && !running) return 'All paused'
