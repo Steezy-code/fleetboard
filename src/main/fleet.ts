@@ -802,7 +802,7 @@ export async function openDraft(cwd: string, head: string, branch: string, into:
 }
 
 /**
- * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
+ * What in `base..head` deserves a second look, for the Ready card and for Finish. Only the flags are kept: the patch
  * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
  * per-file counts already on the card still raise what they can. `risksUnread` has the card say what was not looked at.
  */

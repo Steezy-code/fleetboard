@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { GitMerge, GitPullRequest } from 'lucide-react'
 import type { SoloPreview } from '@shared/types'
 import { LINKED_DIRS } from '@shared/fleet'
-import { shownName } from '@shared/mergeReview'
+import { norm, patchFiles, shownName } from '@shared/mergeReview'
 import { errorText, invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { killConsoles } from '../engine/consoles'
 import { goesAlong, plural } from '../orchestration/fleet'
+import { WorthALook } from '../fleet/WorthALook'
 import { DiffLines, ReviewBar } from '../workbench/DiffView'
 import { git, refreshGit, useGitStatus } from '../workbench/gitStore'
 import { sameFolder } from '../workbench/paths'
@@ -25,6 +26,9 @@ export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
 /** Why there can be no pull request, if so. A merge goes on all the same, but only where there is a branch to merge into. */
 export const noPull = (p: SoloPreview) => (p.unread && p.into ? `You can merge this, but not open a pull request. ${p.unread}` : p.unread ?? '')
 
+/** Which of the files in this diff that is, counted from 0. -1 for one it does not show: a long diff is cut. */
+export const headerOf = (diff: string, file: string) => patchFiles(diff).findIndex((f) => [f.path, f.from ?? f.path].some((p) => norm(p) === file))
+
 /** Finish a console's own worktree: look at what it did, then merge it into your branch or open a pull request. */
 export default function FinishPanel({ id }: { id?: string }) {
   const project = useApp((s) => s.project)
@@ -39,6 +43,7 @@ export default function FinishPanel({ id }: { id?: string }) {
   const [title, setTitle] = useState('')
   const [tidy, setTidy] = useState(true)
   const [busy, setBusy] = useState(false)
+  const changes = useRef<HTMLDivElement>(null)
   const at = project && cwd ? ([project.path, project.id, cwd] as const) : null
 
   const look = useCallback(async () => (at ? request('solo:preview', ...at) : null), [project?.path, project?.id, cwd]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -152,8 +157,16 @@ export default function FinishPanel({ id }: { id?: string }) {
           <input className="input" style={{ width: 340 }} aria-label={files.length ? 'Commit message' : 'Pull request title'} placeholder={subject} value={title} onChange={(e) => setTitle(e.target.value)} />
         </div>
       )}
+      {!nothing && seen && (
+        <WorthALook
+          risks={seen.risks}
+          unread={[...(files.length ? ['The files that are not committed yet were not looked through.'] : []), ...seen.risksUnread]}
+          // to where the file starts below, or to the last line, which says that there is more. What is only in the history is not there
+          open={(r) => (r.commit ? null : () => (changes.current?.querySelectorAll('.gdl.file')[headerOf(seen.diff, r.file)] ?? changes.current?.querySelector('.gdiff-pre')?.lastElementChild)?.scrollIntoView())}
+        />
+      )}
       <ReviewBar review={`solo:${cwd}`} cwd={cwd} />
-      {seen?.diff && <DiffLines text={seen.diff} review={`solo:${cwd}`} />}
+      <div ref={changes}>{seen?.diff && <DiffLines text={seen.diff} review={`solo:${cwd}`} />}</div>
     </Modal>
   )
 }

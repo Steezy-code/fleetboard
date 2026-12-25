@@ -2,10 +2,10 @@
 import '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { movedOn, noPull } from '@/panels/FinishPanel'
+import { headerOf, movedOn, noPull } from '@/panels/FinishPanel'
 import { goesAlong } from '@/orchestration/fleet'
 
-const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', to: [], own: 0 }
+const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', risks: [], risksUnread: [], to: [], own: 0 }
 const now = { ...seen, head: 'two', parents: ['one'], commits: ['b', 'a'] }
 
 test('after the panel’s own commit, only that commit on the one that was shown goes on', () => {
@@ -22,6 +22,16 @@ test('what stops a pull request is not said to leave the merge open where there 
   assert.equal(noPull(seen), '')
   assert.equal(noPull({ ...seen, unread: 'No.' }), 'You can merge this, but not open a pull request. No.')
   assert.equal(noPull({ ...seen, unread: 'No.', into: '' }), 'No.')
+})
+
+test('a row finds its file among those shown, by either name of one that moved', () => {
+  const diff = [
+    ' a.ts | 1 +', '',
+    'diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -0,0 +1 @@', '+diff --git a/x b/x',
+    'diff --git a/test/b.test.ts b/old/b.ts', 'similarity index 100%', 'rename from test/b.test.ts', 'rename to old/b.ts',
+    'diff --git a/ö c.ts b/ö c.ts', '--- a/ö c.ts\t', '+++ b/ö c.ts\t', '@@ -0,0 +1 @@', '+y'
+  ].join('\n')
+  assert.deepEqual(['a.ts', 'test/b.test.ts', 'old/b.ts', 'ö c.ts', 'x', 'not-shown.ts'].map((f) => headerOf(diff, f)), [0, 1, 1, 2, -1, -1])
 })
 
 test('commits of the user’s own that a push takes along are counted in words', () => {

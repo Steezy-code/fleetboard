@@ -12,6 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
 const { createSolo, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
 const { existingPr } = await import('../../src/main/fleet')
+const { RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
 const { read } = await import('../../src/main/journal')
 
 const repo = path.join(tmp, 'repo')
@@ -153,6 +154,34 @@ test('finishing: what was looked at is merged, not a commit made since; then it 
   assert.equal(await sweep(), 0, 'the later commit keeps it')
   await mergeSolo(repo, 'proj', w.cwd, w.branch, (await previewSolo(repo, 'proj', w.cwd)).head, 'main')
   assert.equal(await sweep(), 1)
+})
+
+test('what is worth a look in it is found as on a team’s card, in what it did itself', async () => {
+  const w = await make()
+  const save = (name: string, text: string, message: string) => {
+    put(path.join(w.cwd, name), text)
+    g(w.cwd, 'add', '-A', name)
+    g(w.cwd, 'commit', '-qm', message)
+  }
+  save('pay.test.ts', "it.only('pays', () => {})\n", 'one')
+  save('pay.ts', `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n`, 'two')
+  const added = g(w.cwd, 'rev-parse', 'HEAD')
+  save('pay.ts', 'const k = process.env.KEY\n', 'three')
+  // what the user did meanwhile is not its work
+  put(path.join(repo, 'Makefile'), 'all:\n')
+  g(repo, 'add', 'Makefile')
+  g(repo, 'commit', '-qm', 'mine')
+  const p = await previewSolo(repo, 'proj', w.cwd)
+  assert.deepEqual(p.risks.map((r) => [r.flag, r.file, r.commit]), [['secrets-in-history', 'pay.ts', added], ['tests-skipped', 'pay.test.ts', undefined]])
+  assert.deepEqual(p.risksUnread, [])
+})
+
+test('a branch that has nothing in common with yours is said not to have been looked through', async () => {
+  const w = await make()
+  g(w.cwd, 'checkout', '-q', '--orphan', 'anew')
+  g(w.cwd, 'commit', '-qm', 'from nothing')
+  const p = await previewSolo(repo, 'proj', w.cwd)
+  assert.deepEqual([p.risks, p.risksUnread], [[], [RISKS_PARTIAL]])
 })
 
 test('a merge is in the Night log with its commit, title and size; nothing to merge, or a merge that failed, is not', async () => {

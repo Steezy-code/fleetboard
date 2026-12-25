@@ -5,6 +5,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 const sb = makeSandbox()
@@ -99,6 +100,14 @@ const press = (key: string, init: object = {}) => app.eval(({ key, init }) => vo
 
 test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async () => {
   const cwd = starts()[0].cwd
+  const save = (files: Record<string, string>, message: string) => {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text)
+    git(sb, cwd, 'add', ...Object.keys(files))
+    git(sb, cwd, 'commit', '-qm', message)
+    return git(sb, cwd, 'rev-parse', 'HEAD').trim()
+  }
+  const leaked = save({ 'pay.ts': `const key = '${'AKIA' + 'A1B2'.repeat(4)}'\n` }, 'Pay')
+  save({ 'pay.ts': 'const key = process.env.PAY_KEY\n', 'Makefile': 'test:\n\ttrue\n', 'notes.txt': 'a line of notes\n'.repeat(80), 'pay.test.ts': "it.only('pays', () => {})\n" }, 'Read the key from the environment')
   const ran = path.join(sb.dir, 'hook-ran')
   fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho x > '${ran.replaceAll('\\', '/')}'\n`, { mode: 0o755 })
   // git cannot say what a push would take along: that is no reason not to merge
@@ -109,7 +118,31 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   await app.click('[title^="Finish its worktree"]')
   await app.waitFor(() => app.eval(() => !!document.querySelector('.gdl.add')) .then(async (d) => d || (await app.texts('.settings-row')).some((t) => t.includes('a.ts'))), { label: 'what it did' })
   await fill('[aria-label="Commit message"]', 'Two is three')
+  // what deserves a second look is above the diff, as on a team's card, and a row goes to its file there
+  assert.deepEqual(await app.texts('.it-note'), ['The files that are not committed yet were not looked through.'])
+  assert.deepEqual(await app.texts('.it-claim.risk'), [
+    `pay.ts\nwhat looks like an AWS key was taken out again, but stays in the history (commit ${leaked.slice(0, 7)})`,
+    'Makefile\nchanges what a check or build runs',
+    'pay.test.ts\nruns only the tests that are marked, and skips all others'
+  ])
   await shot('finish')
+  if (process.env.E2E_SHOTS) {
+    const theme = await state<string>('s.settings.theme')
+    for (const [as, called] of [['paper', 'light'], ['ember', 'dark']] as const) {
+      await app.eval((theme) => (window as any).__fleetboard.useApp.getState().setSettings({ theme }), as)
+      await sleep(400)
+      await shot(`finish-${called}`)
+    }
+    await app.eval((theme) => (window as any).__fleetboard.useApp.getState().setSettings({ theme }), theme)
+  }
+  const inView = () => app.eval(() => {
+    const [line, body] = [[...document.querySelectorAll('.gdl.file')].find((l) => l.textContent!.includes('pay.test.ts'))!, document.querySelector('.modal-body')!].map((e) => e.getBoundingClientRect())
+    return line!.top >= body!.top && line!.bottom <= body!.bottom
+  })
+  assert.equal(await inView(), false, 'it is far down')
+  await app.click('button.it-risk', 'pay.test.ts')
+  await app.waitFor(inView, { label: 'its place in the diff' })
+  await shot('finish-row')
   assert.match((await app.texts('.hint-box')).join(), /You can merge this, but not open a pull request\. What would be pushed could not be read: fatal: bad object/)
   assert.deepEqual(await app.eval(() => [...document.querySelectorAll<HTMLButtonElement>('.btn')].filter((b) => b.textContent!.trim().startsWith('Commit and ')).map((b) => b.disabled)), [true, false])
   await app.click('.btn.primary', 'Commit and merge')
@@ -125,7 +158,7 @@ test('its worktree is merged into the branch you are on, without your hooks, and
 
 test('that merge is in the Night log, under the folder the board knows it by', async () => {
   const [e] = await app.invoke('journal:read', { days: 1, kind: 'fleet.merge' })
-  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 1, 1, 1])
+  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 5, 85, 1])
   assert.equal(e.project, await state('s.project.path'))
 })
 

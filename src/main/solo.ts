@@ -3,9 +3,10 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
+import { RISKS_PARTIAL } from '@shared/mergeReview'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, readyRisks, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -145,14 +146,22 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
   const { dir, branch } = await soloOf(projectId, cwd)
   const [head = '', ...parents] = (await git(dir, ['log', '-1', '--format=%H %P', `refs/heads/${branch}`])).stdout.trim().split(' ')
   const mine = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
-  const [into, log, diff, push] = await Promise.all([
+  /** what it did itself, as the diff below shows it: from where the two parted */
+  const look = async () => {
+    const base = (await git(projectPath, ['merge-base', mine, head])).stdout.trim()
+    if (!base) return { risks: [], risksUnread: [RISKS_PARTIAL] }
+    const lines = await git(projectPath, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
+    return readyRisks(projectPath, base, head, numstat(lines.stdout))
+  }
+  const [into, log, diff, found, push] = await Promise.all([
     git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD']),
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
     shownDiff(projectPath, `${mine}...${head}`),
+    look(),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
     beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])
-  return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
+  return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...found, ...push }
 }
 
 /** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). `board`: the project's folder as the board names it. */

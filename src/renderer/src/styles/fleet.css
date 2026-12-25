@@ -726,6 +726,13 @@
 .it-risk:hover .it-claim-what {
   text-decoration: underline;
 }
+/* in Finish, which is wide: each reason beside its file, not at the far edge */
+.modal-body > .it-review {
+  margin: 12px 0;
+}
+.modal-body > .it-review .it-claim-what {
+  flex: 0 1 34%;
+}
 .it-foot {
   display: flex;
   align-items: center;
