@@ -71,7 +71,8 @@ export interface IpcContract {
   'fleet:answer': { args: [askId: string, answer: string]; result: boolean }
   'fleet:checkOff': { args: [projectId: string, off: boolean]; result: boolean }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
-  'fleet:diff': { args: [projectId: string]; result: string }
+  /** the Ready card's diff: all of it, or one file's */
+  'fleet:diff': { args: [projectId: string, file?: string]; result: string }
   'fleet:mergeReady': { args: [projectId: string, head?: string]; result: { ok: boolean; into?: string; error?: string; commit?: string } }
   'fleet:revertMerge': { args: [projectId: string, commit: string]; result: { ok: boolean; error?: string } }
   /** what the question before fleet:openPr says; `into` is the branch the pull request is for */

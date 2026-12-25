@@ -219,6 +219,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'pty:resize': ok &&= str(a) && finite(b) && finite(c) && Number(b) >= 2 && Number(c) >= 1 && Number(b) <= 2000 && Number(c) <= 2000; break
     case 'fs:write': ok &&= str(a) && str(b) && (c === undefined || (obj(c) && (c.base === undefined || c.base === null || str(c.base)))); break
     case 'cli:run': ok &&= obj(a) && str(a.runId) && str(a.prompt) && str(a.cwd); break
+    case 'fleet:diff': ok &&= str(a) && (b === undefined || str(b)); break
     case 'fleet:startLead': ok &&= obj(a) && str(a.projectId) && str(a.projectPath) && str(a.goal); break
     case 'store:saveProject': ok &&= obj(a) && str(a.id) && str(a.path) && Array.isArray(a.workspaces); break
     case 'recovery:apply': case 'recovery:preview': ok &&= str(a) && args.length === 1; break

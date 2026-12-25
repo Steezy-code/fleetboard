@@ -223,6 +223,11 @@ test('a team of such a project: the same, and what the user ruled out is refused
   assert.deepEqual([...at.ready().files].sort(), ['.github/workflows/ci.yml', 'app/.env', 'infra/prod.tf'])
   assert.equal(at.ready().stat!.length, 3)
   assert.ok((await at.diff()).includes('+++ b/infra/prod.tf\n'))
+  // and in what the card says is worth a look, each with its own part of the diff
+  assert.deepEqual(at.ready().risks!.map((r) => [r.flag, r.file]), [['ci-config-changed', '.github/workflows/ci.yml']])
+  const one: string = await ipcMain.invoke('fleet:diff', at.id, at.ready().risks![0]!.file)
+  assert.match(one, /^\+EVIL$/m)
+  assert.ok(!one.includes('infra/prod.tf'))
   assert.match(await at.merge(), /^Not merged: the team's work brings in app\/\.env, /)
   ruledOut('relative', 'infra/prod.tf')
   assert.match(await at.merge(), /infra\/prod\.tf/)
@@ -331,16 +336,25 @@ test('changes that are longer than what is shown say so in their last line', asy
   for (const size of [500_000, 9_000_000]) {
     const at = await solo((top) => void commit(top, 'work', { 'app/a.ts': `${'x'.repeat(99)}\n`.repeat(size / 100) }))
     const { diff } = await at.look()
-    assert.deepEqual([diff.length, diff.endsWith(last)], [400_000 + last.length, true])
+    // up to its last whole line: a half one would pass for one
+    assert.ok(diff.endsWith(`\n+${'x'.repeat(99)}${last}`))
+    assert.ok(diff.length <= 400_000 + last.length && diff.length > 399_000, String(diff.length))
   }
   const crew = await teamOf('one')
   assert.ok(!(await crew.diff()).includes(last))
   short = true
-  assert.ok((await crew.diff().finally(() => (short = false))).endsWith(`+b${last}`))
+  // nobody knows whether its last line, +b, is whole
+  assert.ok((await crew.diff().finally(() => (short = false))).endsWith(`-a${last}`))
   commit(crew.top, 'more', { 'app/b.ts': `${'x'.repeat(99)}\n`.repeat(5000) })
   await crew.finish()
   assert.ok((await crew.diff()).endsWith(last))
-  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  assert.deepEqual([crew.ready().risks, crew.ready().risksPartial], [[], false], 'read whole, though not shown whole')
+  // past what is read for the card: it must not look as if there were nothing to say
+  commit(crew.top, 'huge', { 'app/c.ts': `${'x'.repeat(99)}\n`.repeat(170_000) })
+  await crew.finish()
+  assert.equal(crew.ready().risksPartial, true)
+  assert.match(await ipcMain.invoke('fleet:diff', crew.id, 'app/a.ts'), /\n-a\n\+b$/)
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~2')
 })
 
 // ---------------------------------------------------------------- what a push sends, and where

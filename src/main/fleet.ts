@@ -7,7 +7,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy } from '@shared/mergeReview'
+import { excludedBy, patchFiles, riskFlags, unread, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor, tuneArgs } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -731,13 +731,17 @@ export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: tru
 }
 
 const SHOWN = 400_000
-/** The changes the user is shown before they merge or push them. */
-export async function shownDiff(cwd: string, range: string): Promise<string> {
-  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range])
+/** The changes the user is shown before they merge or push them: all of them, or one file's. */
+export async function shownDiff(cwd: string, range: string, file?: string): Promise<string> {
+  // the name as it is, from the top of the repository: never a pattern
+  const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
+  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range, ...only])
   if (!d.ok && !d.out) return `The changes could not be read: ${d.err}`
-  // one too large to read whole fails as well, and what came of it is shown. The backslash is how git marks its own remarks
-  // in a diff, which are no line of a file
-  return d.ok && d.out.length <= SHOWN ? d.out : `${d.out.slice(0, SHOWN)}\n\\ The changes go on after this. The rest is not shown here.`
+  if (d.ok && d.out.length <= SHOWN) return d.out
+  // one too large to read whole fails as well, and what came of it is shown, up to its last whole line. The backslash is
+  // how git marks its own remarks in a diff, which are no line of a file
+  const whole = d.out.slice(0, SHOWN + 1)
+  return `${whole.slice(0, Math.max(0, whole.lastIndexOf('\n')))}\n\\ The changes go on after this. The rest is not shown here.`
 }
 
 /** An address without its user name and password. Those are before the first slash: an @ after it is a part of the path, and cut there it would read as another server. */
@@ -780,6 +784,28 @@ export async function openDraft(cwd: string, head: string, branch: string, into:
   if (r.code !== 0) return { error: `The branch was pushed, but the pull request was not opened: ${r.stderr.trim().slice(0, 400)}` }
   const out = r.stdout.trim()
   return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
+}
+
+/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
+const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/', '-M']
+
+/**
+ * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
+ * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
+ * per-file counts already on the card still raise what they can, and `risksPartial` has the card say so.
+ */
+export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksPartial: boolean }> {
+  // reading a patch holds up the main process, a few seconds for tens of megabytes: past this, say it was not read
+  const patch = (...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
+  const all = await patch(`${base}..${head}`)
+  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksPartial: true }
+  const files = patchFiles(all.stdout)
+  // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
+  if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
+    const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
+    if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
+  }
+  return { risks: riskFlags(files), risksPartial: files.some(unread) }
 }
 
 /**
@@ -1278,8 +1304,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const commits = Number(count.out) || 0
         const files = names.out.split('\n').filter(Boolean)
         const stat = numstat(lines.out)
+        const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
         // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
         void endUpload(m.cwd)
       }
@@ -1611,14 +1638,14 @@ export async function register(c: MainContext) {
     void runCheck(s, 'user')
     return true
   })
-  ipc.handle('fleet:diff', async (_e, projectId: string) => {
+  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) return ''
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
-    return shownDiff(lead.cwd, `${base}..${head}`)
+    return shownDiff(lead.cwd, `${base}..${head}`, file)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))

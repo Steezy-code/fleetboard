@@ -8,8 +8,8 @@ import { AsciiReveal, AsciiSkeleton } from 'ascii-reveal'
 
 // The Inbox itself lives on the command bar now (InboxTray.tsx, inboxModel.ts).
 
-/** Diff of the team's branch, for the Ready card. */
-export function FleetDiffPanel({ projectId }: { projectId?: string }) {
+/** Diff of the team's branch, or of one file on it, for the Ready card. */
+export function FleetDiffPanel({ projectId, file }: { projectId?: string; file?: string }) {
   const currentId = useApp((s) => s.project?.id)
   const id = projectId ?? currentId
   const [diff, setDiff] = useState<string | null>(null)
@@ -22,11 +22,11 @@ export function FleetDiffPanel({ projectId }: { projectId?: string }) {
     if (!id) { setDiff('Open a board to review team changes.'); return }
     let active = true
     setDiff(null)
-    request('fleet:diff', id).then((text) => { if (active) setDiff(text) }, (e) => { if (active) setDiff(errorText(e)) })
+    request('fleet:diff', id, file).then((text) => { if (active) setDiff(text || 'No changes to show.') }, (e) => { if (active) setDiff(errorText(e)) })
     return () => { active = false }
-  }, [id])
+  }, [id, file])
   return (
-    <Modal title="Team changes" sub="Everything the team will merge into your branch. Comment on a line to send it back to the Lead." width="min(1100px, 94vw)" height="84vh" bare>
+    <Modal title={file ?? 'Team changes'} sub={`${file ? 'What the team changed in this file.' : 'Everything the team will merge into your branch.'} Comment on a line to send it back to the Lead.`} width="min(1100px, 94vw)" height="84vh" bare>
       {diff === null ? (
         <AsciiReveal as="pre" className="fleet-diff scrollable" preset="terminal" loading>
           <AsciiSkeleton variant="terminal" lines={14} animate={false} />

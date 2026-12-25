@@ -695,6 +695,18 @@
 .it-claim-why {
   max-width: 64%;
 }
+/* a "Worth a look" row is a button: it opens the file's diff */
+.it-risk {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.it-risk:hover .it-claim-what {
+  text-decoration: underline;
+}
 .it-foot {
   display: flex;
   align-items: center;
