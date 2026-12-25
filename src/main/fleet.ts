@@ -1034,13 +1034,15 @@ export function toolDenial(name: string, role: FleetRole): string | null {
 
 const text = (t: string) => ({ content: [{ type: 'text', text: t }] })
 const fail = (t: string) => ({ content: [{ type: 'text', text: t }], isError: true })
+const LEFT = 'This console has left its team.'
 
 async function callTool(callerId: string, name: string, raw: unknown, signal?: AbortSignal): Promise<any> {
   const found = memberOf(callerId)
   if (!found) return fail('This console is not part of a Fleetboard team.')
   const { s, m } = found
   // its token outlives its console, and a team that was closed is not to be acted for
-  if (m.status === 'closed') return fail('This console has left its team.')
+  const gone = () => m.status === 'closed' || closing.has(m.id)
+  if (gone()) return fail(LEFT)
   const denied = toolDenial(name, m.role)
   if (denied) return fail(denied)
   const schema = toolSchema(name)
@@ -1323,6 +1325,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const stat = numstat(lines.out)
         const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
+        // discarded or merged while git was asked: a card would offer to merge work the user is done with
+        if (gone()) return fail(LEFT)
         s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
         // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
         void endUpload(m.cwd)

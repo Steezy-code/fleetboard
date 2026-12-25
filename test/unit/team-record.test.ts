@@ -3,9 +3,10 @@
 // unknown, never as a smaller number.
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess, { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import type { FleetMember, FleetState } from '../../src/shared/fleet'
@@ -20,7 +21,7 @@ const { projectSlug } = await import('../../src/main/usage')
 const { recordTeam } = await import('../../src/main/teamrecord')
 const { read } = await import('../../src/main/journal')
 const { pastTeams } = await import('../../src/shared/estimate')
-const { fleetLaunch, mergeReady, register, startLead, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
+const { fleetLaunch, fleetState, mergeReady, register, startLead, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
 const { ipcMain } = await import('../support/electron-stub')
 
 const cwd = (n: string) => path.join(home, 'wt', n)
@@ -164,6 +165,23 @@ after(() => {
   }
 })
 
+/** The next answer of git that `last` picks is held back, until the function this gives is called. */
+function holdGit(last: (args: string[]) => boolean) {
+  const real = childProcess.execFile as any
+  let letGo = () => {}
+  const until = new Promise<void>((r) => (letGo = r))
+  const asked = new Promise<void>((reached) => {
+    childProcess.execFile = ((file: string, args: string[], opts: object, done: (...a: any[]) => void) => {
+      if (!last(args)) return real(file, args, opts, done)
+      childProcess.execFile = real
+      syncBuiltinESMExports()
+      return real(file, args, opts, (...a: any[]) => (reached(), void until.then(() => done(...a))))
+    }) as never
+    syncBuiltinESMExports()
+  })
+  return { asked, letGo }
+}
+
 /** A started Lead, and its tools called over the team server as its CLI would. */
 async function startTeam(projectPath = repo) {
   const projectId = `team${++nth}`
@@ -246,6 +264,22 @@ test('two Ready cards made at the same time are two', async () => {
   await t.finish()
   assert.equal((await mergeReady(t.projectId)).ok, true)
   assert.equal((await recorded(t.projectId)).detail?.cards, 3)
+})
+
+test('a team that is discarded while its Lead finishes stays so: no card brings its work back', async () => {
+  const t = await startTeam()
+  await t.finish()
+  // the last thing it asks before it makes the card
+  const git_ = holdGit((args) => args.includes('get-url'))
+  const again = t.call('fleet_finish', { summary: 'done again' })
+  await git_.asked
+  assert.equal(await ipcMain.invoke('fleet:discard', t.projectId), true)
+  git_.letGo()
+  const { isError, content } = await again
+  assert.deepEqual([isError, content[0]!.text], [true, 'This console has left its team.'])
+  assert.equal(fleetState(t.projectId)!.ready, null)
+  assert.equal(fleetState(t.projectId)!.members[t.leadId]!.status, 'closed')
+  assert.equal((await mergeReady(t.projectId)).ok, false)
 })
 
 test('a team in a folder without git has nothing to merge, so it leaves no record that could read as one that spent nothing', async () => {
