@@ -165,9 +165,9 @@ after(() => {
 })
 
 /** A started Lead, and its tools called over the team server as its CLI would. */
-async function startTeam() {
+async function startTeam(projectPath = repo) {
   const projectId = `team${++nth}`
-  const lead = await startLead({ projectId, projectPath: repo, goal: 'add a file', agentId: 'claude' })
+  const lead = await startLead({ projectId, projectPath, goal: 'add a file', agentId: 'claude' })
   const call = async (name: string, a: object) => {
     // asked for each time: a restart moves the server
     const { args, env } = fleetLaunch({ id: lead.id, agentId: 'claude', cwd: lead.cwd, cols: 80, rows: 24 })!
@@ -237,6 +237,30 @@ test('a team sent back to work after its Ready card is left out too', async () =
   assert.deepEqual([e.detail?.plans, e.detail?.cards], [1, 2])
   assert.match(e.text, /2 Ready cards/)
   assert.deepEqual(pastTeams([e]), [])
+})
+
+test('two Ready cards made at the same time are two', async () => {
+  const t = await startTeam()
+  await t.call('fleet_plan', { tasks: ['a'] })
+  await Promise.all([t.call('fleet_finish', { summary: 'done' }), t.call('fleet_finish', { summary: 'done again' })])
+  await t.finish()
+  assert.equal((await mergeReady(t.projectId)).ok, true)
+  assert.equal((await recorded(t.projectId)).detail?.cards, 3)
+})
+
+test('a team in a folder without git has nothing to merge, so it leaves no record that could read as one that spent nothing', async () => {
+  const projectPath = path.join(home, 'plain')
+  fs.mkdirSync(projectPath)
+  const t = await startTeam(projectPath)
+  await t.call('fleet_plan', { tasks: ['a'] })
+  assert.ok(!(await t.call('fleet_finish', { summary: 'done' })).isError)
+  assert.deepEqual(await mergeReady(t.projectId), { ok: true, into: '' })
+  // a team merged after it is recorded, so by then this one would have been
+  const next = await startTeam()
+  await next.finish()
+  assert.equal((await mergeReady(next.projectId)).ok, true)
+  await recorded(next.projectId)
+  assert.equal(recordOf(t.projectId), undefined)
 })
 
 test('the counts survive a restart, and a team from before they were kept is counted from its plan and card', async () => {

@@ -2,7 +2,7 @@
 
 import type { Charter } from './charter'
 import type { CheckRun, DoneWhenCheck, LiveDiff } from './live'
-import { norm, type Risk } from './mergeReview'
+import { coversPath, globSegments, MAX_ENTRY, MAX_STEPS, norm, type Risk } from './mergeReview'
 
 export type FleetRole = 'lead' | 'worker' | 'reviewer'
 
@@ -163,10 +163,8 @@ export interface Overlap {
 }
 
 const MAX_ENTRIES = 50
-const MAX_ENTRY = 300
-/** tasks one forecast looks at, and the steps it spends matching globs (well under a second): both far beyond a real plan */
+/** tasks one forecast looks at, far beyond a real plan; together with MAX_STEPS some 1.3 s at the most */
 const MAX_TASKS = 200
-const MAX_STEPS = 10_000_000
 
 /**
  * Entries come from a model and are compared in the main process and on every card, so there is a
@@ -181,62 +179,6 @@ export const ignoredEntries = (files: string[]) => files.filter((f) => f.trim())
 const claimPath = (raw: string) => {
   const p = norm(norm(raw.trim()).replace(/\/{2,}/g, '/').replace(/^\//, ''))
   return p === '' || p === '.' ? '**' : p
-}
-
-/** A glob as `coversPath` takes it: a name of only stars is `**`, and one with no slash matches at any depth. */
-export function globSegments(glob: string): string[] {
-  const names = glob.split('/').map((n) => (/^\*{2,}$/.test(n) ? '**' : n.replace(/\*+/g, '*')))
-  if (names.length === 1) names.unshift('**')
-  return names.filter((n, i) => n !== '**' || names[i - 1] !== '**')
-}
-
-/** One name against one name: `*` is any run of characters, `?` any one. Only the last `*` is ever retried. */
-function nameMatches(glob: string, name: string, work: { left: number }): boolean {
-  let g = 0
-  let star = -1
-  let from = 0
-  for (let n = 0; n < name.length; ) {
-    work.left--
-    if (glob[g] === '*') {
-      star = g++
-      from = n
-    } else if (g < glob.length && (glob[g] === name[n] || glob[g] === '?')) {
-      g++
-      n++
-    } else if (star >= 0) {
-      g = star + 1
-      n = ++from
-    } else return false
-  }
-  while (glob[g] === '*') g++
-  return g === glob.length
-}
-
-/**
- * Does the glob match this path, or a folder it is in? What `covers` answers, without its regex:
- * that one backtracks, and a glob made for it can hold the app up for minutes. The same walk as
- * `nameMatches`, a folder at a time: only the last `**` is ever retried.
- */
-export function coversPath(glob: string[], path: string[], work: { left: number }): boolean {
-  let p = 0
-  let star = -1
-  let from = 0
-  for (let g = 0; g < glob.length; ) {
-    work.left--
-    const name = path[p]
-    if (glob[g] === '**') {
-      star = g++
-      from = p
-    } else if (name === undefined) return false
-    else if (nameMatches(glob[g] ?? '', name, work)) {
-      g++
-      p++
-    } else if (star >= 0) {
-      g = star + 1
-      p = ++from
-    } else return false
-  }
-  return true
 }
 
 /**

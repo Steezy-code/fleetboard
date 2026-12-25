@@ -2,8 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { findTask, guessTask } from '../../src/main/plan'
-import { covers, norm } from '../../src/shared/mergeReview'
-import { coversPath, forecast, globSegments, ignoredEntries, overlapLines, overlapNote, overlaps, planClaims, plannedOwns, withinLimits, type FleetMember, type FleetTask } from '../../src/shared/fleet'
+import { covers, coversPath, globSegments, norm } from '../../src/shared/mergeReview'
+import { forecast, ignoredEntries, overlapLines, overlapNote, overlaps, planClaims, plannedOwns, withinLimits, type FleetMember, type FleetTask } from '../../src/shared/fleet'
 
 const plan = (...titles: string[]): FleetTask[] => titles.map((title, i) => ({ id: `t${i + 1}x`, title, status: 'todo' }))
 
@@ -68,6 +68,7 @@ test('overlaps: separators are normalised everywhere, case only on Windows', () 
 test('overlaps: globs cover what they match, and "." is the whole repo', () => {
   assert.deepEqual(two(['src/**'], ['src/a/b.ts']), both('src/a/b.ts'))
   assert.deepEqual(two(['*.ts'], ['src/a.ts']), both('src/a.ts'))
+  assert.deepEqual(two(['src/**.ts'], ['src/a/b.ts']), both('src/a/b.ts'), 'at any depth')
   assert.deepEqual(two(['src/*.ts'], ['src/a.css']), [], 'not a file the glob matches')
   assert.deepEqual(two(['src/*.ts'], ['src/']), both('src/*.ts'))
   assert.deepEqual(two(['src/*.ts'], ['src/*.ts']), both('src/*.ts'))
@@ -165,41 +166,82 @@ test('overlaps: ordinary globs are matched however many wildcards they have, and
 
 const matches = (glob: string, file: string) => coversPath(globSegments(glob), file.split('/'), { left: Infinity })
 
-test('the glob matcher agrees with the merge review', () => {
-  const table = ['src/**', 'src/*.ts', '*.ts', 'src/*/b.ts', '**/b.ts', 'src/**/b.ts', 'src/?.ts', '**', 'src/a*', 'a?b', '*', '*/b', 'a/*', '**/a', 'packages/*/src/**/*.ts', 'src/**/*.test.*', '**/src/**', 'src/**/__tests__/**', '***z', '**a*z', '**/'.repeat(12) + 'zz', '*a*a*b']
-  const paths = ['src', 'src/a.ts', 'src/a/b.ts', 'src/a/c/b.ts', 'b.ts', 'src/a.css', 'x/src/a.ts', 'src/ab/x', 'a', 'a/b', 'axb', 'x/axb/y', 'src/*.ts', '*.ts', 'packages/x/src/y/z.ts', 'src/a/b.test.ts', 'p/src/a.ts', 'src/a/__tests__/b.ts', 'zz', 'a/b/zz', 'xaz', 'b/az', 'a/z', 'x/aab', 'aabz']
-  for (const g of table) for (const f of paths) assert.equal(matches(g, f), covers(f, g), `${g} on ${f}`)
-  // a fixed seed: the same pairs every run
+/** The regex the merge review used to make of an entry: what an entry means, and far too slow for one made to be. */
+const meant = (glob: string, file: string) =>
+  new RegExp(
+    `^${glob.includes('/') ? '' : '(?:.*/)?'}${glob
+      .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
+      .map((t) => (t === '**/' ? '(?:.*/)?' : t === '/**' ? '(?:/.*)?' : t === '**' ? '.*' : t === '*' ? '[^/]*' : t === '?' ? '[^/]' : t.replace(/[.+^${}()|[\]\\]/g, '\\$&')))
+      .join('')}(?:/.*)?$`
+  ).test(file)
+
+/** Random globs and paths, the same ones every run. */
+function* pairs(count: number, stars: number) {
   let seed = 38
   const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n
   const word = (chars: string) => of(1 + next(7), () => chars[next(chars.length)]).join('')
   const plain = (p: string) => norm(p) === p && !/^\/|\/\/|^\.?$/.test(p)
+  while (count > 0) {
+    const [g, f] = [word('ab/**.?'), word('aabb/*.')]
+    const n = g.replace(/[^*]/g, '').length
+    if (!n || n > stars || !plain(g) || !plain(f)) continue
+    count--
+    yield [g, f] as const
+  }
+}
+
+test('the glob matcher answers what an entry means', () => {
+  const table = ['src/**', 'src/*.ts', '*.ts', 'src/*/b.ts', '**/b.ts', 'src/**/b.ts', 'src/**.ts', '**.ts', 'src/?.ts', '**', 'src/a*', 'src/a**', 'a?b', '*', '*/b', 'a/*', '**/a', 'packages/*/src/**/*.ts', 'src/**/*.test.*', '**/src/**', 'src/**/__tests__/**', '***z', '**a*z', '**/'.repeat(4) + 'zz', '*a*a*b']
+  const paths = ['src', 'src/a.ts', 'src/a/b.ts', 'src/a/c/b.ts', 'b.ts', 'src/a.css', 'x/src/a.ts', 'src/ab/x', 'a', 'a/b', 'axb', 'x/axb/y', 'src/*.ts', '*.ts', 'packages/x/src/y/z.ts', 'src/a/b.test.ts', 'p/src/a.ts', 'src/a/__tests__/b.ts', 'zz', 'a/b/zz', 'xaz', 'b/az', 'a/z', 'x/aab', 'aabz']
+  for (const g of table)
+    for (const f of paths) {
+      assert.equal(matches(g, f), meant(g, f), `${g} on ${f}`)
+      assert.equal(covers(f, g), meant(g, f), `merge review: ${g} on ${f}`)
+    }
   let [ran, hits] = [0, 0]
-  while (ran < 600) {
-    const [g, f] = [word('ab/**.'), word('aabb/*.')]
-    const stars = g.replace(/[^*]/g, '').length
-    // the differences, below, are left out; so is what `covers` could be slow on
-    if (!stars || stars > 3 || /\*{3}|[^/]\*\*|\*\*[^/]/.test(g) || !plain(g) || !plain(f)) continue
+  for (const [g, f] of pairs(3000, 3)) {
+    // the differences, below, are left out
+    if (/\*{3}|[^/*]\*\*[^*]|\*\*\/\*\*$/.test(g)) continue
     ran++
-    const want = covers(f, g)
+    const want = meant(g, f)
     if (want) hits++
     assert.equal(matches(g, f), want, `${g} on ${f}`)
   }
-  assert.ok(hits > 50 && hits < 550, `both answers come up (${hits} of ${ran} match)`)
+  assert.ok(ran > 1000 && hits > ran / 12 && hits < ran - ran / 12, `both answers come up (${hits} of ${ran} match)`)
+})
+
+// What the user ruled out is held against a merge with this, so an entry must never come to cover less.
+test('the merge review covers what its regex did, stars inside a name included', () => {
+  for (const [g, f, want] of [
+    ['src/**.ts', 'src/a/b.ts', true],
+    ['src/gen**.ts', 'src/gen/a.ts', true],
+    ['src/gen**.ts', 'src/genx.ts', true],
+    ['src/gen**.ts', 'src/a/gen.ts', false],
+    ['gen**.ts', 'src/gen/x/a.ts', true],
+    ['a**b**c', 'axb/yc', true],
+    ['a**/b', 'ax/y/b', true],
+    ['a**b**c**d**e**f', 'a/b/c/d/e/f', true],
+    ['a**b**c**d**e**f', 'b/a/c', false]
+  ] as const)
+    assert.deepEqual([covers(f, g), meant(g, f)], [want, want], `${g} on ${f}`)
+  let more = 0
+  for (const [g, f] of pairs(20_000, 6)) {
+    // `****/b` also covered `ab` there, which nobody can have meant
+    if (/\*{4}\//.test(g)) continue
+    const [now, was] = [covers(f, g), meant(g, f)]
+    assert.ok(now || !was, `${g} on ${f}`)
+    if (now === was) continue
+    more++
+    // three stars or more are as good as two, so they may stand for no folder at all, and two `**` in a row are one
+    assert.match(g, /\*{3}|\*\*\/\*\*$/, `${g} on ${f}`)
+  }
+  assert.ok(more > 0)
 })
 
 test('where the glob matcher means to differ from the merge review', () => {
-  // [glob, path, here, merge review]
-  for (const [g, f, here, there] of [
-    ['a**b', 'a/b', false, true], // stars inside a name stay in that name, as in .gitignore
-    ['**a', 'b/xa', true, true],
-    ['x/a**', 'x/a/b', true, true],
-    ['***/b', 'b', true, false], // a name of only stars is **, so it may match no folder at all
-    ['a/**/**', 'a', true, false] // two ** in a row are one
-  ] as const) {
-    assert.equal(matches(g, f), here, `${g} on ${f}`)
-    assert.equal(covers(f, g), there, `merge review: ${g} on ${f}`)
-  }
+  // stars inside a name stay in that name, as in .gitignore; the merge review lets them cross folders
+  assert.deepEqual([matches('a**b', 'axb'), covers('axb', 'a**b')], [true, true])
+  assert.deepEqual([matches('a**b', 'a/b'), covers('a/b', 'a**b')], [false, true])
 })
 
 test('the Lead is told what was left out of the check', () => {

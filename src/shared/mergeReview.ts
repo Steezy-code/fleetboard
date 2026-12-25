@@ -61,14 +61,84 @@ const RISKS: { why: string; hit: (p: string) => boolean }[] = [
 /** git reports forward slashes; `owns` comes from an agent and may not. */
 export const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
 
-/** A glob as a regex: `*` and `?` stay inside one folder, `**` crosses folders. */
-const globRe = (o: string) =>
-  o
-    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
-    .map((t) =>
-      t === '**/' ? '(?:.*/)?' : t === '/**' ? '(?:/.*)?' : t === '**' ? '.*' : t === '*' ? '[^/]*' : t === '?' ? '[^/]' : t.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    )
-    .join('')
+/** The longest file claim that is compared: a claim is written by a model, and no real one comes near this. */
+export const MAX_ENTRY = 300
+/** The steps that comparing globs may take in one go: up to a second. Far beyond what real entries need. */
+export const MAX_STEPS = 10_000_000
+
+/**
+ * A glob as `coversPath` takes it: a name of only stars is `**`, one that starts with `**` is at any depth
+ * below (`src/**.ts` is `src/**\/*.ts`), and so is a glob with no slash.
+ */
+export function globSegments(glob: string): string[] {
+  const names = glob.replace(/(^|\/)\*{2,}(?=[^/*])/g, '$1**/*').split('/').map((n) => (/^\*{2,}$/.test(n) ? '**' : n.replace(/\*+/g, '*')))
+  if (names.length === 1) names.unshift('**')
+  return names.filter((n, i) => n !== '**' || names[i - 1] !== '**')
+}
+
+/** One name against one name: `*` is any run of characters, `?` any one. Only the last `*` is ever retried. */
+function nameMatches(glob: string, name: string, work: { left: number }): boolean {
+  let g = 0
+  let star = -1
+  let from = 0
+  for (let n = 0; n < name.length; ) {
+    if (work.left-- <= 0) return false
+    if (glob[g] === '*') {
+      star = g++
+      from = n
+    } else if (g < glob.length && (glob[g] === name[n] || glob[g] === '?')) {
+      g++
+      n++
+    } else if (star >= 0) {
+      g = star + 1
+      n = ++from
+    } else return false
+  }
+  while (glob[g] === '*') g++
+  return g === glob.length
+}
+
+/**
+ * Does the glob match this path, or a folder it is in? Not with a regex: that backtracks, and a glob
+ * made for it can hold the app up for minutes. The same walk as `nameMatches`, a folder at a time:
+ * only the last `**` is ever retried. With no work left the answer is no.
+ */
+export function coversPath(glob: string[], path: string[], work: { left: number }): boolean {
+  let p = 0
+  let star = -1
+  let from = 0
+  for (let g = 0; g < glob.length; ) {
+    if (work.left-- <= 0) return false
+    const name = path[p]
+    if (glob[g] === '**') {
+      star = g++
+      from = p
+    } else if (name === undefined) return false
+    else if (nameMatches(glob[g] ?? '', name, work)) {
+      g++
+      p++
+    } else if (star >= 0) {
+      g = star + 1
+      p = ++from
+    } else return false
+  }
+  return true
+}
+
+/**
+ * `**` after a part of a name crosses folders too (`a**b` covers `ab`, `axb` and `ax/yb`), which no one
+ * glob says: such an entry is any of these. The rest of one with more than four of them is not looked
+ * at, so that it covers more, never less.
+ */
+const readings = (o: string, more = 4): string[] => {
+  const at = /([^/*])\*{2,}(\/|(?=[^/*]))/.exec(o)
+  if (!at) return [o]
+  const [all, before, slash] = at
+  const head = o.slice(0, at.index) + before
+  if (!more) return [`${head}*`]
+  const tail = (slash ? '' : '*') + o.slice(at.index + all.length)
+  return [...readings(head + tail, more - 1), ...readings(`${head}*/**/${tail}`, more - 1)]
+}
 
 /**
  * Does one entry cover `f` (already `norm`ed)? A plain entry is the file itself or a folder holding
@@ -76,19 +146,21 @@ const globRe = (o: string) =>
  * the root when it has a slash, at any depth when it has none (`*.lock`), and a folder it matches
  * covers what is inside. Case is ignored: on Windows and macOS `Docs` and `docs` are one folder.
  */
-export const covers = (f: string, raw: string): boolean => {
+export const covers = (f: string, raw: string, work = { left: Infinity }): boolean => {
   // a leading slash anchors at the root, as in .gitignore, which an entry is anyway
   const o = norm(norm(raw).replace(/^\/+/, '')).toLowerCase()
   if (!o) return false
   const file = f.toLowerCase()
   if (!/[*?]/.test(o)) return file === o || file.startsWith(`${o}/`)
-  return new RegExp(`^${o.includes('/') ? '' : '(?:.*/)?'}${globRe(o)}(?:/.*)?$`).test(file)
+  // the root is the empty name before a first slash
+  const path = `/${file}`.split('/')
+  return readings(o.includes('/') ? `/${o}` : `**/${o}`).some((g) => coversPath(globSegments(g), path, work))
 }
 
 /** Is `file` inside one of `owns`? */
-export function ownedBy(file: string, owns: string[] | undefined): boolean {
+export function ownedBy(file: string, owns: string[] | undefined, work?: { left: number }): boolean {
   const f = norm(file)
-  return (owns ?? []).some((raw) => covers(f, raw))
+  return (owns ?? []).some((raw) => covers(f, raw, work))
 }
 
 /**
@@ -166,11 +238,13 @@ export function reviewReady(s: FleetState): MergeReview | null {
 
   // The lead's own worktree is where integration commits land, so anything it owns counts as granted
   // too; in a one-member team that is the whole diff.
-  const granted = [...crew.flatMap((m) => m.owns ?? []), ...(lead?.owns ?? [])]
-
+  // ponytail: claims are written by a model, so there is a limit to comparing them, and a file left uncompared counts as
+  // outside. Some 8,000 files against 100 globs reach it; compare folders before files should a real merge get there.
+  const granted = [...crew.flatMap((m) => m.owns ?? []), ...(lead?.owns ?? [])].filter((o) => o.length <= MAX_ENTRY)
+  const work = { left: MAX_STEPS }
   const flags: FileFlag[] = []
   for (const f of r.files) {
-    const outside = granted.length > 0 && !ownedBy(f, granted)
+    const outside = granted.length > 0 && !ownedBy(f, granted, work)
     const excluded = excludedBy(f, s.charter?.wontTouch, s.repoPrefix)
     const rule = RISKS.find((x) => x.hit(norm(f)))
     if (excluded || outside || rule) flags.push({ path: f, outside, ...(excluded ? { excluded } : {}), ...(rule ? { why: rule.why } : {}) })

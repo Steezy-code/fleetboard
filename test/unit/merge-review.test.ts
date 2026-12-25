@@ -265,6 +265,34 @@ test('ownedBy reads globs and a leading slash as an exclusion does, and * as eve
   assert.equal(ownedBy('docs/a.md', ['src/**']), false)
 })
 
+// Whoever writes an entry (a worker its own claims, a model the exclusions) must not be able to hold the app up with it.
+test('an entry made to be slow to match is not', () => {
+  const file = `${'a/'.repeat(40)}${'a'.repeat(100)}`
+  for (const [entry, covered] of [
+    ['**/'.repeat(8) + 'zz', false],
+    [`${'*a'.repeat(6)}b`, false],
+    ['b' + 'a**'.repeat(8) + 'b', false],
+    // of so many `**` inside names only the first four are looked at, so that an exclusion covers too much rather than too little
+    ['a**'.repeat(8) + 'b', true]
+  ] as const) {
+    const from = performance.now()
+    assert.equal(ownedBy(file, [entry]), covered, entry)
+    assert.equal(excludedBy(file, [entry]), covered ? entry : null, entry)
+    const ms = Math.round(performance.now() - from)
+    assert.ok(ms < 500, `${entry} took ${ms} ms`)
+  }
+})
+
+test('a review of very many claims ends, and what it could not compare counts as outside them', () => {
+  const owns = Array.from({ length: 200 }, (_, i) => `*${'a'.repeat(140)}b${i}`)
+  const files = Array.from({ length: 300 }, (_, i) => `${'a'.repeat(280)}${i}`)
+  const from = performance.now()
+  const r = reviewReady(fleet([member({ id: 'w1', name: 'Nadia', owns: [...owns, 'docs', '*.md', 'x'.repeat(1_000_000) + '*'] })], { files: ['docs/a.txt', 'a.md', ...files, 'docs/b.txt', 'b.md'] }))!
+  const ms = Math.round(performance.now() - from)
+  assert.ok(ms < 3000, `it took ${ms} ms`)
+  assert.deepEqual(['docs/a.txt', 'a.md', 'docs/b.txt', 'b.md'].map((p) => r.flags.some((x) => x.path === p && x.outside)), [false, false, false, true], 'a plain folder is always compared')
+})
+
 test('an excluded file is flagged with its exclusion and blocks the review', () => {
   // the worker owns src, so the file is inside its scope and is not sensitive: the exclusion alone has to raise it
   const s = fleet([member({ id: 'w1', name: 'Nadia', owns: ['src'], doneWhen: 'ok', report: 'ok' })], { files: ['src/main/a.ts', 'src/renderer/src/App.tsx'] }, ['src/renderer/'])

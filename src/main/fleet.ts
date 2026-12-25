@@ -1301,7 +1301,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       return text(`Team:\n${lines.join('\n')}\n\nPlan:\n${plan.join('\n') || '(none)'}`)
     }
     case 'fleet_finish': {
-      const cards = (m.cards ?? (s.ready ? 1 : 0)) + 1
+      // a team from before these were counted has its card to count from, asked before this call makes its own
+      m.cards ??= s.ready ? 1 : 0
       const verified = a.verified ? String(a.verified).slice(0, 200) : undefined
       if (!m.branch) {
         s.ready = { leadId: m.id, branch: '', summary: String(a.summary), commits: 0, files: [], at: Date.now(), ...(verified ? { verified } : {}) }
@@ -1329,7 +1330,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
         s.ready.evidence = { command: s.check.command, run: { ...observed } }
       }
-      m.cards = cards
+      m.cards++
       m.status = 'reported'
       changed(s)
       ctx.emit('fleet:ready', s.ready)
