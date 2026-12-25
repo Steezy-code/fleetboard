@@ -389,10 +389,21 @@ const LFS_POINTER = /^\+oid sha256:\w{64}/m
  * `*.ts filter=lfs`, which the team's own branch can add) or a stray NUL is enough.
  * The name it had counts too: text renamed to `k.png` is still text. A deleted file adds nothing to look for.
  */
-export const unread = (f: PatchFile): boolean => (!!f.binary || LFS_POINTER.test(f.patch ?? '')) && [f.path, f.from ?? f.path].some((p) => !NOT_TEXT.test(p)) && !deletes(splitPatch(f.patch ?? '')[0])
+const unread = (f: PatchFile): boolean => (!!f.binary || LFS_POINTER.test(f.patch ?? '')) && [f.path, f.from ?? f.path].some((p) => !NOT_TEXT.test(p)) && !deletes(splitPatch(f.patch ?? '')[0])
 
-/** Said under "Worth a look", so that no rows never reads as "nothing found" when nobody could look. */
+/** Said under "Worth a look" where git gave no patch at all, so that no rows never reads as "nothing found" when nobody could look. */
 export const RISKS_PARTIAL = 'The diff could not be read in full, so secrets and skipped tests were not looked for.'
+
+/** The same for single files: everything else was looked through. */
+export const notRead = (files: PatchFile[]): string[] => {
+  const names = [...new Set(files.filter(unread).map((f) => f.path))]
+  const rest = names.length > 5 ? ` and ${names.length - 5} more` : ''
+  return names.length ? [`Not read, because git gives no text for ${names.length > 1 ? 'them' : 'it'}: ${names.slice(0, 5).join(', ')}${rest}.`] : []
+}
+
+/** What a Ready card says was not looked at. One from an older version does not say, and nobody looked; one without a branch has no changes. */
+export const notLookedAt = (r: Pick<FleetReady, 'branch' | 'risksUnread'>): string[] =>
+  r.risksUnread ?? (r.branch ? ['This card is from an older version, which did not look through the changes.'] : [])
 
 /** The card folds a long list: a secret must not be behind the fold. */
 export const secretsFirst = (risks: Risk[]): Risk[] => [...risks].sort((a, b) => Number(b.flag === 'secrets-like') - Number(a.flag === 'secrets-like'))

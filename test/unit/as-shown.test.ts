@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { emptyFleet } from '../../src/shared/fleet'
-import { reviewReady } from '../../src/shared/mergeReview'
+import { reviewReady, RISKS_PARTIAL } from '../../src/shared/mergeReview'
 import type { SoloPreview } from '../../src/shared/types'
 import { ipcMain } from '../support/electron-stub'
 
@@ -651,11 +651,11 @@ test('changes that are longer than what is shown say so in their last line', asy
   commit(crew.top, 'more', { 'app/b.ts': `${'x'.repeat(99)}\n`.repeat(5000) })
   await crew.finish()
   assert.ok((await crew.diff()).endsWith(last))
-  assert.deepEqual([crew.ready().risks, crew.ready().risksPartial], [[], false], 'read whole, though not shown whole')
+  assert.deepEqual([crew.ready().risks, crew.ready().risksUnread], [[], []], 'read whole, though not shown whole')
   // past what is read for the card: it must not look as if there were nothing to say
   commit(crew.top, 'huge', { 'app/c.ts': `${'x'.repeat(99)}\n`.repeat(170_000) })
   await crew.finish()
-  assert.equal(crew.ready().risksPartial, true)
+  assert.deepEqual(crew.ready().risksUnread, [RISKS_PARTIAL])
   assert.match(await ipcMain.invoke('fleet:diff', crew.id, 'app/a.ts'), /\n-a\n\+b$/)
   g(crew.top, 'reset', '-q', '--hard', 'HEAD~2')
 })

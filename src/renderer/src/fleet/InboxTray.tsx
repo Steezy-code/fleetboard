@@ -7,11 +7,11 @@ import { useApp } from '../state/store'
 import { ASK_COPY } from '@shared/approvals'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
-import { RISKS_PARTIAL, secretsFirst, shownName, verificationOf } from '@shared/mergeReview'
+import { notLookedAt, shownName, verificationOf } from '@shared/mergeReview'
 import { ArrowUpRight, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CircleX, ClipboardCheck, Maximize2, MessageCircleQuestion, MessageSquareText, Minus, OctagonAlert, ShieldAlert, ShieldQuestion, TerminalSquare, TriangleAlert, X } from 'lucide-react'
 import { Fragment } from 'react'
 import { removeRule } from './teamRules'
-import type { MergeReview, Risk } from '@shared/mergeReview'
+import type { MergeReview } from '@shared/mergeReview'
 import { decisionsOf, withheldLine } from '@shared/live'
 import { billed, type Spent } from '@shared/spend'
 import { agentColor } from '../engine/consoles'
@@ -19,6 +19,7 @@ import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
 import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
+import { MAX_FLAGS, WorthALook } from './WorthALook'
 import { ago, cycleFront, frontItem, headOf, openConsole, readyBlocked, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
 // The Inbox, docked on top of the command bar: the front item in full, the rest a click (or Ctrl+I)
@@ -220,9 +221,6 @@ function readyMeta(i: Extract<InboxItem, { kind: 'ready' }>) {
 /** 1.2M, 48k, 900 — a size, not an exact count; the point is which member was expensive. */
 const tokens = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`)
 
-/** enough to see the shape of it; the rest is a count, and the diff is a click away */
-const MAX_FLAGS = 4
-
 function Review({ review, spend }: { review: MergeReview | null; spend: Record<string, Spent | null> }) {
   if (!review) return null
   const { claims, flags } = review
@@ -270,33 +268,6 @@ function Review({ review, spend }: { review: MergeReview | null; spend: Record<s
             {rest} more file{rest === 1 ? '' : 's'} worth a look
           </span>
         </div>
-      )}
-    </div>
-  )
-}
-
-/** What the diff itself says deserves a second look; each row opens that file's diff. Informs, never blocks. */
-function WorthALook({ risks: all, partial }: { risks: Risk[]; partial?: boolean }) {
-  if (!all.length && !partial) return null
-  const risks = secretsFirst(all)
-  const row = (r: Risk) => (
-    <button key={`${r.file} ${r.flag}`} className="it-claim risk it-risk" title={`See what changed in ${shownName(r.file)}`} onClick={() => useApp.getState().openPanel('fleetDiff', { file: r.file })}>
-      <ShieldAlert size={12} />
-      <span className="it-claim-what mono">{shownName(r.file)}</span>
-      <span className="it-claim-ev it-claim-why">{shownName(r.why)}</span>
-    </button>
-  )
-  const rest = risks.slice(MAX_FLAGS)
-  return (
-    <div className="it-review">
-      <span className="it-meta">Worth a look</span>
-      {partial && <div className="it-note">{RISKS_PARTIAL}</div>}
-      {risks.slice(0, MAX_FLAGS).map(row)}
-      {rest.length > 0 && (
-        <details>
-          <summary className="it-meta">{rest.length} more</summary>
-          {rest.map(row)}
-        </details>
       )}
     </div>
   )
@@ -388,7 +359,7 @@ export function Body({ item }: { item: InboxItem }) {
           ) : (
             <div className="it-summary">{lines.join(' ')}</div>
           )}
-          <WorthALook risks={r.risks ?? []} partial={r.risksPartial} />
+          <WorthALook risks={r.risks ?? []} unread={notLookedAt(r)} open={(x) => () => useApp.getState().openPanel('fleetDiff', { file: x.file })} />
           {shown.length > 0 && (
             <div className="it-ctx it-files">
               {shown.map((f) => (

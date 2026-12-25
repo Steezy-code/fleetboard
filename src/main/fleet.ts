@@ -7,7 +7,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy, patchFiles, riskFlags, unread, type Risk } from '@shared/mergeReview'
+import { excludedBy, notRead, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor, tuneArgs } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -798,20 +798,20 @@ const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/'
 /**
  * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
  * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
- * per-file counts already on the card still raise what they can, and `risksPartial` has the card say so.
+ * per-file counts already on the card still raise what they can. `risksUnread` has the card say what was not looked at.
  */
-export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksPartial: boolean }> {
+export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksUnread: string[] }> {
   // reading a patch holds up the main process, a few seconds for tens of megabytes: past this, say it was not read
   const patch = (...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
   const all = await patch(`${base}..${head}`)
-  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksPartial: true }
+  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksUnread: [RISKS_PARTIAL] }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
   if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
     const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
     if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
   }
-  return { risks: riskFlags(files), risksPartial: files.some(unread) }
+  return { risks: riskFlags(files), risksUnread: notRead(files) }
 }
 
 /**
@@ -1358,11 +1358,11 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const commits = Number(count.out) || 0
         const files = names.out.split('\0').filter(Boolean)
         const stat = numstat(lines.out)
-        const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
+        const { risks, risksUnread } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         // discarded or merged while git was asked: a card would offer to merge work the user is done with
         if (gone()) return fail(LEFT)
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksUnread, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
         // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
         void endUpload(m.cwd)
       }

@@ -12,6 +12,7 @@ process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_CONFIG_GLOBAL = path.join(process.env.FLEETBOARD_HOME, 'none')
 const { shownDiff, readyRisks } = await import('../../src/main/fleet')
+const { RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-repo-'))
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -45,8 +46,8 @@ test('the flags come from the commits the card describes', async () => {
   fs.rmSync(path.join(repo, 'test/gone.test.ts'))
   put('src/é.ts', `x\n${secret}\n`)
   const head = commit()
-  const { risks, risksPartial } = await readyRisks(repo, base, head, [])
-  assert.equal(risksPartial, false)
+  const { risks, risksUnread } = await readyRisks(repo, base, head, [])
+  assert.deepEqual(risksUnread, [])
   assert.deepEqual(
     risks.map((r) => [r.flag, r.file]),
     [
@@ -87,10 +88,10 @@ test('a script in the middle of a long package.json is seen for what it is', asy
 })
 
 test('when git cannot give the patch, the counts still raise what they can and the card is told', async () => {
-  const { risks, risksPartial } = await readyRisks(repo, 'no-such-commit', 'HEAD', [{ path: 'src/a.ts', add: 0, del: 201 }])
+  const { risks, risksUnread } = await readyRisks(repo, 'no-such-commit', 'HEAD', [{ path: 'src/a.ts', add: 0, del: 201 }])
   assert.deepEqual(risks.map((r) => [r.flag, r.file]), [['large-deletion', 'src/a.ts']])
-  assert.equal(risksPartial, true)
-  assert.equal((await readyRisks(repo, 'no-such-commit', 'HEAD', [])).risksPartial, true, 'with nothing to flag too')
+  assert.deepEqual(risksUnread, [RISKS_PARTIAL])
+  assert.deepEqual((await readyRisks(repo, 'no-such-commit', 'HEAD', [])).risksUnread, [RISKS_PARTIAL], 'with nothing to flag too')
 })
 
 test('a diff git cannot make says so, and is not an empty one', async () => {
@@ -119,16 +120,29 @@ test('moving a file away from where it counted is flagged; moving a test to anot
   assert.match(await shownDiff(repo, `${from}..${head}`, 'test/a.test.ts'), /-first/)
 })
 
-test('a source file git is told not to diff makes the review partial; a picture does not', async () => {
+/** the sentence for files that git gave no text for */
+const unread = (...names: string[]) => [`Not read, because git gives no text for ${names.length > 1 ? 'them' : 'it'}: ${names.join(', ')}.`]
+
+// the card said that secrets were not looked for, right above the one it had found
+test('a file that was not read is named, and a secret in another one is found all the same', async () => {
+  const from = sh('rev-parse', 'HEAD')
+  fs.writeFileSync(path.join(repo, 'data.bin'), Buffer.from([0, 1, 2, 0]))
+  put('src/found.ts', `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n`)
+  const { risks, risksUnread } = await readyRisks(repo, from, commit(), [])
+  assert.deepEqual(risks.map((r) => [r.flag, r.file]), [['secrets-like', 'src/found.ts']])
+  assert.deepEqual(risksUnread, unread('data.bin'))
+})
+
+test('a source file git is told not to diff is one that was not read; a picture is not', async () => {
   let from = sh('rev-parse', 'HEAD')
   fs.writeFileSync(path.join(repo, 'pic.png'), Buffer.from([0, 1, 2, 0]))
-  assert.equal((await readyRisks(repo, from, commit(), [])).risksPartial, false, 'a picture is no text anybody missed')
+  assert.deepEqual((await readyRisks(repo, from, commit(), [])).risksUnread, [], 'a picture is no text anybody missed')
 
   from = sh('rev-parse', 'HEAD')
   put('.gitattributes', '*.ts -diff\npackage.json -diff\n')
   put('src/key.ts', `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n`)
   const hidden = await readyRisks(repo, from, commit(), [])
-  assert.deepEqual(hidden, { risks: [], risksPartial: true })
+  assert.deepEqual(hidden, { risks: [], risksUnread: unread('src/key.ts') })
 
   from = sh('rev-parse', 'HEAD')
   put('package.json', manifest('false', 10))
@@ -137,25 +151,25 @@ test('a source file git is told not to diff makes the review partial; a picture 
 
   from = sh('rev-parse', 'HEAD')
   fs.rmSync(path.join(repo, 'src/key.ts'))
-  assert.equal((await readyRisks(repo, from, commit(), [])).risksPartial, false, 'a deletion adds nothing to look for')
+  assert.deepEqual((await readyRisks(repo, from, commit(), [])).risksUnread, [], 'a deletion adds nothing to look for')
 })
 
-test('a file in Git LFS makes the review partial, new or changed: only a pointer to it is in the commit', async () => {
+test('a file in Git LFS was not read, new or changed: only a pointer to it is in the commit', async () => {
   const pointer = (c: string) => `version https://git-lfs.github.com/spec/v1\noid sha256:${c.repeat(64)}\nsize 61\n`
-  const partial = async (from: string) => (await readyRisks(repo, from, commit(), [])).risksPartial
+  const missed = async (from: string) => (await readyRisks(repo, from, commit(), [])).risksUnread
   let from = sh('rev-parse', 'HEAD')
   put('data/lfs.csv', pointer('a'))
-  assert.equal(await partial(from), true)
+  assert.deepEqual(await missed(from), unread('data/lfs.csv'))
   // the first line of the pointer is not among the changed ones now
   from = sh('rev-parse', 'HEAD')
   put('data/lfs.csv', pointer('b'))
-  assert.equal(await partial(from), true)
+  assert.deepEqual(await missed(from), unread('data/lfs.csv'))
   from = sh('rev-parse', 'HEAD')
   put('data/lfs.csv', 'text again\n')
-  assert.equal(await partial(from), false, 'its lines are in the commit now')
+  assert.deepEqual(await missed(from), [], 'its lines are in the commit now')
   from = sh('rev-parse', 'HEAD')
   put('big.png', pointer('c'))
-  assert.equal(await partial(from), false, 'a picture is no text anybody missed')
+  assert.deepEqual(await missed(from), [], 'a picture is no text anybody missed')
 })
 
 const CUT = '\n\\ The changes go on after this. The rest is not shown here.'
@@ -167,7 +181,7 @@ test('a patch too big to read is said to be, and View diff says where it stops',
   for (const lines of [170_000, 6_000]) {
     put('data/big.txt', `${line}\n`.repeat(lines))
     const head = commit()
-    assert.equal((await readyRisks(repo, from, head, [])).risksPartial, lines === 170_000)
+    assert.deepEqual((await readyRisks(repo, from, head, [])).risksUnread, lines === 170_000 ? [RISKS_PARTIAL] : [])
     for (const file of [undefined, 'data/big.txt']) {
       const shown = await shownDiff(repo, `${from}..${head}`, file)
       assert.ok(shown.endsWith(`\n+${line}${CUT}`), `${lines} lines: cut after a whole line, and said`)
@@ -178,7 +192,7 @@ test('a patch too big to read is said to be, and View diff says where it stops',
   assert.ok(!(await shownDiff(repo, `${from}..${commit()}`)).includes('not shown here'), 'one shown whole says nothing')
 })
 
-test('a text file renamed to a name git is told not to diff, or one that may hold text, makes the review partial', async () => {
+test('a text file renamed to a name git is told not to diff, or one that may hold text, was not read', async () => {
   put('.gitattributes', '*.png -diff\n*.db -diff\n')
   put('src/k.ts', 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n'.repeat(9))
   let from = commit()
@@ -187,10 +201,10 @@ test('a text file renamed to a name git is told not to diff, or one that may hol
   fs.appendFileSync(path.join(repo, 'src/k.png'), key)
   let head = commit()
   assert.match(await shownDiff(repo, `${from}..${head}`), /rename from src\/k\.ts/, 'git sees a rename')
-  assert.equal((await readyRisks(repo, from, head, [])).risksPartial, true)
+  assert.deepEqual((await readyRisks(repo, from, head, [])).risksUnread, unread('src/k.png'))
 
   from = head
   put('creds.db', key)
   head = commit()
-  assert.equal((await readyRisks(repo, from, head, [])).risksPartial, true)
+  assert.deepEqual((await readyRisks(repo, from, head, [])).risksUnread, unread('creds.db'))
 })
