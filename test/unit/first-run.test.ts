@@ -8,11 +8,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { ideasFrom, parseTodo, testsIn } from '../../src/main/starter'
 import { agentById } from '../../src/shared/agents'
 
 const { agentTrouble, foundLine, readinessOf } = await import('@/chrome/readiness')
-const { whatCanThisDo } = await import('@/chrome/EmptyBoard')
+const { EmptyBoard, openTerminal, whatCanThisDo } = await import('@/chrome/EmptyBoard')
 const { useApp } = await import('@/state/store')
 const { useHelm } = await import('@/voice/helm/helm')
 
@@ -64,6 +66,48 @@ test('empty board: none installed, one that does not run, and another one instal
   assert.deepEqual(says(agentTrouble([broken('gemini'), broken('claude')], 'gemini')), ['broken', 'gemini'], 'the one the bar starts comes first')
   assert.deepEqual(says(agentTrouble([absent('claude'), broken('codex')], 'claude')), ['broken', 'codex'])
   assert.deepEqual(says(agentTrouble([absent('claude'), broken('gemini'), works('codex')], 'claude')), ['other', 'claude', 'codex'])
+})
+
+test('empty board: a terminal takes the place of Start only while the agent the bar starts does not run', () => {
+  const button = (agents: object[], bar: string) => {
+    // server rendering reads the store's initial state
+    const s = useApp.getInitialState()
+    Object.assign(s, { agents, settings: { ...s.settings, defaultAgent: bar } })
+    return /Open a terminal|Start [^<]+(?=<)/.exec(renderToStaticMarkup(createElement(EmptyBoard)))?.[0]
+  }
+  assert.equal(button([], 'claude'), 'Start Claude Code', 'the app still looks')
+  assert.equal(button([works('claude'), absent('codex')], 'claude'), 'Start Claude Code')
+  assert.equal(button([works('claude'), broken('codex')], 'claude'), 'Start Claude Code', 'a second one that is broken only shows its card')
+  assert.equal(button([absent('claude'), absent('codex')], 'claude'), 'Open a terminal', 'none is installed')
+  assert.equal(button([absent('claude'), works('codex')], 'claude'), 'Open a terminal', 'another one is')
+  assert.equal(button([broken('claude'), works('codex')], 'claude'), 'Open a terminal')
+  assert.equal(button([absent('claude'), broken('codex')], 'claude'), 'Open a terminal', 'the card is about the second one, and the bar’s own is missing')
+})
+
+test('the install line is typed in the new terminal once it waits, never behind the user’s own text, and nothing waits for a closed one', async (t) => {
+  // the camera and the keyboard go to the new tile a moment later, and there is no page here
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const install = 'npm i -g a-cli'
+  const board = (nodes: object[]) =>
+    useApp.setState({ project: { schema: 1, id: 'p', name: 'p', path: '/p', activeWorkspaceId: 'w', workspaces: [{ id: 'w', name: 'w', nodes, groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 } }], lastOpened: 0, extras: {} } as never })
+  const open = async (typed: boolean, close = false) => {
+    ipc.reset()
+    ipc.handle('pty:info', () => ({ typed }))
+    board([])
+    openTerminal(install)
+    const { id } = useApp.getState().project!.workspaces[0]!.nodes[0]!
+    const now = (status: string) => useApp.setState((s) => ({ statuses: { ...s.statuses, [id]: status as never } }))
+    now('starting')
+    if (close) board([])
+    now('idle')
+    now('working')
+    now('idle')
+    await new Promise((r) => setImmediate(r))
+    return { asked: ipc.callsTo('pty:info').length, typed: ipc.sent.filter((c) => c.channel === 'pty:paste').map((c) => c.args.slice(1)) }
+  }
+  assert.deepEqual(await open(false), { asked: 1, typed: [[install, false]] }, 'once, and without Enter')
+  assert.deepEqual(await open(true), { asked: 1, typed: [] })
+  assert.deepEqual(await open(false, true), { asked: 0, typed: [] })
 })
 
 test('Check again says what it found', () => {

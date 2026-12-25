@@ -3,7 +3,7 @@ import { CircleAlert, RefreshCw } from 'lucide-react'
 import type { SessionSummary, Workspace } from '@shared/types'
 import { readOnlyAgent } from '@shared/agents'
 import { errorText, request } from '../lib/api'
-import { useApp } from '../state/store'
+import { allConsoles, useApp } from '../state/store'
 import { agentLabel, sendToConsole } from '../engine/consoles'
 import { draftInBar, startOne } from '../voice/bar'
 import { askHelm, showHelm, useHelm } from '../voice/helm/helm'
@@ -11,7 +11,7 @@ import { useThread } from '../voice/thread'
 import { sameFolder } from '../workbench/paths'
 import { useGoalIdeas } from './goalIdeas'
 import { Hint } from './Home'
-import { agentTrouble, foundLine, type Trouble } from './readiness'
+import { agentTrouble, barStarts, foundLine, type Trouble } from './readiness'
 
 export const isEmpty = (ws: Workspace) => !ws.nodes.length && !ws.groups.length && !ws.ink.length
 
@@ -38,22 +38,25 @@ export async function whatCanThisDo() {
 }
 
 /** A plain shell. The install line is typed in it once it waits for input, and only typed: Enter is the user's. */
-function openTerminal(install?: string) {
+export function openTerminal(install?: string) {
   const id = startOne(undefined, true, 'shell')
   if (!id || !install) return
   const stop = useApp.subscribe(({ statuses }) => {
     const status = statuses[id]
-    if (!status || status === 'starting' || status === 'working') return
+    const gone = !allConsoles().some((c) => c.id === id)
+    if (!gone && (!status || status === 'starting' || status === 'working')) return
     stop()
-    if (status === 'idle') sendToConsole(id, install, false)
+    if (gone || status !== 'idle') return
+    // behind words of the user's own it would be one line with them
+    request('pty:info', id).then((info) => info && !info.typed && sendToConsole(id, install, false), () => {})
   })
 }
 
 /**
  * An empty board offers three things: up to three rows (the last conversation had in this folder, then goals
  * taken from the repo for the bar), a conversation with the agent that the bar starts, and an answer to "What
- * can this do?". While an agent is missing or does not run, a card says so, and the second is a plain
- * terminal to put that right in.
+ * can this do?". While an agent is missing or does not run, a card says so; where it is the one that the bar
+ * starts, the second is a plain terminal to put that right in.
  */
 export function EmptyBoard() {
   const app = useApp.getState()
@@ -97,7 +100,7 @@ export function EmptyBoard() {
         </div>
       )}
       <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
-        {trouble ? (
+        {!barStarts(agents, bar) ? (
           <button className="btn" title={`A plain terminal in this folder${install ? ', with the install line typed for you to run' : ''}`} onClick={() => openTerminal(install)}>
             Open a terminal
           </button>

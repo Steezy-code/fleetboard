@@ -388,7 +388,7 @@ export class PtyManager {
   }
 
   private info(s: Session): PtyInfo {
-    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt, ending: s.ending }
+    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, typed: s.tracker.lastInput > 0, doubt: s.doubt, ending: s.ending }
   }
 
   write(id: string, data: string) {

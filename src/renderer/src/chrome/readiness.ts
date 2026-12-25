@@ -47,6 +47,12 @@ export type Trouble =
 const def = (id: string) => agentById(id)!
 const runs = (a: AgentAvailability | undefined) => !!a?.path && !a.problem
 
+/** Whether the bar can start its agent, as far as the app knows: it may still look, and it does not look for one of the user's own. */
+export function barStarts(agents: AgentAvailability[], bar: string): boolean {
+  const own = agents.find((a) => a.id === bar)
+  return !own || runs(own)
+}
+
 /** `agents`: what agent detection said, empty while it has not. `bar`: the agent that the command bar starts. */
 export function agentTrouble(agents: AgentAvailability[], bar: string): Trouble | null {
   // an agent of the user's own (customAgents) is not among those that are looked for

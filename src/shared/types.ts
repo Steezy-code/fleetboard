@@ -296,6 +296,8 @@ export interface PtyInfo {
   sessionId?: string
   /** started with its auto-approval flag, which it keeps whatever the setting says later */
   autoApproves: boolean
+  /** something was typed, pasted or dropped in it, by the user or by the app */
+  typed: boolean
   /** paused, but still on its way, only in part or not for sure */
   doubt?: import('./stop').Doubt
   /** closed, and still running until its turn to be ended comes; false: it could not be ended. No tile shows it any more */

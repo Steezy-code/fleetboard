@@ -145,7 +145,19 @@ test('without an agent the board gives the install line, leaves it to the user t
     assert.equal(fs.readFileSync(asked, 'utf8').trim(), INSTALL)
     await app.eval((id) => (window as any).__fleetboard.killConsoles([id], { confirm: false }), shell!.id)
 
+    // someone who types before the shell is ready keeps their own line
     await app.waitFor(() => note(app), { label: 'the empty board again' })
+    await app.click('.empty-board button', 'Open a terminal')
+    await app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.xterm')), { label: 'the keyboard is in the second one' })
+    const own = await app.eval(() => (window as any).__fleetboard.activeWs().nodes[0].id as string)
+    await app.press('x', 'KeyX', 88)
+    await app.waitStatus(own, 'idle')
+    await new Promise((r) => setTimeout(r, 1500))
+    const line = await app.invoke<string>('pty:tail', own, 2000)
+    assert.ok(/x\s*$/.test(line) && !line.includes(INSTALL), line)
+    await app.eval((id) => (window as any).__fleetboard.killConsoles([id], { confirm: false }), own)
+
+    await app.waitFor(() => note(app), { label: 'the empty board once more' })
     await app.click('.empty-board button', 'Check again')
     await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.startsWith('Still none found.')), { label: 'what it found' })
     install(makeSandbox(), sb)
@@ -160,8 +172,10 @@ test('without an agent the board gives the install line, leaves it to the user t
 
 test('an agent that is installed and does not run is named, with what it said', async () => {
   const sb = makeSandbox()
-  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'node_modules', 'fake-claude', 'cli.mjs'), `console.error("Error: Cannot find module 'yoga.wasm'"); process.exit(1)\n`)
-  else fs.writeFileSync(path.join(sb.bin, 'claude'), `#!/bin/sh\necho "Error: Cannot find module 'yoga.wasm'" >&2\nexit 1\n`)
+  const win = process.platform === 'win32'
+  const cli = win ? path.join(sb.bin, 'node_modules', 'fake-claude', 'cli.mjs') : path.join(sb.bin, 'claude')
+  const good = fs.readFileSync(cli)
+  fs.writeFileSync(cli, win ? `console.error("Error: Cannot find module 'yoga.wasm'"); process.exit(1)\n` : `#!/bin/sh\necho "Error: Cannot find module 'yoga.wasm'" >&2\nexit 1\n`)
   const app = await App.launch({ sandbox: sb })
   try {
     const row = await app.waitFor(async () => (await app.texts('.ar-row')).find((t) => t.startsWith('Claude Code') && !/Looking/.test(t)), { label: 'Claude Code row' })
@@ -177,6 +191,13 @@ test('an agent that is installed and does not run is named, with what it said', 
     await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
     await app.click('.empty-board button', 'Check again')
     await app.waitFor(async () => (await app.texts('.toast')).includes('Found Claude Code, but it does not run.'), { label: 'what it found' })
+    // the one the bar starts is put right, and a second one is broken: that one has the card, and Start is back
+    fs.writeFileSync(cli, good)
+    fs.writeFileSync(path.join(sb.bin, win ? 'gemini.cmd' : 'gemini'), win ? '@echo Error: no node 1>&2\r\n@exit /b 1\r\n' : '#!/bin/sh\necho "Error: no node" >&2\nexit 1\n', { mode: 0o755 })
+    await app.click('.empty-board button', 'Check again')
+    await app.waitFor(async () => (await note(app))?.startsWith('Gemini CLI is installed, but it does not run: Error: no node. '), { label: 'the second one' })
+    assert.deepEqual(await offers(app), ['Copy', 'Check again', ...GOALS, 'Start Claude Code', 'What can this do?'])
+    await look(app, 'broken-second')
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()
