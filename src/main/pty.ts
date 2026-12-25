@@ -295,7 +295,7 @@ export class PtyManager {
     // node-pty would escape the quotes of a cmd.exe line in a way cmd does not read; a string goes in as it is
     // ponytail: on Windows a start that fails here still keeps its reader thread (releaseReader): node-pty throws
     // and hands back nothing to release it by. A folder that is gone was caught above; what is left is rare: a
-    // file that is no program, a command line that is too long, a share that does not answer
+    // file that is no program, a share that does not answer
     const proc = pty.spawn(start.file, start.line ?? start.args, {
       name: 'xterm-256color',
       cols: Math.max(20, req.cols | 0),
