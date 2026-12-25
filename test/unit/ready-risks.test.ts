@@ -12,7 +12,7 @@ process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_CONFIG_GLOBAL = path.join(process.env.FLEETBOARD_HOME, 'none')
 const { shownDiff, readyRisks } = await import('../../src/main/fleet')
-const { RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
+const { COMMITS_UNREAD, RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-repo-'))
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -133,6 +133,43 @@ test('a file that was not read is named, and a secret in another one is found al
   assert.deepEqual(risksUnread, unread('data.bin'))
 })
 
+// a merge brings in every commit, and a push sends every one
+test('a secret that a later commit took out again is still in the history, and that is said with the commit', async () => {
+  const key = (n: number) => 'AKIA' + `A1B${n}`.repeat(4)
+  const from = sh('rev-parse', 'HEAD')
+  put('src/pay.ts', `const k = "${key(3)}"\nexport {}\n`)
+  put('tmp.bin', '\0')
+  const added = commit()
+  put('src/pay.ts', 'const k = process.env.KEY\nexport {}\n')
+  fs.rmSync(path.join(repo, 'tmp.bin'))
+  const head = commit()
+  const { risks, risksUnread } = await readyRisks(repo, from, head, [])
+  assert.deepEqual(risks, [{ flag: 'secrets-in-history', file: 'src/pay.ts', why: `what looks like an AWS key was taken out again, but stays in the history (commit ${added.slice(0, 7)})`, commit: added }])
+  assert.deepEqual(risksUnread, unread('tmp.bin'), 'nor could one be read that is gone again')
+  assert.match(await shownDiff(repo, `${added}~1..${added}`, 'src/pay.ts'), /AKIA/, 'its row has something to show')
+
+  // one that is in the files is said once
+  put('src/pay.ts', `const k = "${key(4)}"\nexport {}\n`)
+  const other = commit()
+  put('src/pay.ts', `// moved down\nconst k = "${key(4)}"\nexport {}\n`)
+  assert.deepEqual((await readyRisks(repo, other + '~1', commit(), [])).risks.map((r) => [r.flag, r.file]), [['secrets-like', 'src/pay.ts']])
+
+  // one from before the branch is no news of it, though a commit of it changes that line and the next takes it out
+  const was = sh('rev-parse', 'HEAD')
+  put('src/pay.ts', `// moved down\nconst key = "${key(4)}"\nexport {}\n`)
+  commit()
+  put('src/pay.ts', 'export {}\n')
+  assert.deepEqual(await readyRisks(repo, was, commit(), []), { risks: [], risksUnread: [] })
+})
+
+test('commits that are too much to read are said not to be looked through', async () => {
+  const from = sh('rev-parse', 'HEAD')
+  put('data/huge.txt', `${'x'.repeat(99)}\n`.repeat(170_000))
+  commit()
+  fs.rmSync(path.join(repo, 'data/huge.txt'))
+  assert.deepEqual(await readyRisks(repo, from, commit(), []), { risks: [], risksUnread: [COMMITS_UNREAD] })
+})
+
 test('a source file git is told not to diff is one that was not read; a picture is not', async () => {
   let from = sh('rev-parse', 'HEAD')
   fs.writeFileSync(path.join(repo, 'pic.png'), Buffer.from([0, 1, 2, 0]))
@@ -177,8 +214,8 @@ const CUT = '\n\\ The changes go on after this. The rest is not shown here.'
 test('a patch too big to read is said to be, and View diff says where it stops', async () => {
   const from = sh('rev-parse', 'HEAD')
   const line = 'x'.repeat(99)
-  // past what git's output is read to, and past only what the panel is given
-  for (const lines of [170_000, 6_000]) {
+  // past only what the panel is given, and past what git's output is read to
+  for (const lines of [6_000, 170_000]) {
     put('data/big.txt', `${line}\n`.repeat(lines))
     const head = commit()
     assert.deepEqual((await readyRisks(repo, from, head, [])).risksUnread, lines === 170_000 ? [RISKS_PARTIAL] : [])

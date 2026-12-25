@@ -359,7 +359,7 @@ export function Body({ item }: { item: InboxItem }) {
           ) : (
             <div className="it-summary">{lines.join(' ')}</div>
           )}
-          <WorthALook risks={r.risks ?? []} unread={notLookedAt(r)} open={(x) => () => useApp.getState().openPanel('fleetDiff', { file: x.file })} />
+          <WorthALook risks={r.risks ?? []} unread={notLookedAt(r)} open={(x) => () => useApp.getState().openPanel('fleetDiff', { file: x.file, commit: x.commit })} />
           {shown.length > 0 && (
             <div className="it-ctx it-files">
               {shown.map((f) => (

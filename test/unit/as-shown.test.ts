@@ -198,6 +198,10 @@ await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
 await team('stray', anew)
 await team('names', (top) => commit(top, 'work', { ' first.md': 'a\n', 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
+await team('history', (top) => {
+  commit(top, 'work', { 'app/a.ts': `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n` })
+  commit(top, 'cleaned up', { 'app/a.ts': 'const k = process.env.KEY\n' })
+})
 await team('old', work)
 await team('reports', work)
 /** the worktree of a worker in that team */
@@ -293,6 +297,18 @@ test('a team’s card names a file with an umlaut, or a space at its start, as i
   assert.deepEqual([at.ready().files, at.ready().stat!.map((f) => f.path)], [[' first.md', 'Entwürfe/Größe.md', 'app/b.ts'], [' first.md', 'Entwürfe/Größe.md', 'app/b.ts']])
   ruledOut('names', 'Entwürfe')
   assert.deepEqual(reviewReady(fleet.fleetState('names')!)!.flags, [{ path: 'Entwürfe/Größe.md', outside: false, excluded: 'Entwürfe' }])
+})
+
+test('a secret that a later commit of the team took out is on the card, and its row shows the commit that has it', async () => {
+  const at = await teamOf('history')
+  const [risk, ...rest] = at.ready().risks!
+  assert.deepEqual([risk!.flag, risk!.file, rest.length], ['secrets-in-history', 'app/a.ts', 0])
+  const shown = (commit?: string): Promise<string> => ipcMain.invoke('fleet:diff', at.id, risk!.file, commit)
+  assert.doesNotMatch(await shown(), /AKIA/)
+  assert.match(await shown(risk!.commit), /^\+const k = "AKIA/m)
+  // only a commit that the card names
+  assert.equal(await shown(head(at.top)), '')
+  assert.equal(await at.merge(), '', 'it says where to look, and stops nothing')
 })
 
 test('a submodule’s new commit is shown whatever .gitmodules says, and a push takes along nothing of the submodule', async () => {

@@ -7,7 +7,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy, notRead, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
+import { COMMITS_UNREAD, excludedBy, notRead, patchCommits, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor, tuneArgs } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -802,16 +802,19 @@ const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/'
  */
 export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksUnread: string[] }> {
   // reading a patch holds up the main process, a few seconds for tens of megabytes: past this, say it was not read
-  const patch = (...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
-  const all = await patch(`${base}..${head}`)
+  const range = `${base}..${head}`
+  const patch = (how: string, ...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', how, ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
+  // the commits without the lines around a change: they are only looked through for secrets
+  const [all, log] = await Promise.all([patch('diff', range), patch('log', '-p', '-U0', '--no-merges', '--root', '--format=tformat:commit %H', range)])
   if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksUnread: [RISKS_PARTIAL] }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
   if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
-    const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
+    const whole = await patch('diff', '-U1000000', range, '--', ':(top,glob)**/package.json')
     if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
   }
-  return { risks: riskFlags(files), risksUnread: notRead(files) }
+  const commits = log.code === 0 ? patchCommits(log.stdout) : []
+  return { risks: riskFlags(files, commits), risksUnread: [...(log.code === 0 ? [] : [COMMITS_UNREAD]), ...notRead([...files, ...commits.flatMap((c) => c.files)])] }
 }
 
 /**
@@ -1695,13 +1698,15 @@ export async function register(c: MainContext) {
     void runCheck(s, 'user')
     return true
   })
-  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string) => {
+  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string, commit?: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) return ''
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
+    // or what one commit that the card names did
+    if (commit) return s.ready!.risks?.some((r) => r.commit === commit) ? shownDiff(lead.cwd, `${commit}~1..${commit}`, file) : ''
     return shownDiff(lead.cwd, `${base}..${head}`, file)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))

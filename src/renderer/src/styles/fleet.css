@@ -709,9 +709,10 @@
   color: var(--warn-text);
 }
 /* a flag's reason is short and categorical and the path is long and already in the file list
-   above, so this is the half of the row that should survive: the path truncates, not the reason */
+   above, so this is the half of the row that should survive: the path truncates, a long reason takes another line */
 .it-claim-why {
   max-width: 64%;
+  white-space: normal;
 }
 /* a "Worth a look" row is a button: it opens the file's diff */
 .it-risk {

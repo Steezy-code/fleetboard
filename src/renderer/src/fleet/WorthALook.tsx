@@ -19,7 +19,7 @@ export function WorthALook({ risks, unread, open }: { risks: Risk[]; unread: str
         <span className="it-claim-ev it-claim-why">{shownName(r.why)}</span>
       </>
     )
-    const key = `${r.file} ${r.flag}`
+    const key = `${r.file} ${r.flag} ${r.commit ?? ''}`
     return go ? (
       <button key={key} className="it-claim risk it-risk" title={`See what changed in ${shownName(r.file)}`} onClick={go}>
         {line}

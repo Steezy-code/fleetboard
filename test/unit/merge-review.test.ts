@@ -496,6 +496,16 @@ test('an added line that looks like a secret is flagged by kind, without repeati
   assert.deepEqual(flagsOf(change('src/a.ts', '@@ -1 +1,3 @@\n x\n+mask-image-for-the-long-task-name-in-a-list\n+sk-learn-and-other-hyphenated-words-here\n+-----BEGIN PUBLIC KEY-----')), [])
 })
 
+test('a commit’s own secrets count where the files no longer have them, a private key by what is in it', () => {
+  const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n+${body}\n+-----END PRIVATE KEY-----`
+  const at = (files: Changed[], commits: { id: string; files: Changed[] }[]) => riskFlags(files, commits).map((r) => [r.flag, r.file, r.commit])
+  const first = { id: 'a'.repeat(40), files: [change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('one')}`)] }
+  const second = { id: 'b'.repeat(40), files: [change('k.pem', `@@ -1,3 +1,3 @@\n--${pem('one').replaceAll('\n+', '\n-').slice(1)}\n+${pem('two')}`)] }
+  const now = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('two')}`)
+  assert.deepEqual(at([now], [second, first]), [['secrets-in-history', 'k.pem', first.id], ['secrets-like', 'k.pem', undefined]])
+  assert.deepEqual(at([change('a.ts', '@@ -1 +1 @@\n-a\n+b')], [{ id: 'c', files: [change('a.ts', '@@ -1 +1 @@\n-a\n+c')] }]), [])
+})
+
 test('any change under .github/workflows/ is flagged', () => {
   assert.deepEqual(flagsOf(change('.github/workflows/ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
   assert.deepEqual(flagsOf(change('.github\\workflows\\ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])

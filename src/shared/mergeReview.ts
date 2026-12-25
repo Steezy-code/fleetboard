@@ -307,13 +307,15 @@ export function verificationOf(r: FleetReady): 'passed' | 'failed' | 'stale' | '
 
 // ---- risk flags: what the diff itself says deserves a second look, whoever changed it
 
-export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'ci-config-changed'
+export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'secrets-in-history' | 'ci-config-changed'
 
 export interface Risk {
   flag: RiskFlag
   file: string
   /** a sentence for the card. It never quotes the diff: a line that holds a secret must not be repeated. */
   why: string
+  /** the one commit it is about, where the changes as a whole do not show it */
+  commit?: string
 }
 
 export interface PatchFile {
@@ -378,6 +380,15 @@ export function patchFiles(out: string): PatchFile[] {
   })
 }
 
+/** What one commit changed by itself. */
+export interface PatchCommit {
+  id: string
+  files: PatchFile[]
+}
+
+/** `git log -p --format=tformat:commit %H` as commits, the newest first as git gives them. The same goes for the prefixes. */
+export const patchCommits = (out: string): PatchCommit[] => `\n${out}`.split('\ncommit ').slice(1).map((c) => ({ id: c.split('\n', 1)[0]!, files: patchFiles(c) }))
+
 /** Names whose content nobody expects to read as text. Not `.db` or `.bin`, say, which may well hold some. */
 const NOT_TEXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|icns|tiff?|psd|pdf|zip|gz|tgz|bz2|xz|zst|7z|rar|jar|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|flac|mov|webm|avi|mkv|wasm|exe|dll|so|dylib|class|pyc|sqlite3?|docx?|xlsx?|pptx?|lockb)$/i
 
@@ -393,6 +404,9 @@ const unread = (f: PatchFile): boolean => (!!f.binary || LFS_POINTER.test(f.patc
 
 /** Said under "Worth a look" where git gave no patch at all, so that no rows never reads as "nothing found" when nobody could look. */
 export const RISKS_PARTIAL = 'The diff could not be read in full, so secrets and skipped tests were not looked for.'
+
+/** The same where only the look at each commit by itself could not be had. */
+export const COMMITS_UNREAD = 'The commits could not be read one by one, so a secret that a later commit took out again was not looked for.'
 
 /** The same for single files: everything else was looked through. */
 export const notRead = (files: PatchFile[]): string[] => {
@@ -427,13 +441,24 @@ const LOCKS: Record<string, string> = {
 
 /** Published shapes of the keys that matter most, as docs/engineering-audit.md §11 scans for. */
 const SECRETS: { kind: string; re: RegExp }[] = [
-  { kind: 'a GitHub token', re: /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22}/ },
-  { kind: 'an Anthropic key', re: /\bsk-ant-[\w-]{20}/ },
-  { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/ },
-  { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/ },
-  { kind: 'a Google key', re: /\bAIza[\w-]{35}/ },
-  { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/ }
+  { kind: 'a GitHub token', re: /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22}/g },
+  { kind: 'an Anthropic key', re: /\bsk-ant-[\w-]{20}/g },
+  { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/g },
+  { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g },
+  { kind: 'a Google key', re: /\bAIza[\w-]{35}/g },
+  // with what follows it: the first line is the same in each
+  { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----[^-]*/g }
 ]
+
+/** What looks like a secret in these lines, with its kind. The text is there to be compared, never to be shown. */
+const secretsIn = (lines: string[]): [text: string, kind: string][] => {
+  const all = lines.join('\n')
+  return SECRETS.flatMap((s) => Array.from(all.matchAll(s.re), (m): [string, string] => [m[0], s.kind]))
+}
+const looksLike = (found: [string, string][]) => `what looks like ${[...new Set(found.map(([, kind]) => kind))].join(' and ')}`
+
+/** One side of a file's hunks: the lines that came in, or those that went. */
+const side = (hunks: string[], sign: '+' | '-') => hunks.filter((l) => l.startsWith(sign)).map((l) => l.slice(1))
 
 /**
  * Whether a package.json patch changes its `scripts`. Each side of the diff is followed on its own; a
@@ -466,9 +491,14 @@ function changesScripts(hunks: string[]): boolean {
  * What in this diff deserves a second look. No model is asked, and nothing here stops a merge: a flag
  * says where to read first. In order of file, then flag, so the same diff always reads the same, and secrets before all
  * of that: the card folds a long list, and one must not be behind the fold.
+ *
+ * `commits` are looked through for secrets alone. A merge brings each of them in and a push sends each, so one that a later
+ * commit took out again is in none of `files`, and in the history from then on.
  */
-export function riskFlags(files: PatchFile[]): Risk[] {
+export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk[] {
   const out: Risk[] = []
+  /** the secrets that are said already, or were there before */
+  const seen = new Set<string>()
   const paths = files.map((f) => norm(f.path))
   const left = files.flatMap((f) => (f.from === undefined ? [] : [norm(f.from)]))
   files.forEach(({ from: was, added, removed, patch, binary }, i) => {
@@ -479,7 +509,7 @@ export function riskFlags(files: PatchFile[]): Risk[] {
     // a move touches the name it left: a workflow or a test that is now called something else no longer runs
     const movedAway = (hit: (p: string) => boolean): string | null => (from !== null && hit(from) && !hit(file) ? from : null)
     const [head, hunks] = splitPatch(patch ?? '')
-    const plus = hunks.filter((l) => l.startsWith('+')).map((l) => l.slice(1))
+    const plus = side(hunks, '+')
 
     if (TEST_FILE.test(file)) {
       if (deletes(head)) flag('tests-removed', 'deletes a test file')
@@ -502,15 +532,26 @@ export function riskFlags(files: PatchFile[]): Risk[] {
 
     if (removed > 200 && added < 20) flag('large-deletion', `removes ${removed} lines and adds ${added}`)
 
-    const kinds = SECRETS.filter((s) => plus.some((l) => s.re.test(l))).map((s) => s.kind)
-    if (kinds.length) flag('secrets-like', `adds what looks like ${kinds.join(' and ')}`)
+    const found = secretsIn(plus)
+    for (const [text] of found) seen.add(text)
+    if (found.length) flag('secrets-like', `adds ${looksLike(found)}`)
 
     const workflow = (p: string) => p.startsWith('.github/workflows/')
     if (workflow(file)) flag('ci-config-changed', 'changes what CI runs')
     const ci = movedAway(workflow)
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
   })
+  // from the oldest on: a line that a commit takes out before any has put it in was there before the branch
+  for (const { id, files: changed } of commits.toReversed()) {
+    const sides = changed.map((f) => ({ file: norm(f.path), hunks: splitPatch(f.patch ?? '')[1] }))
+    for (const { hunks } of sides) for (const [text] of secretsIn(side(hunks, '-'))) seen.add(text)
+    for (const { file, hunks } of sides) {
+      const found = secretsIn(side(hunks, '+')).filter(([text]) => !seen.has(text))
+      for (const [text] of found) seen.add(text)
+      if (found.length) out.push({ flag: 'secrets-in-history', file, why: `${looksLike(found)} was taken out again, but stays in the history (commit ${id.slice(0, 7)})`, commit: id })
+    }
+  }
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
-  const secret = (r: Risk) => Number(r.flag === 'secrets-like')
+  const secret = (r: Risk) => Number(r.flag === 'secrets-like' || r.flag === 'secrets-in-history')
   return out.sort((a, b) => secret(b) - secret(a) || by(a.file, b.file) || by(a.flag, b.flag))
 }
