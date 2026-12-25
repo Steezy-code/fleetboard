@@ -7,6 +7,7 @@ import { agentById } from '@shared/agents'
 import type { MainContext } from './context'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { userEnv } from './env'
+import { removeTree } from './platform'
 
 // Profiles: several accounts of one CLI side by side. Each profile is its own config dir
 // (~/.fleetboard/profiles/<id>/) handed to the CLI through its config env var
@@ -183,7 +184,7 @@ export function register(ctx: MainContext) {
     const p = list.find((x) => x.id === id)
     saveProfiles(list.filter((x) => x.id !== id))
     // only ever remove dirs we created inside ~/.fleetboard/profiles
-    if (p && path.resolve(p.dir).startsWith(path.resolve(dirs.profiles) + path.sep)) fs.rmSync(p.dir, { recursive: true, force: true })
+    if (p && path.resolve(p.dir).startsWith(path.resolve(dirs.profiles) + path.sep)) removeTree(p.dir)
     return true
   })
 

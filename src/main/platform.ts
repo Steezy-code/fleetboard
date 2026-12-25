@@ -335,3 +335,40 @@ export function linkPath(target: string, link: string) {
   }
 }
 
+/**
+ * Delete a folder with everything in it, and nothing outside it: a link, in it or `dir` itself, is taken
+ * out and never entered. For every folder the app deletes, in place of Node's own recursive deletes: in
+ * Electron 44 on Windows fs.rmSync goes through a junction and empties the folder behind it, which can be
+ * the user's own (linkPath), without an error. In plain Node it does not, so a test there does not see it.
+ *
+ * Nothing there is no error. What another program holds for a moment is tried again, five times. What still
+ * cannot be removed stays, the rest goes, and it is an error at the end.
+ */
+export function removeTree(dir: string) {
+  // resolved, because a link's path with a separator at its end means the folder behind it
+  const top = path.resolve(dir)
+  for (let tries = 1; ; tries++) {
+    const error = removeOnce(top)
+    if (!error) return
+    if (tries > 5) throw error
+    const until = Date.now() + 100 * tries
+    while (Date.now() < until) {
+      /* a short synchronous wait, as in renameRetrying: the callers are synchronous */
+    }
+  }
+}
+
+/** One go at it. What could not be removed is returned, not thrown, so that the rest still goes. */
+function removeOnce(at: string, isDir?: boolean): unknown {
+  let error: unknown
+  try {
+    if (isDir ?? fs.lstatSync(at).isDirectory()) {
+      // a link is no directory here, whatever it leads to
+      for (const e of fs.readdirSync(at, { withFileTypes: true })) error = removeOnce(path.join(at, e.name), e.isDirectory()) ?? error
+      if (!error) fs.rmdirSync(at)
+    } else fs.unlinkSync(at)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') error = e
+  }
+  return error
+}

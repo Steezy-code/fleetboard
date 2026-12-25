@@ -28,7 +28,8 @@ src/main/                Electron main process
                          whyAsked() names the check that left a command to the user, for the card and the phone
   platform.ts            Linux/Windows differences in one place: console shell (PowerShell on Windows),
                          PATHEXT lookup, npm .cmd wrappers run as node <script>, kill a process tree,
-                         junctions instead of symlinks, forward-slash paths for the renderer.
+                         junctions instead of symlinks, forward-slash paths for the renderer; removeTree,
+                         the one way the app deletes a folder with its contents: links in it are never entered
   pty.ts                 PtyManager: real PTYs (node-pty), raw buffer, answer(), onSpawn/onExit listeners;
                          closing a console ends an agent CLI's whole process group (a shell's like a terminal)
   orphans.ts             the consoles running, on disk: the next launch ends what a run that died left running

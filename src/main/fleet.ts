@@ -206,7 +206,8 @@ export function unlinkHeavyDirs(wt: string): boolean {
   for (const d of LINKED_DIRS) {
     const p = path.join(wt, d)
     try {
-      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.rmSync(p)
+      // not rmSync: in Electron it takes a junction for a folder and refuses
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(p)
     } catch {
       return false
     }
@@ -316,7 +317,7 @@ async function removeWorktree(s: FleetState, m: FleetMember, deleteBranch: 'merg
   for (const d of LINKED_DIRS) {
     const p = path.join(m.cwd, d)
     try {
-      if (fs.lstatSync(p).isSymbolicLink()) fs.rmSync(p)
+      if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p)
     } catch {
       /* not there */
     }
