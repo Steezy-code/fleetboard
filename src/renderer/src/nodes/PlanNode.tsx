@@ -77,7 +77,7 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
 /**
  * What a plan this size is likely to take, from the teams merged in the days the Night log keeps
  * (main/teamrecord.ts). Only words: nothing waits on it, and until there are enough teams to go on it
- * is not there. When part of the log could not be read, that is said too.
+ * is not there. When part of the log could not be read, that is said beside it.
  */
 function Likely({ tasks }: { tasks: number }) {
   const [past, setPast] = useState<{ teams: PastTeam[]; cut?: string }>({ teams: [] })
@@ -92,14 +92,13 @@ function Likely({ tasks }: { tasks: number }) {
     return () => void (alive = false)
   }, [])
   const e = estimate(past.teams, tasks)
+  if (!e) return null
   return (
     <>
-      {e && (
-        <div className="plan-meta" title={estimateNote(e)}>
-          <span className="plan-est">Estimate</span>
-          <span>{estimateLabel(e)}</span>
-        </div>
-      )}
+      <div className="plan-meta" title={estimateNote(e)}>
+        <span className="plan-est">Estimate</span>
+        <span>{estimateLabel(e)}</span>
+      </div>
       {past.cut && <div className="plan-meta">{past.cut}</div>}
     </>
   )

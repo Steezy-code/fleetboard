@@ -144,7 +144,7 @@ test('rules go with their team', () => {
 
 const SINCE = 1_000_000
 
-test('awaySummary: finished work and questions first, then what was decided for you, then the rest', () => {
+test('awaySummary: finished work, questions and errors first, then what was decided for you, then the rest', () => {
   const f = team()
   f.ready = { leadId: 'lead', branch: 'fleet/x', summary: 's', commits: 2, files: [], at: SINCE + 50 }
   f.asks = [{ id: 'a', from: 'lead', question: 'Which?', options: ['a', 'b'], at: SINCE + 10 }]
@@ -167,10 +167,10 @@ test('awaySummary: finished work and questions first, then what was decided for 
   assert.deepEqual(awaySummary({ since: SINCE, entries, fleet: f }), [
     'lead finished the goal; it is ready to merge',
     'lead has 1 question for you',
+    '1 console ended with an error',
     '2 reports to the Lead: w1 done, w2 blocked',
     '3 prompts answered for you: 2 by your team rules, 1 from your phone',
-    'Loops sent 2 instructions',
-    '1 console ended with an error'
+    'Loops sent 2 instructions'
   ])
 })
 
@@ -195,6 +195,10 @@ test('awaySummary: says so when part of the log of that time could not be read',
   const cut = (at: number) => ({ at, kind: 'journal.cut', text: 'part is missing' })
   assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE + 1)], fleet: null }), ['part is missing'])
   assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE - 1)], fleet: null }), [], 'what is missing is from before you left')
+  // each kind is read for itself, and each reading can miss the same part
+  const many = Array.from({ length: 8 }, (_, i) => ({ at: SINCE + i, kind: 'guard.ceiling', text: `ceiling ${i}` }))
+  const busy = awaySummary({ since: SINCE, entries: [...many, cut(SINCE + 1), cut(SINCE + 1)], fleet: null })
+  assert.deepEqual([busy[0], busy.at(-1)], ['part is missing', 'and 4 more things in the Night log'], 'once, and also on a busy night')
 })
 
 test('awaySummary: nothing recorded, nothing to say; too much, and the rest is in the Night log', () => {

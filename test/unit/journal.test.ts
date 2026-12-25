@@ -141,7 +141,7 @@ test('of a day that is too large the newest part is read, and it is said that th
     assert.deepEqual(all.map((e) => e.text), ['newest', 'before that', cut('2026-06-10'), cut('2026-06-09'), 'three days back'])
     // it stands at the time before which entries are missing
     assert.deepEqual(all.filter((e) => e.kind === 'journal.cut').map((e) => e.at), [oldestRead, new Date(2026, 5, 10).getTime() - 1])
-    assert.deepEqual(read({ days: 3, kind: 'team' }).map((e) => e.kind), ['journal.cut', 'journal.cut'], 'and it is said to who reads one kind')
+    assert.deepEqual(read({ days: 3, kind: 'team' }), all.filter((e) => e.kind === 'journal.cut'), 'and the same is said to who reads one kind')
     assert.throws(() => read({ days: 1, strict: true }), { message: 'The Night log of 2026-06-10 is too large to read in full.' })
   })
 })

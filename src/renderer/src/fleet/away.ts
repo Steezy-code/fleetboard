@@ -4,7 +4,7 @@ import { invoke, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
 import { MAX_PROJECT } from '@shared/types'
-import { awaySummary, spanMs } from './awaySummary'
+import { AWAY_KINDS, awaySummary, spanMs } from './awaySummary'
 import { writeDigest } from './digest'
 import type { InboxItem } from './inboxModel'
 
@@ -35,15 +35,20 @@ function leave(at: number) {
   if (since === null || at < since) useAway.setState({ since: at })
 }
 
-async function back() {
+/** You are here again: say what happened meanwhile, after ten minutes or more. (exported for tests) */
+export async function back() {
   const { since } = useAway.getState()
   if (since === null) return
   useAway.setState({ since: null })
   const now = Date.now()
   if (now - since < AWAY_MS) return
   const project = useApp.getState().project?.path.slice(0, MAX_PROJECT)
-  const days = Math.ceil((now - since) / 86_400_000) + 1
-  const entries = await request('journal:read', { days, limit: 2000 }).catch(() => [])
+  // one more than 24 hours each make: when the clocks go forward, a day has 23
+  const days = Math.ceil((now - since) / 86_400_000) + 2
+  // Each kind for itself, so that a night of answered prompts does not push out the merge before them.
+  // ponytail: main reads the days once for each kind (some 15 ms for a megabyte), and of one kind the last 5000
+  // entries at most, so more answers or loops than that count as 5000
+  const entries = (await Promise.all(AWAY_KINDS.map((kind) => request('journal:read', { days, limit: 5000, kind }).catch(() => [])))).flat()
   // the journal is app-wide: another project's loops and merges are not news about this board
   const here = entries.filter((e) => !e.project || e.project === project)
   const lines = awaySummary({ since, entries: here, fleet: useFleet.getState().state })

@@ -17,7 +17,7 @@ if (WIN) {
   for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'PATH') delete process.env[k]
   process.env.PATH = [dir, path.join(process.env.SystemRoot!, 'System32'), process.env.SystemRoot].join(path.delimiter)
 } else process.env.PATH = [dir, process.env.PATH].join(path.delimiter)
-const { PtyManager } = await import('../../src/main/pty')
+const { PtyManager, programEnded } = await import('../../src/main/pty')
 const journal = await import('../../src/main/journal')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 const { awaySummary } = await import('../../src/renderer/src/fleet/awaySummary')
@@ -55,6 +55,13 @@ test('a console is closed when the app ended it, and only one that ended by itse
     assert.deepEqual(await ptys.pauseMany(['closed while paused']), ['ok'])
     ptys.kill('closed while paused')
   })
+  // Windows knows of an end about a second before node-pty tells it, and it can be closed in that second
+  if (WIN)
+    await run('crashed, then closed', 'fb-crashes', async () => {
+      const { proc } = (ptys as any).sessions.get('crashed, then closed')
+      while (!programEnded(proc)) await new Promise((r) => setTimeout(r, 10))
+      ptys.kill('crashed, then closed')
+    })
 
   const exits = journal.read({ kind: 'console.exit' }).reverse()
   assert.deepEqual(exits.map((e) => [e.detail!.id, e.detail!.closed]), [
@@ -63,8 +70,9 @@ test('a console is closed when the app ended it, and only one that ended by itse
     ['crashed later', false],
     ['closed by the user', true],
     ['closed by a merge', true],
-    ['closed while paused', true]
+    ['closed while paused', true],
+    ...(WIN ? [['crashed, then closed', false]] : [])
   ])
-  if (WIN) assert.deepEqual(exits.map((e) => e.detail!.code), [0, 3, 3, 1, 1, 1], 'the code alone does not tell')
-  assert.deepEqual(awaySummary({ since: 0, entries: journal.read(), fleet: null }), ['2 consoles ended with an error'])
+  if (WIN) assert.deepEqual(exits.map((e) => e.detail!.code), [0, 3, 3, 1, 1, 1, 3], 'the code alone does not tell')
+  assert.deepEqual(awaySummary({ since: 0, entries: journal.read(), fleet: null }), [`${WIN ? 3 : 2} consoles ended with an error`])
 })

@@ -150,8 +150,8 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
   const daysBack = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n).getTime()
   for (let i = 0; i < days && out.length < limit; i++) {
     const start = daysBack(i)
-    const before = out.length
     let room = MAX_DAY_BYTES
+    let oldest = ''
     for (const file of partsOf(fileFor(start), opts.strict)) {
       if (out.length >= limit) break
       let text = ''
@@ -165,9 +165,12 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
       if (room < 0) {
         const said = `The Night log of ${dayKey(start)} is too large to read in full`
         if (opts.strict) throw new Error(`${said}.`)
-        out.push({ at: out.length > before ? out.at(-1)!.at : Math.min(now.getTime(), daysBack(i - 1) - 1), kind: LOG_CUT, text: `${said}, so part of that day is missing here.` })
+        // what is missing is from before the first entry of the part read last, of whatever kind that is
+        const from = Number(/"at":(\d+)/.exec(oldest)?.[1]) || Math.min(now.getTime(), daysBack(i - 1) - 1)
+        out.push({ at: from, kind: LOG_CUT, text: `${said}, so part of that day is missing here.` })
         break
       }
+      oldest = text
       for (const l of text.split('\n').reverse()) {
         if (!l.trim() || out.length >= limit || !l.includes(mark)) continue
         try {
