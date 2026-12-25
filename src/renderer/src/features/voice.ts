@@ -8,11 +8,13 @@ import { on } from '../lib/api'
 import { useApp } from '../state/store'
 import { Caption } from '../voice/Caption'
 import { HelmCard } from '../voice/helm/HelmCard'
+import { watchNotices } from '../voice/helm/notice'
 import { markActive } from '../voice/actions'
 import { beginListening, cancelListening, endListening, isListening } from '../voice/stt'
 import { hydrateThread } from '../voice/thread'
 
 BOARD_OVERLAYS.push(Caption, HelmCard)
+registerEngine(watchNotices)
 
 const isTyping = isTypingTarget
 

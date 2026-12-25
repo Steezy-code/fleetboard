@@ -8,7 +8,7 @@ import { agentById } from '@shared/agents'
 import { pauseNotes } from '@shared/stop'
 import { request, errorText, invoke, IS_WIN } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, attachConsole, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
+import { agentColor, agentLabel, attachConsole, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole, terminals } from '../engine/consoles'
 import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
@@ -91,6 +91,7 @@ export function ConsoleTerminal({ node }: Props) {
     term.loadAddon(new WebLinksAddon((_e, uri) => invoke('shell:openExternal', uri)))
     term.open(host.current!)
     termRef.current = term
+    terminals.set(node.id, term)
     fitToBox(term, fit)
 
     // Let the CLI see Shift+Enter as a newline the way it does in common terminals.
@@ -181,6 +182,7 @@ export function ConsoleTerminal({ node }: Props) {
       offInput.dispose()
       offResize.dispose()
       offData()
+      if (terminals.get(node.id) === term) terminals.delete(node.id)
       term.dispose()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

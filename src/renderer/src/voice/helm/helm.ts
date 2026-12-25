@@ -4,8 +4,8 @@
 import { create } from 'zustand'
 import { coerceCharter } from '@shared/charter'
 import { allConsoles, useApp } from '../../state/store'
-import { extractJson, runCli, uid } from '../../lib/api'
-import { activeLead, sendGoal } from '../../engine/fleet'
+import { extractJson, request as ipcRequest, runCli, uid } from '../../lib/api'
+import { activeLead, delivered, memberOf, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
 import { type Action, coerceAction, describe, resolveRefs } from '../actions'
@@ -51,11 +51,14 @@ export interface HelmResult {
 export interface HelmCardData {
   id: string
   request: string
-  source: Source
+  /** 'notice': nobody asked, Oracle saw something by itself (notice.ts) */
+  source: Source | 'notice'
   reply: string
   options: HelmOption[]
   /** index of the option that already ran (auto) */
   ran: number | null
+  /** a notice's: the user picked a route, or said "Not now" (null) */
+  answered?: (picked: HelmOption | null) => void
 }
 
 interface HelmState {
@@ -68,7 +71,14 @@ interface HelmState {
 
 export const useHelm = create<HelmState>(() => ({ card: null, thinking: false, draft: null }))
 
+/** The card goes because something else takes its place. */
 export const dismissHelm = () => useHelm.setState({ card: null })
+
+/** The user sends the card away: Esc, the X, "Not now". */
+export function closeHelm() {
+  useHelm.getState().card?.answered?.(null)
+  dismissHelm()
+}
 
 export const HELM_PANELS = ['ci', 'missionMap', 'loops', 'memory', 'knowledge', 'documents', 'diagrams', 'code', 'markdown', 'usage', 'settings', 'sweep', 'presets', 'git', 'chat', 'orchestrator', 'accounts', 'skills', 'journal', 'sessions']
 
@@ -206,7 +216,9 @@ function githubTarget(what: string, target: string) {
 }
 
 /** Can this option run without a click? (enforced here, whatever the model said) */
-export function autoSafe(o: HelmOption): boolean {
+export function autoSafe(o: HelmOption, source?: HelmCardData['source']): boolean {
+  // nobody asked for a notice, so nothing of it runs until the user picks
+  if (source === 'notice') return false
   if (o.kind === 'panel') return true
   // not even a message left unsent: Oracle's words come from a snapshot that holds other people's
   // text, and a typed draft is submitted by the next Enter anything presses in that console
@@ -278,27 +290,28 @@ export async function askHelm(text: string): Promise<HelmResult | null> {
 
 const thread = () => useThread.getState()
 
-/** Show Helm's answer: speak it, record it, put the card up, auto-run when allowed. */
-export function showHelm(res: HelmResult, request: string, source: Source) {
+/** Show Helm's answer: speak it, record it, put the card up, auto-run when allowed. A notice is only put up. */
+export function showHelm(res: HelmResult, request: string, source: HelmCardData['source'], answered?: HelmCardData['answered']) {
+  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null, answered }
+  if (source === 'notice') return useHelm.setState({ card })
   // the card shows the request and the reply; the caption steps aside
   setVoice({ captionUntil: 0 })
   reply(res.reply, false)
   if (res.options.length) thread().add('plan', `Oracle suggests · ${res.options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`)
-  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null }
   useHelm.setState({ card })
   if (res.auto != null) {
     useHelm.setState({ card: { ...card, ran: res.auto } })
     const o = res.options[res.auto]
     if (o) {
       thread().add('plan', `Oracle → ${o.label} (ran automatically)`)
-      void execOption(o, request)
+      void execOption(o, card)
     }
   }
 }
 
-/** First option that hasn't run yet. */
+/** First option that hasn't run yet: what Enter in the empty bar runs, and "yes". None of a notice's, which nobody asked for. */
 export function primaryIndex(card: HelmCardData | null = useHelm.getState().card): number | null {
-  if (!card) return null
+  if (!card || card.source === 'notice') return null
   const i = card.options.findIndex((_, k) => k !== card.ran)
   return i < 0 ? null : i
 }
@@ -306,11 +319,13 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 
 /** Spoken / typed follow-up while a card is up: an option index, 'dismiss', or null (a new request). */
-export function pickHelmOption(light: string): number | 'dismiss' | null {
+export function pickHelmOption(text: string): number | 'dismiss' | null {
   const card = useHelm.getState().card
   if (!card) return null
-  const t = light.trim()
+  const t = text.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it)$/.test(t)) return 'dismiss'
+  // a notice comes up by itself: "yes", "2" or "the last one" may well be for somebody else
+  if (card.source === 'notice' && !/\b(option|number)\b/.test(t)) return null
   if (/^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)) return primaryIndex(card)
   const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
   if (m) {
@@ -333,9 +348,10 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
   if (!card || i == null) return
   const o = card.options[i]
   if (!o) return
+  card.answered?.(o)
   dismissHelm()
   thread().add('plan', `Oracle → ${o.label}`)
-  await execOption(o, card.request)
+  await execOption(o, card)
 }
 
 /**
@@ -370,7 +386,7 @@ async function mayRunIn(actions: Action[]): Promise<boolean> {
   })
 }
 
-async function execOption(o: HelmOption, request: string) {
+async function execOption(o: HelmOption, { request, source }: HelmCardData) {
   const app = useApp.getState()
   try {
     switch (o.kind) {
@@ -402,13 +418,21 @@ async function execOption(o: HelmOption, request: string) {
       case 'send': {
         const send: Action = { type: 'send', targets: o.targets!, text: o.text!, submit: o.submit !== false }
         if (!(await mayRunIn([send]))) return
+        // a notice only ever asks, in words of our own: to a member of a team that is no new work, which
+        // a charter is for, and it goes as the Inbox's "Ask for a status" does
+        const to = source === 'notice' && memberOf(o.targets![0]!)
+        if (to) {
+          if (delivered(await ipcRequest('fleet:userMessage', to.id, o.text!), to.name)) app.toast(`Asked ${to.name}`, 'ok')
+          return
+        }
         return await plan([send], '', request, false)
       }
       case 'actions':
         if (!(await mayRunIn(o.actions!))) return
         // Oracle wrote these steps, from a context that includes what consoles printed: they are
-        // gated as the planner's are (a step the request did not ask for, a spawn with a task)
-        return await plan(o.actions!, '', request, true)
+        // gated as the planner's are (a step the request did not ask for, a spawn with a task). A notice's
+        // are fixed in our code, and the user picked them.
+        return await plan(o.actions!, '', request, source !== 'notice')
       case 'panel':
         return await plan([{ type: 'openPanel', name: o.panel! }], '', request, false)
       case 'brainstorm': {

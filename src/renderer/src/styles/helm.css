@@ -164,6 +164,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* nobody asked for a notice, so all of what its route would say is there to read */
+.helm-notice .helm-opt-detail {
+  white-space: normal;
+}
 .helm-ran {
   font-size: 9.5px;
   font-weight: 650;

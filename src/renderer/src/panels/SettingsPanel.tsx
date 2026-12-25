@@ -270,6 +270,15 @@ export default function SettingsPanel({ section }: { section?: string }) {
                 </div>
                 <Switch title="Oracle" on={settings.helm !== false} onChange={(v) => set({ helm: v })} />
               </div>
+              {settings.helm !== false && (
+                <div className="settings-row">
+                  <div className="grow">
+                    <div>Oracle speaks first</div>
+                    <div className="muted small">Oracle points out a stuck agent, two agents on the same file or a red build. It only asks; nothing runs until you pick.</div>
+                  </div>
+                  <Switch title="Oracle speaks first" on={settings.oracleSpeaksFirst !== false} onChange={(v) => set({ oracleSpeaksFirst: v })} />
+                </div>
+              )}
             </div>
           </section>
 

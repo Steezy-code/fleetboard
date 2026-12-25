@@ -5,8 +5,9 @@ import { useApp } from '../../state/store'
 import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useVoice } from '../thread'
-import { describe } from '../actions'
-import { dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryIndex, runHelmOption, useHelm } from './helm'
+import { describe, nameOf } from '../actions'
+import { useBar } from '../bar'
+import { closeHelm, dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryIndex, runHelmOption, useHelm } from './helm'
 
 /** Helm's card above the command bar: the reply and 1-3 one-click routes. */
 export function HelmCard() {
@@ -19,6 +20,9 @@ export function HelmCard() {
   const capReply = useVoice((s) => s.reply)
   const [bottom, setBottom] = useState(150)
   const [hover, setHover] = useState(false)
+  const notice = card?.source === 'notice'
+  // someone is typing: a notice steps aside, and is back when the bar is empty again
+  const typing = useBar((s) => s.filled) && notice
   const [, tick] = useState(0)
   const firstProject = useRef(projectId)
 
@@ -57,38 +61,39 @@ export function HelmCard() {
 
   // Esc dismisses (not while typing in a console or a dialog is up)
   useEffect(() => {
-    if (!card) return
+    if (!card || typing) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       const app = useApp.getState()
       if (app.panel || app.confirms.length) return
       const el = e.target as HTMLElement | null
-      const typing = isTypingTarget(el)
-      if (typing && !el?.classList.contains('command-input')) return
-      dismissHelm()
+      const inField = isTypingTarget(el)
+      if (inField && !el?.classList.contains('command-input')) return
+      closeHelm()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [card])
+  }, [card, typing])
 
-  // nothing left to click (an answer, or the only route already ran): fade out after a while
+  // nothing left to click (an answer, or the only route already ran): fade out after a while. A notice
+  // stays until it is answered or its cause is gone.
   const primary = primaryIndex(card)
   useEffect(() => {
-    if (!card || primary != null || hover) return
+    if (!card || notice || primary != null || hover) return
     const t = window.setTimeout(() => {
       if (useHelm.getState().card?.id === card.id) dismissHelm()
     }, 15000)
     return () => window.clearTimeout(t)
-  }, [card, primary, hover])
+  }, [card, notice, primary, hover])
 
   void phase
   void pending
   void capReply
-  if (!card) return null
+  if (!card || typing) return null
 
   return (
     <div
-      className="helm-card"
+      className={`helm-card ${notice ? 'helm-notice' : ''}`}
       style={{ bottom }}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseEnter={() => setHover(true)}
@@ -98,11 +103,17 @@ export function HelmCard() {
         <span className="helm-mark">
           <Sparkles size={13} />
         </span>
-        <span className="helm-name">Oracle</span>
-        <span className="helm-req" title={card.request}>
-          “{card.request}”
-        </span>
-        <button className="icon-btn helm-x" title="Dismiss (Esc)" onClick={dismissHelm}>
+        {notice ? (
+          <span className="helm-req">Oracle noticed</span>
+        ) : (
+          <>
+            <span className="helm-name">Oracle</span>
+            <span className="helm-req" title={card.request}>
+              “{card.request}”
+            </span>
+          </>
+        )}
+        <button className="icon-btn helm-x" title={notice ? 'Not now (Esc)' : 'Dismiss (Esc)'} onClick={closeHelm}>
           <X size={13} />
         </button>
       </div>
@@ -110,7 +121,7 @@ export function HelmCard() {
       {card.options.length > 0 && (
         <div className="helm-options">
           {card.options.map((o, i) => (
-            <OptionRow key={i} o={o} i={i} primary={i === primary} ran={i === card.ran} />
+            <OptionRow key={i} o={o} i={i} primary={i === primary} ran={i === card.ran} fixed={notice} />
           ))}
         </div>
       )}
@@ -118,6 +129,11 @@ export function HelmCard() {
         {primary != null && (
           <button className="helm-link" onClick={() => editHelmOption(primary)} title="Put this back in the command bar to change it">
             Edit
+          </button>
+        )}
+        {notice && (
+          <button className="helm-link" onClick={closeHelm}>
+            Not now
           </button>
         )}
         <span className="grow" />
@@ -134,14 +150,15 @@ export function HelmCard() {
   )
 }
 
-function OptionRow({ o, i, primary, ran }: { o: HelmOption; i: number; primary: boolean; ran: boolean }) {
+/** `fixed`: a notice's, whose words are ours and are not changed in the bar */
+function OptionRow({ o, i, primary, ran, fixed }: { o: HelmOption; i: number; primary: boolean; ran: boolean; fixed: boolean }) {
   const missing = o.kind === 'playbook' ? missingInputs(o) : []
   // What runs is what the card shows: the model's own label and description sit beside it, but a
   // click (or Enter) does the payload, which comes from a snapshot holding other people's text.
-  const payload = o.kind === 'actions' ? o.actions!.filter((a) => a.type !== 'say').map(describe).join(' → ') : o.kind === 'send' ? `${o.submit === false ? 'Type' : 'Send'} to ${o.targets!.join(', ')}: “${o.text}”` : o.kind === 'team' ? o.goal! : ''
+  const payload = o.kind === 'actions' ? o.actions!.filter((a) => a.type !== 'say').map(describe).join(' → ') : o.kind === 'send' ? `${o.submit === false ? 'Type' : 'Send'} to ${o.targets!.map(nameOf).join(', ')}: “${o.text}”` : o.kind === 'team' ? o.goal! : ''
   const detail = payload || o.detail || (missing.length ? `Needs: ${missing.map((m) => m.label).join(', ')}` : '')
   const title = payload ? o.detail || payload : detail
-  const editable = o.kind === 'team' || o.kind === 'send'
+  const editable = !fixed && (o.kind === 'team' || o.kind === 'send')
   return (
     <div className={`helm-opt ${primary ? 'primary' : ''} ${ran ? 'ran' : ''}`}>
       <button className="helm-opt-main" disabled={ran} title={title} onClick={() => runHelmOption(i)}>
