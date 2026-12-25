@@ -29,11 +29,11 @@ class Observer {
 }
 g.PerformanceObserver = Observer
 
-const { frameP95, healthState, healthText, noteSave, saveP95, useHealth, watchHealth } = await import('@/lib/health')
+const { frameMs, healthState, healthText, noteSave, saveP95, useHealth, watchHealth } = await import('@/lib/health')
 const { useApp } = await import('@/state/store')
 
-/** Second by second: a longer tick runs every timer of that time with the clock already at its end. */
-const later = (seconds: number) => { for (let i = 0; i < seconds; i++) mock.timers.tick(1000) }
+/** In small steps: a long tick runs every timer of that time with the clock already at its end, which is what a freeze does. */
+const later = (seconds: number) => { for (let i = 0; i < seconds * 10; i++) mock.timers.tick(100) }
 const slow = () => useHealth.getState().slow
 /** `n` frames of `ms` one after another, each reported as it ends. */
 const frames = (n: number, ms: number) => {
@@ -49,11 +49,11 @@ beforeEach(() => { stop = watchHealth() })
 afterEach(() => { stop(); assert.deepEqual([...pending.values()], [], 'nothing left behind') })
 
 test('null while both are under their limit, else the one that is over by more', () => {
-  assert.equal(healthState({ frameP95: 249, saveP95: 199 }), null)
-  assert.deepEqual(healthState({ frameP95: 251, saveP95: 0 }), { what: 'frames', ms: 251 })
-  assert.deepEqual(healthState({ frameP95: 16.7, saveP95: 240.4 }), { what: 'saves', ms: 240 })
-  assert.deepEqual(healthState({ frameP95: 300, saveP95: 260 }), { what: 'saves', ms: 260 }, '1.3 times its limit against 1.2')
-  assert.deepEqual(healthState({ frameP95: 400, saveP95: 260 }), { what: 'frames', ms: 400 })
+  assert.equal(healthState({ frameMs: 249, saveP95: 199 }), null)
+  assert.deepEqual(healthState({ frameMs: 251, saveP95: 0 }), { what: 'frames', ms: 251 })
+  assert.deepEqual(healthState({ frameMs: 0, saveP95: 240.4 }), { what: 'saves', ms: 240 })
+  assert.deepEqual(healthState({ frameMs: 300, saveP95: 260 }), { what: 'saves', ms: 260 }, '1.3 times its limit against 1.2')
+  assert.deepEqual(healthState({ frameMs: 400, saveP95: 260 }), { what: 'frames', ms: 400 })
 })
 
 test('the words on the chip', () => {
@@ -61,12 +61,47 @@ test('the words on the chip', () => {
   assert.equal(healthText({ what: 'saves', ms: 240 }), 'Slow saves · 240 ms')
 })
 
-test('frames: the time the long ones leave is ordinary frames, and one slow frame is not a slow app', () => {
-  assert.equal(frameP95([]), 1000 / 60)
-  for (const one of [300, 5000, 9900, 60_000]) assert.ok(frameP95([one]) < 250, `one of ${one} ms`)
-  assert.ok(frameP95(Array(5).fill(300)) < 250, 'five in ten seconds: 1.5 s of slow frames among 500 good ones')
-  assert.equal(frameP95(Array(25).fill(300)), 300)
-  assert.equal(frameP95(Array(100).fill(60)), 60, 'long, but under the limit')
+test('frames: how slow the slowest half of the last ten seconds was, and never on the word of a single one', () => {
+  /** Frames of these lengths, one after another up to now. */
+  const upToNow = (...ms: number[]) => frameMs(ms.map((m, i) => ({ start: 50_000 - ms.slice(i).reduce((a, b) => a + b), ms: m })), 50_000)
+  assert.equal(upToNow(), 0)
+  for (const one of [300, 5000, 9900, 60_000]) assert.equal(upToNow(one), 0, `one of ${one} ms`)
+  assert.equal(upToNow(...Array(16).fill(300)), 0, '4.8 s')
+  assert.equal(upToNow(...Array(17).fill(300)), 300, '5.1 s')
+  assert.equal(upToNow(2000, 60, 2000, 60, 1100, 400), 1100, 'the slowest first, down to where they make up half the time')
+  assert.equal(upToNow(...Array(150).fill(60)), 60, 'long, but under the limit')
+  assert.equal(frameMs([{ start: 31_200, ms: 9500 }, { start: 49_700, ms: 300 }], 50_000), 0, 'of the freeze only 0.7 s is within the ten')
+})
+
+/** What the chip says over time: `frozen` ms, then `good` ms, again and again for `total`, and then nothing more for half a minute. */
+function shows(frozen: number, good: number, total: number) {
+  const from = Date.now()
+  const said: [number, string | null][] = []
+  const off = useHealth.subscribe((s) => said.push([(Date.now() - from) / 1000, s.slow && healthText(s.slow)]))
+  while (Date.now() - from < total) {
+    frames(1, frozen)
+    later(good / 1000)
+  }
+  later(30)
+  off()
+  return said
+}
+test('what it shows, and when, for an app that is slow in different ways', () => {
+  const minute = 60_000
+  assert.deepEqual(shows(300, 0, 3000), [])
+  assert.deepEqual(shows(300, 0, 6000), [[5.1, 'Slow frames · 300 ms'], [20.1, null]])
+  assert.deepEqual(shows(300, 0, minute), [[5.1, 'Slow frames · 300 ms'], [74.1, null]])
+  assert.deepEqual(shows(249, 0, minute), [])
+  assert.deepEqual(shows(4000, 0, 4000), [], 'one freeze')
+  assert.deepEqual(shows(4000, 1000, minute), [[9, 'Slow frames · 4000 ms'], [73, null]])
+  assert.deepEqual(shows(2000, 500, minute), [[7, 'Slow frames · 2000 ms'], [73, null]])
+  assert.deepEqual(shows(1000, 500, minute), [[7, 'Slow frames · 1000 ms'], [72, null]])
+})
+test('a freeze that is all but out of the ten seconds does not make a slow app of the next slow frame', () => {
+  frames(1, 9500)
+  later(9)
+  frames(1, 300)
+  assert.equal(slow(), null)
 })
 
 test('saves: three or more, and never on the word of a single one', () => {
@@ -90,10 +125,10 @@ test('frames that are slow again and again bring it up, one timer runs, and it g
   frames(40, 310)
   assert.deepEqual(slow(), { what: 'frames', ms: 310 })
   assert.deepEqual([...pending.values()], ['setInterval'])
-  // the slow frames are out of the window after ten seconds; before that they already stop being a p95
-  later(10)
+  // they fill half of the ten seconds for five more, and the ten seconds under the limit start then
+  later(14)
   assert.deepEqual(slow(), { what: 'frames', ms: 310 }, 'not yet under its limit for ten seconds')
-  later(10)
+  later(2)
   assert.equal(slow(), null)
   assert.deepEqual([...pending.values()], [])
 })
@@ -103,7 +138,7 @@ test('slow again before those ten seconds are over: it never went away', () => {
   frames(40, 310)
   const off = useHealth.subscribe((s) => seen.push(s.slow))
   for (let i = 0; i < 3; i++) {
-    later(9)
+    later(8)
     frames(40, 310)
   }
   off()

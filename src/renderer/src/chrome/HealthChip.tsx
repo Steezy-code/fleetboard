@@ -15,8 +15,8 @@ export function HealthChip() {
         {slow && `Slow ${slow.what}. ${ADVICE}`}
       </span>
       {slow && (
-        <span className="needs-badge no-drag" style={{ cursor: 'default', fontVariantNumeric: 'tabular-nums' }} title={ADVICE}>
-          <Gauge size={12} /> {healthText(slow)}
+        <span className="pill untested slow-chip no-drag" title={ADVICE}>
+          <Gauge size={11} /> {healthText(slow)}
         </span>
       )}
     </>

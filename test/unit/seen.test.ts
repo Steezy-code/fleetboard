@@ -27,6 +27,15 @@ test('the page is told when its window is minimized or hidden, and when the comp
   assert.deepEqual(on(power, 'resume'), seen)
   on(win, 'minimize', { minimized: true })
   on(power, 'suspend')
-  assert.deepEqual(on(power, 'resume'), unseen, 'awake, but still minimized')
+  assert.deepEqual(on(power, 'resume'), [], 'awake, but still minimized')
+  assert.deepEqual(on(win, 'enter-full-screen', { minimized: false }), seen, 'a full-screen window comes back with this, and no restore')
+
+  assert.deepEqual(on(win, 'show'), [], 'started a second time: it was on screen all along')
+  assert.deepEqual(on(win, 'focus'), [])
+  for (const back of ['focus', 'show', 'restore']) {
+    assert.deepEqual(on(power, 'suspend'), unseen)
+    assert.deepEqual(on(win, back), seen, `somebody is there: the wake-up may never be told (${back})`)
+    assert.deepEqual(on(power, 'resume'), [])
+  }
   assert.deepEqual(on(power, 'suspend', { destroyed: true }), [], 'the window is gone')
 })

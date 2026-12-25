@@ -6,17 +6,29 @@ import { powerMonitor, type BrowserWindow } from 'electron'
  */
 export function tellSeen(win: BrowserWindow, emit: (channel: string, ...args: unknown[]) => void) {
   let asleep = false
+  /** what the page goes by: a new one takes itself to be seen */
+  let told = true
   const tell = () => {
-    if (!win.isDestroyed()) emit('win:seen', !asleep && win.isVisible() && !win.isMinimized())
+    if (win.isDestroyed()) return
+    const seen = !asleep && win.isVisible() && !win.isMinimized()
+    // only a change: starting Fleetboard a second time sends 'show' for a window that was there all along
+    if (seen !== told) emit('win:seen', (told = seen))
   }
-  const sleeps = (is: boolean) => () => {
-    asleep = is
+  const awake = () => {
+    asleep = false
     tell()
   }
   win.on('minimize', tell)
-  win.on('restore', tell)
   win.on('hide', tell)
-  win.on('show', tell)
-  powerMonitor.on('suspend', sleeps(true))
-  powerMonitor.on('resume', sleeps(false))
+  // a full-screen window that was minimized comes back with this instead of 'restore'
+  win.on('enter-full-screen', tell)
+  powerMonitor.on('suspend', () => {
+    asleep = true
+    tell()
+  })
+  powerMonitor.on('resume', awake)
+  // 'resume' does not always follow, and these say as much: somebody is there
+  win.on('restore', awake)
+  win.on('show', awake)
+  win.on('focus', awake)
 }
