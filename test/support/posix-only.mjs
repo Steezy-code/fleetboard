@@ -8,4 +8,5 @@ import path from 'node:path'
  */
 export const POSIX_ONLY = new Set(['orphans', 'pty-enter-race', 'pty-dispose', 'cli-run', 'pty-send', 'write-text', 'stray-children'])
 
-export const refusedHere = (file) => process.platform === 'win32' && POSIX_ONLY.has(path.basename(file).replace(/\.test\.ts$/, ''))
+/** In lower case, because Windows opens a file by its name in any case. */
+export const refusedHere = (file) => process.platform === 'win32' && POSIX_ONLY.has(path.basename(file).toLowerCase().replace(/\.test\.ts$/, ''))

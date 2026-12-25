@@ -22,10 +22,12 @@ test('on Windows such a file is refused before any of it runs', { skip: process.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-posix-only-'))
   try {
     const mark = path.join(dir, 'ran')
-    const file = path.join(dir, 'pty-send.test.ts')
-    fs.writeFileSync(file, `import fs from 'node:fs'\nfs.writeFileSync(${JSON.stringify(mark)}, '')\n`)
+    // Windows opens a file by its name in any case
+    const [file, cased] = ['pty-send.test.ts', path.join('cased', 'Pty-Send.test.ts')].map((f) => path.join(dir, f)) as [string, string]
+    fs.mkdirSync(path.dirname(cased))
+    for (const f of [file, cased]) fs.writeFileSync(f, `import fs from 'node:fs'\nfs.writeFileSync(${JSON.stringify(mark)}, '')\n`)
     const { NODE_TEST_CONTEXT: _, ...env } = process.env
-    for (const args of [['--test', file], [file]]) {
+    for (const args of [['--test', file], [file], ['--test', cased], [cased]]) {
       const r = spawnSync(process.execPath, ['--import', './test/support/register.mjs', ...args], { cwd: path.resolve(unit, '../..'), env, encoding: 'utf8' })
       assert.notEqual(r.status, 0)
       assert.match(r.stdout + r.stderr, /would start the real CLI/)
