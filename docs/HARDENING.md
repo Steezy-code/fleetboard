@@ -16,12 +16,17 @@ A merge is refused where git would write the files to another folder than that o
 
 An agent could set that right after the question. So Fleetboard also names the folder to every git that it starts for its own work: the nearest one with a `.git`, from where it works upwards (`GIT_WORK_TREE`, which git ranks above `core.worktree`). What it merges, the files of a worktree it makes, and what it commits there for a team or in Finish are of that folder, whatever the config says by then. Git hands the name on to the programs it starts, such as content filters, and git-lfs is given it too. The Git card and the sweep go by your config instead, as git does in your terminal; Pull and Checkout ask right before they write.
 
-A merge, and undoing one, is refused as well where a folder on the way to one of the files is a link. On Windows git goes through a junction as if it were a folder, and writes, overwrites and deletes behind it. The refusal names the link. The project itself may lie behind one. The link to your own `node_modules` that Fleetboard puts into a worktree stops only a branch that has files under it.
+A merge, and undoing one, is refused as well where a folder on the way to one of the files that come in is a link. On Windows git goes through a junction as if it were a folder, and writes, overwrites and deletes behind it. The refusal names the link. The project itself may lie behind one. The link to your own `node_modules` that Fleetboard puts into a worktree stops only a branch that has files under it.
 
 What this does not cover:
 
 - A link that is made between that look and the merge, or in a new worktree before its files are there.
-- A file that you have moved since the agent began: git changes it in its new place, and the way there is not looked at.
+- On Windows, a junction where no file that comes in leads through it by that name. Git still writes, overwrites or deletes behind it in these cases:
+  - Your repository has files under it already, or something of its name. A merge that git cannot start, for one file in its way, puts back every file of the last commit, also those behind the junction, and takes out what is in the place of a file.
+  - You have moved a file there since the agent began. Git changes it in its new place.
+  - The branch has a file with the junction's own name, and git ignores what is behind it. The same goes for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`.
+  - The path is spelled in another way that Windows takes for the same, such as `docs.`, and `core.protectNTFS` is off.
+- A junction that is made by the id of a volume (`\\?\Volume{…}\`): it is not seen as a link.
 - Pull and Checkout in the Git card do not look for links, and a `core.worktree` that is set after their question counts.
 - A worktree's own `.git` file says which repository it belongs to. Where an agent has it name another one, what Fleetboard commits in that worktree goes there. The files stay where they are.
 - A project that lies inside another repository, whose own `.git` is taken away for just that moment: the folder of the outer one is named then.

@@ -811,14 +811,14 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
  * junction as if it were a folder, so what an agent's branch has under it was written over, or deleted, wherever it leads.
  * A folder above the repository may be a link.
  *
- * One that HEAD has as a file is no such folder. Git takes it out before it makes the folder, or refuses where it is not
- * that link any more. The app's own link in a worktree (LINKED_DIRS) stops only a branch that has files under it, which
- * would get into the user's own node_modules. Where the repository has some there already, no link is made.
+ * One that HEAD has as a file is let through: git takes out a link that it tracks before it makes the folder. The app's
+ * own link in a worktree (LINKED_DIRS) stops only a branch that has files under it, which would get into the user's own
+ * node_modules. Where the repository has some there already, no link is made.
  *
  * ponytail: looked at once, so a link that is made between this and the merge gets past, as does one in a new worktree
- * before its files are there. To close that, git itself would have to refuse a junction. And where the user has moved a file
- * since the agent began, git changes it in its new place, which is not among these: behind a link there, but only one that
- * is the same as the user's to the letter.
+ * before its files are there. To close that, git itself would have to refuse a junction. And only the way to what comes in is
+ * looked at, by lstat: docs/HARDENING.md has what git writes behind a junction besides. To look at every file that git has
+ * would close it, but refuse each merge where the user keeps a tracked folder elsewhere, with a junction in its place.
  */
 export async function linkInTheWay(cwd: string, incoming: string[]): Promise<string> {
   const top = workTree(cwd)
