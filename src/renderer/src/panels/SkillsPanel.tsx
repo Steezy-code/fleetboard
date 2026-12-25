@@ -220,7 +220,7 @@ function UseInConsole({ slug }: { slug: string }) {
   }
   return (
     <div style={{ position: 'relative' }}>
-      <button className="btn sm" disabled={!list.length} title={list.length ? '' : 'No running consoles'} onClick={() => setOpen(!open)}>
+      <button className="btn sm" disabled={!list.length} title={list.length ? '' : 'No running agents'} onClick={() => setOpen(!open)}>
         <Terminal size={12} /> Use in console
       </button>
       {open && (

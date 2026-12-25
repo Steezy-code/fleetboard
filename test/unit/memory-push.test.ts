@@ -54,6 +54,14 @@ test('only consoles are listed, and in workspace order', () => {
   )
 })
 
+test('a shell is not offered: it would run a card, which is often a model’s words, as a command', () => {
+  const p = project([node('c1', 'one', 'claude'), node('c2', 'terminal', 'shell'), { ...node('c3', 'web', 'claude'), data: { ...node('c3', 'web', 'claude').data, command: 'npm run dev' } as never }, node('c4', 'old', 'removed-cli')])
+  assert.deepEqual(
+    pushTargets(p, { c1: true, c2: true, c3: true, c4: true }).map((t) => t.id),
+    ['c1']
+  )
+})
+
 test('the skills panel lists the same consoles, live ones only', () => {
   // it had its own copy of the delimited string, with the same consequence: a live console named
   // with a | lost its id, so /slug went to the wrong console or to none

@@ -8,7 +8,7 @@
 import { activeLead, looksLikeBoardCommand, sendGoal } from '../engine/fleet'
 import { AGENTS, readOnlyAgent } from '@shared/agents'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive } from '../engine/consoles'
+import { agentLabel, isLive, leftOut } from '../engine/consoles'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
@@ -23,7 +23,6 @@ import {
   freezeTargets,
   isPronoun,
   beginPlanRun,
-  leftOut,
   namesOf,
   norm,
   panelFor,

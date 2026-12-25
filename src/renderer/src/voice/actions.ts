@@ -6,7 +6,7 @@ import { AGENTS, AGENT_ALIASES } from '@shared/agents'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { pauseNotes, type PauseResult } from '@shared/stop'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive, isShell, killConsoles, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
+import { agentLabel, isLive, isShell, killConsoles, leftOut, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
 import { panicStop } from '../engine/panic'
 import { handoff } from '../engine/handoff'
 import { memberOf } from '../engine/fleet'
@@ -216,10 +216,6 @@ export function recipients(a: Of<'send'>, before?: Set<string>): { ids: string[]
   const left = ids.filter((id) => isShell(id) && !named(id))
   return { ids: ids.filter((id) => !left.includes(id)), left: [...(a.left ?? []), ...left], missing }
 }
-
-/** The shells a message left out, why, and how it would get there. */
-export const leftOut = (left: string[]) =>
-  left.length ? `Left out ${namesOf(left)}, which would run it as a command. To send it there, name ${left.length === 1 ? 'it' : 'one'}.` : ''
 
 /**
  * Whether a model's message to this console is asked about first (mayRunIn). It acts on it with no model or person in

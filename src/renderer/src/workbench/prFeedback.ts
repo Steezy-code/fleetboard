@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
-import { isLive, sendToConsole, spawnConsoles } from '../engine/consoles'
+import { isLive, isShell, sendToConsole, spawnConsoles } from '../engine/consoles'
 import { delivered, useFleet } from '../engine/fleet'
 import { useCi } from './ciStore'
 import { maySpendOn } from '../engine/guards'
@@ -93,13 +93,14 @@ type PrRef = { branch: string; fork: boolean }
 /**
  * Who works on this PR's branch now: a console we gave it to, or the live Lead whose branch it is.
  * Never for a fork's PR: anyone can name a branch like one of ours, and what they write would reach
- * our agent as if it were about its own work.
+ * our agent as if it were about its own work. Never a shell either, which would run it: a console that was started
+ * for the branch can be one, from when Shell could be the default agent, or since its own agent was removed.
  */
 export function ownerOf({ branch, fork }: PrRef): { id: string; name: string; lead: boolean } | null {
   if (fork) return null
   const mine = (extras().prAgents ?? {})[branch] as string | undefined
   const nameOf = (id: string) => (allConsoles().find((c) => c.id === id)?.data.name as string) ?? 'its agent'
-  if (mine && isLive(mine)) return { id: mine, name: nameOf(mine), lead: false }
+  if (mine && isLive(mine) && !isShell(mine)) return { id: mine, name: nameOf(mine), lead: false }
   const lead = Object.values(useFleet.getState().state?.members ?? {}).find((m) => m.role === 'lead' && m.branch === branch && m.status !== 'closed' && isLive(m.id))
   if (lead) return { id: lead.id, name: lead.name, lead: true }
   return null

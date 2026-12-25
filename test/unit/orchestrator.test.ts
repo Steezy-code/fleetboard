@@ -2,9 +2,13 @@
 import { ipc } from '../support/renderer-env'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const { useApp } = await import('@/state/store')
-const { dispatchCommand, parseMentions } = await import('@/engine/orchestrator')
+const { commandFrom, dispatchCommand, parseMentions, useCommandLog } = await import('@/engine/orchestrator')
+const { OrchestratorView } = await import('@/orchestration/OrchestratorView')
+const { default: OrchestratorPanel } = await import('@/panels/OrchestratorPanel')
 
 function seed() {
   const con = (id: string, name: string, agentId = 'claude', groupId?: string) => ({ id, type: 'console', x: 0, y: 0, w: 100, h: 100, z: 1, groupId, data: { name, agentId } })
@@ -82,4 +86,54 @@ test('parseMentions: e-mail addresses and paths are not mentions', () => {
   assert.deepEqual(parseMentions('@Maya: mail bob@example.com about it.', isName), { mentions: ['Maya'], unknown: [], body: 'mail bob@example.com about it.' })
   assert.deepEqual(parseMentions('ask @Maya.', isName), { mentions: ['Maya'], unknown: [], body: 'ask' })
   assert.deepEqual(parseMentions('bump @angular/core', isName), { mentions: [], unknown: [], body: 'bump @angular/core' })
+})
+
+/** On the board besides: a terminal that is with the Backend team, and a dev server started from a claude tile. */
+function withShells() {
+  const { project, live } = useApp.getState()
+  const ws = project!.workspaces[0]!
+  const con = (id: string, groupId: string | undefined, data: object) => ({ ...ws.nodes[0]!, id, groupId, data })
+  const nodes = [...ws.nodes, con('sh', 'g1', { name: 'build-shell', agentId: 'shell' }), con('dev', undefined, { name: 'web', agentId: 'claude', command: 'npm run dev' })]
+  useApp.setState({ toasts: [], live: { ...live, sh: true, dev: true }, project: { ...project!, workspaces: [{ ...ws, nodes }] } as never })
+  useCommandLog.setState({ logs: {} })
+}
+
+test('a shell gets a command only by its name; left out, the toast and the log say so and how it would get there', () => {
+  const both = 'Left out build-shell, web, which would run it as a command. To send it there, name one.'
+  const one = (name: string) => `Left out ${name}, which would run it as a command. To send it there, name it.`
+  const all = ['maya', 'leo', 'ivy', 'maya2']
+  const cases: [string, string[], string, string][] = [
+    ['run the tests', all, `Sent to 4 agents. ${both}`, both],
+    ['@all run the tests', all, `Sent to 4 agents. ${both}`, both],
+    ['@backend run the tests', ['leo', 'ivy'], `Sent to 2 agents. ${one('build-shell')}`, one('build-shell')],
+    ['@claude run the tests', ['maya', 'ivy', 'maya2'], `Sent to 3 agents. ${one('web')}`, one('web')],
+    ['@shell run the tests', [], `Nothing was sent. ${one('build-shell')}`, one('build-shell')],
+    ['@build-shell run the tests', ['sh'], 'Sent to build-shell', ''],
+    ['@Maya @web run the tests', ['maya', 'dev'], 'Sent to 2 agents', ''],
+    ['@backend @build-shell run the tests', ['leo', 'ivy', 'sh'], 'Sent to 3 agents', '']
+  ]
+  for (const [text, to, toast, log] of cases) {
+    ipc.sent.length = 0
+    seed()
+    withShells()
+    commandFrom('drawer', text, useApp.getState().project!.workspaces[0]!.nodes.filter((n) => n.type === 'console').map((n) => n.id))
+    assert.deepEqual(pastes(), to.map((id) => [id, 'run the tests']), text)
+    assert.deepEqual(useApp.getState().toasts.map((t) => t.text), [toast], text)
+    assert.equal(useCommandLog.getState().logs.drawer![0]!.left, log, text)
+  }
+  // one that is not running would not get it by its name either
+  useApp.setState((s) => ({ live: { ...s.live, sh: false } }))
+  const r = dispatchCommand('@shell run the tests')
+  assert.deepEqual([r.left, r.skipped.map((s) => s.id)], [[], ['sh']])
+})
+
+test('what the Orchestrator counts is who a command without a name reaches, and its log shows who was left out', () => {
+  withShells()
+  const drawn = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el)
+  assert.match(drawn(createElement(OrchestratorView, { scope: 'drawer' })), /placeholder="Command 4 agents…/)
+  assert.match(drawn(createElement(OrchestratorPanel)), />4 agents · 1 group</)
+  commandFrom('drawer', '@shell run the tests', [])
+  // server rendering reads the store's initial state
+  useCommandLog.getInitialState().logs = useCommandLog.getState().logs
+  assert.match(drawn(createElement(OrchestratorView, { scope: 'drawer' })), /not sent[\s\S]*Left out build-shell, which would run it as a command\. To send it there, name it\./)
 })

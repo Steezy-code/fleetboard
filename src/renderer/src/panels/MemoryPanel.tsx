@@ -480,13 +480,13 @@ function PushView({ cards, onBack }: { cards: MemoryCard[]; onBack: () => void }
       }
     >
       {list.length === 0 ? (
-        <div className="empty">No consoles on the board yet.</div>
+        <div className="empty">No agents on the board yet.</div>
       ) : (
         <div className="settings-rows">
           <label className="settings-row" style={{ cursor: 'pointer' }}>
             <input type="checkbox" checked={all} disabled={!liveIds.length} onChange={() => setPicked(all ? [] : liveIds)} />
             <span className="grow" style={{ fontWeight: 550 }}>
-              All running consoles
+              All running agents
             </span>
             <span className="dim small">{liveIds.length}</span>
           </label>

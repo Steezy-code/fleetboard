@@ -3,6 +3,7 @@ import { Spline } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import type { NodeProps } from './types'
 import { useApp } from '../state/store'
+import { isShell } from '../engine/consoles'
 import { wiredConsoleIds } from '../engine/orchestrator'
 import { OrchestratorView } from '../orchestration/OrchestratorView'
 import { plural, useStatuses } from '../orchestration/fleet'
@@ -55,7 +56,7 @@ export default function OrchestratorNode({ node, zoom }: NodeProps) {
         </button>
       </div>
       <div className="orch-meta">
-        {plural(ids.length, 'agent')} · {plural(wiredTeams, 'group')}
+        {plural(ids.filter((id) => !isShell(id)).length, 'agent')} · {plural(wiredTeams, 'group')}
       </div>
       <OrchestratorView
         scope={node.id}

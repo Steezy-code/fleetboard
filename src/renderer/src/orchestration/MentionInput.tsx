@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { CornerDownLeft, Users } from 'lucide-react'
 import { mentionToken } from '../engine/orchestrator'
-import { agentColor, agentLabel } from '../engine/consoles'
+import { agentColor, agentLabel, isShell } from '../engine/consoles'
 import { useFleet } from './fleet'
 
 interface Suggestion {
@@ -34,7 +34,7 @@ export function MentionInput({
   const ref = useRef<HTMLInputElement>(null)
 
   const all = useMemo<Suggestion[]>(() => {
-    const out: Suggestion[] = [{ key: 'all', token: '@all', label: 'all', sub: `every console · ${fleet.consoles.length}`, color: 'var(--accent)', team: true }]
+    const out: Suggestion[] = [{ key: 'all', token: '@all', label: 'all', sub: `every agent · ${fleet.consoles.filter((c) => !isShell(c.id)).length}`, color: 'var(--accent)', team: true }]
     for (const t of fleet.teams)
       out.push({ key: t.id, token: mentionToken(t.name), label: t.name, sub: `team · ${t.memberIds.length}`, color: 'var(--accent)', team: true })
     for (const c of fleet.consoles)
