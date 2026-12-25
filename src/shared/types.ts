@@ -261,6 +261,8 @@ export interface SoloPreview extends PushPreview {
   /** subjects, newest first */
   commits: string[]
   diff: string
+  /** why git could not say what a push would take along: it can be merged then, but not pushed */
+  unread?: string
 }
 
 /** A conversation of an agent CLI on this computer (main/transcripts.ts). */

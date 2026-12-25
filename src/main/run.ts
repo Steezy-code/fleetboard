@@ -327,10 +327,10 @@ const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
 /**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
  * that an agent made (push.followTags; a release may start from one), options for the server, or commits of a submodule.
- * Where the commit names one of a submodule that no remote has, git refuses the push and says which. Of a submodule that
- * is not checked out in the folder it says nothing. The Git card's Push is the user's own, and goes by their settings.
+ * Whether a remote has the submodule's commit is not asked: git's own check for that (`check`) knows only of branches, and
+ * refuses the release of a library that only a tag has. The Git card's Push is the user's own, and goes by their settings.
  */
-const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=check']
+const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=no']
 
 /**
  * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
@@ -412,6 +412,27 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
       }
   }
   return run('git', [...first, ...hardened], { cwd, env, ...rest })
+}
+
+/**
+ * Why files that git writes for a merge in `cwd` would land elsewhere, or ''. `core.worktree` in .git/config names the folder
+ * they go to. An agent can point it above the project, or at another repository, and git writes there and reports success.
+ * That there is such a key says nothing: git sets one in each submodule. So git itself is asked, twice. `cwd` must be inside
+ * the folder it would write to, which a folder beside is not, or one in the project. And from there it must find the same
+ * repository again, which it does not in a folder above, or in another repository. Git answers with real paths, whatever
+ * link or casing the folder was opened by.
+ *
+ * ponytail: a `.git` file in the folder above that names this repository would pass. Who can write that can write there.
+ */
+export async function strayFolder(cwd: string): Promise<string> {
+  const unknown = (r: RunOut) => `git did not say which folder it would write to (${r.stderr.trim().split('\n')[0]}).`
+  const here = await git(cwd, ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'])
+  const [inside, repo, top = ''] = here.stdout.trim().split('\n')
+  if (here.code !== 0) return unknown(here)
+  const there = await git(top, ['rev-parse', '--absolute-git-dir'])
+  if (there.code < 0) return unknown(there)
+  if (inside === 'true' && there.stdout.trim() === repo) return ''
+  return `git would write to ${top}, which is not the folder of this repository. The setting core.worktree in ${repo} says so. Take it out, then try again.`
 }
 
 /**

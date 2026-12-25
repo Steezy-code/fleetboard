@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { emptyFleet } from '../../src/shared/fleet'
+import { reviewReady } from '../../src/shared/mergeReview'
 import type { SoloPreview } from '../../src/shared/types'
 import { ipcMain } from '../support/electron-stub'
 
@@ -31,7 +32,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { declareProject } = await import('../../src/main/roots')
-const { git } = await import('../../src/main/run')
+const { git, strayFolder } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (d: string, files: Record<string, string>) => {
   for (const [name, text] of Object.entries(files)) {
@@ -189,6 +190,10 @@ await team('pointer', pointer, { mine: submodule, project: '' })
 for (const id of ['one', 'two']) await team(id, work)
 const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
+const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
+await team('stray', anew)
+await team('names', (top) => commit(top, 'work', { 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
+await team('old', work)
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
 /** how long it takes to end a console */
@@ -196,6 +201,7 @@ let stopping = Promise.resolve()
 register({ ipc: ipcMain, ptys: { folders: () => [] }, emit: () => {} } as any)
 await fleet.register({ ipc: ipcMain, emit: () => {}, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: () => stopping, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)
+;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
 /** a team with a card for what is on its branch now */
 const teamOf = async (id: string) => {
   const at = teams.get(id)!
@@ -263,14 +269,28 @@ test('neither a replace ref nor a grafts file changes what is shown', async () =
   await shown()
 })
 
-test('a submodule’s new commit is shown whatever .gitmodules says, and is not pushed where nobody could fetch it', async () => {
-  const at = await solo(pointer, submodule, '')
+test('a team’s card names a file with an umlaut as it is, and marks it where the user ruled it out', async () => {
+  const at = await teamOf('names')
+  assert.deepEqual([at.ready().files, at.ready().stat!.map((f) => f.path)], [['Entwürfe/Größe.md', 'app/b.ts'], ['Entwürfe/Größe.md', 'app/b.ts']])
+  ruledOut('names', 'Entwürfe')
+  assert.deepEqual(reviewReady(fleet.fleetState('names')!)!.flags, [{ path: 'Entwürfe/Größe.md', outside: false, excluded: 'Entwürfe' }])
+})
+
+test('a submodule’s new commit is shown whatever .gitmodules says, and a push takes along nothing of the submodule', async () => {
+  const at = await solo((top) => {
+    pointer(top)
+    // on no branch there, as the release of a library can be
+    g(path.join(top, 'sub'), 'tag', 'v1')
+    g(path.join(top, 'sub'), 'push', '-q', 'origin', 'v1')
+    commit(path.join(top, 'sub'), 'more of it')
+  }, submodule, '')
   // as a user has it who wants a push to bring the submodules along
   g(at.d, 'config', 'submodule.recurse', 'true')
+  g(at.d, 'config', 'push.recurseSubmodules', 'on-demand')
   const p = await at.look()
   assert.match(p.diff, /^\+Subproject commit /m)
-  assert.match(await at.push(p), /^Push failed: The following submodule paths contain changes that can\nnot be found on any remote:\n {2}sub\n/)
-  assert.deepEqual([branches(at.remote), branches(`${at.d}-sub.git`)], [[], []])
+  assert.equal(await at.push(p), OPENED[1].trim())
+  assert.deepEqual([branches(at.remote), g(`${at.d}-sub.git`, 'log', '--all', '--format=%s').split('\n')], [[at.branch], ['s2', 's1']])
 
   const crew = await teamOf('pointer')
   assert.deepEqual(crew.ready().files, ['.gitmodules', 'sub'])
@@ -280,6 +300,10 @@ test('a submodule’s new commit is shown whatever .gitmodules says, and is not 
   // the one in the user's folder is not the agents', but .git/config is everyone's
   g(crew.d, 'config', 'submodule.sub.ignore', 'all')
   assert.match(await crew.merge(), /^this work changed sub \(ruled out by "sub"\)/)
+  // one that no remote has is not pushed either, and the changes say which it is
+  g(crew.d, 'config', 'push.recurseSubmodules', 'on-demand')
+  assert.equal(await crew.push(), OPENED[1].trim())
+  assert.deepEqual([branches(crew.remote), g(`${crew.d}-sub.git`, 'log', '--all', '--format=%s')], [[crew.branch], 's1'])
 })
 
 /** A merge in `top`, into a branch for which .git/config says how: a conflict stays one, and else the work comes in. */
@@ -320,6 +344,97 @@ test('a merge goes by no option in a config that settles a conflict without a wo
   assert.equal(await plainMerge(crew.d, crew.merge, /CONFLICT \(content\)/), '')
 })
 
+/**
+ * `core.worktree` names the folder that git writes the files to. With it on one above `top`, beside it, in it or in another
+ * repository, `does` is refused, says so, and writes nothing anywhere.
+ */
+async function onlyHere(top: string, does: () => Promise<string>, not: string, ...where: string[]) {
+  const beside = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  // one that says it has the same repository
+  const claims = fs.mkdtempSync(path.join(ALL, 'claims-'))
+  const own = g(top, 'rev-parse', '--absolute-git-dir')
+  fs.writeFileSync(path.join(claims, '.git'), `gitdir: ${own}\n`)
+  const before = head(top)
+  for (const to of [path.dirname(top), repo().d, beside, claims, path.join(top, 'infra')]) {
+    g(top, 'config', ...where, 'core.worktree', to)
+    const said = await does()
+    g(top, 'config', ...where, '--unset', 'core.worktree')
+    assert.ok(said.startsWith(`${not}: git would write to ${to.replaceAll('\\', '/')}, which is not the folder of this repository. The setting core.worktree in ${own} says so. Take it out, then try again.`), said)
+    assert.deepEqual([fs.existsSync(path.join(to, 'other')), head(top), g(top, 'status', '--porcelain')], [false, before, ''])
+  }
+  g(top, 'config', ...where, 'core.worktree', path.join(beside, 'gone'))
+  assert.match(await does(), new RegExp(`^${not}: git did not say which folder it would write to \\(`))
+  g(top, 'config', ...where, '--unset', 'core.worktree')
+}
+
+test('a merge writes to the folder of its repository or not at all, whatever core.worktree says, and so does its Undo', async () => {
+  const at = await solo(anew)
+  const p = await at.look()
+  await onlyHere(at.d, () => at.merge(p), 'Not merged')
+  assert.equal(await at.merge(p), '')
+
+  // a worker's branch into the Lead's: a worktree can have settings of its own
+  const crew = teams.get('stray')!
+  g(crew.top, 'branch', 'strays')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  g(crew.d, 'config', 'extensions.worktreeConfig', 'true')
+  const { members } = fleet.fleetState('stray')!
+  members.w = { ...members.stray!, id: 'w', name: 'Worker', role: 'worker', leadId: 'stray', cwd: ALL, branch: 'strays' }
+  const lead = () => tool('stray', 'fleet_merge', { worker: 'Worker' })
+  await onlyHere(crew.top, lead, 'Not merged', '--worktree')
+  assert.match(await lead(), /^Merged /)
+  await teamOf('stray')
+  await onlyHere(crew.d, crew.merge, 'Not merged')
+  assert.equal(await crew.merge(), '')
+  const undo = async () => (await fleet.revertMerge('stray', head(crew.d))).error ?? ''
+  await onlyHere(crew.d, undo, 'Not undone')
+  assert.equal(await undo(), '')
+  for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
+})
+
+test('nor do Pull and Checkout in the Git card write to another folder', async () => {
+  const { d } = repo()
+  g(d, 'checkout', '-q', '-b', 'theirs')
+  anew(d)
+  g(d, 'push', '-q', 'origin', 'theirs:main')
+  g(d, 'checkout', '-q', 'main')
+  g(d, 'branch', '-q', '-u', 'origin/main')
+  declareProject(d)
+  const says = (channel: string, ...args: string[]) => async () => (await ipcMain.invoke(channel, d, ...args)).error ?? ''
+  await onlyHere(d, says('git:checkout', 'theirs'), 'Not checked out')
+  await onlyHere(d, says('git:pull'), 'Not pulled')
+  assert.equal(await says('git:pull')(), '')
+  assert.ok(fs.existsSync(path.join(d, 'other', 'new.txt')))
+})
+
+test('a repository whose files are elsewhere than its .git, or that is reached another way, is merged into as ever', async () => {
+  const { d } = repo()
+  submodule(d)
+  // git's own: each submodule has the key
+  const sub = path.join(d, 'sub')
+  assert.equal(g(sub, 'config', 'core.worktree'), '../../../sub')
+  const linked = `${d}-linked`
+  g(d, 'worktree', 'add', '-q', '-b', 'linked', linked)
+  const apart = `${d}-apart`
+  g(ALL, 'init', '-q', '--separate-git-dir', `${d}-apart-git`, apart)
+  commit(apart, 'one', { 'app/a.ts': 'a\n' })
+  const link = `${d}-link`
+  fs.symlinkSync(d, link, 'junction')
+  const folders = { sub, linked, apart, link, 'in a folder': path.join(d, 'app'), 'in a folder of a link': path.join(link, 'app'), 'in one of a linked worktree': path.join(linked, 'app') }
+  for (const [name, folder] of Object.entries(process.platform === 'win32' ? { ...folders, casing: path.join(d.toUpperCase(), 'APP') } : folders)) assert.equal(await strayFolder(folder), '', name)
+  // named by the key in another way than git names it
+  g(d, 'config', 'core.worktree', link)
+  assert.equal(await strayFolder(d), '')
+
+  const root = sub
+  const { cwd, branch } = await createSolo(root, 'proj', 'Maya')
+  anew(cwd)
+  declareProject(root)
+  const p: SoloPreview = await ipcMain.invoke('solo:preview', root, 'proj', cwd)
+  await ipcMain.invoke('solo:merge', root, 'proj', cwd, branch, p.head, p.into)
+  assert.equal(fs.readFileSync(path.join(sub, 'other', 'new.txt'), 'utf8'), 'by an agent')
+})
+
 test('the Git card’s Pull goes by git’s own rules for a merge, or the user’s', async () => {
   const says = async (hooks: boolean) => (await git(made, ['config', '--get-regexp', '^merge\\.(directoryrenames|default)$'], { hooks })).stdout
   assert.deepEqual([await says(true), await says(false)], ['', 'merge.directoryrenames false\nmerge.default text\n'])
@@ -357,7 +472,6 @@ test('a push sends the commit alone, with no tag and no option from the config',
 
 test('the Git card’s Push is the user’s own, and goes by their settings', async () => {
   const { d, remote } = repo()
-  ;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
   declareProject(d)
   g(d, 'config', 'push.followTags', 'true')
   g(d, 'tag', '-a', 'v1', '-m', 'a release')
@@ -409,6 +523,35 @@ test('before a push the user is told every address, and how many commits of thei
   g(crew.d, 'checkout', '-q', '--detach')
   await assert.rejects(crew.ask(), /^Error: Your checkout is not on a branch \(detached HEAD\)\./)
   g(crew.d, 'checkout', '-q', 'main')
+})
+
+test('where git cannot say what a push would take along, nothing is pushed, and a console’s work can still be merged', async () => {
+  const at = await solo(work)
+  const broken = path.join(at.d, '.git', 'refs', 'remotes', 'origin', 'broken')
+  fs.writeFileSync(broken, `${'1'.repeat(40)}\n`)
+  const p = await at.look()
+  assert.deepEqual([p.to, p.own], [[], 0])
+  assert.match(p.unread!, /^What would be pushed could not be read: fatal: bad object origin\/broken/)
+  assert.equal(await at.merge(p), '')
+
+  // a commit that is not there is not the same as one that has nothing in common with the team's
+  const crew = await teamOf('old')
+  const lead = fleet.fleetState('old')!.members.old!
+  const { base } = lead
+  lead.base = '1'.repeat(40)
+  await assert.rejects(crew.ask(), /^Error: What would be pushed could not be read: fatal: /)
+  lead.base = g(crew.d, 'commit-tree', '-m', 'of its own', 'HEAD^{tree}')
+  assert.equal((await crew.ask()).own, 0)
+  lead.base = base
+})
+
+test('a card that names no commit is not pushed: that would send whatever the Lead is at now', async () => {
+  const at = await teamOf('old')
+  delete at.ready().head
+  const says = 'This card does not say which commit it is for, so nothing was pushed. Have the team finish again, and open the pull request from its new card.'
+  await assert.rejects(at.ask(), { message: says })
+  assert.equal(await at.push(undefined), says)
+  assert.deepEqual(branches(at.remote), [])
 })
 
 test('an address is shown without a user name and a password, and never as another server', () => {

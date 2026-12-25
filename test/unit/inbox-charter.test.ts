@@ -292,10 +292,11 @@ describe('the Ready card', () => {
     yes = true
     await press()
     assert.deepEqual(asked, [
-      `Pushes ${ready.branch} to https://one.invalid/r.git, and opens a draft pull request into main with the team's summary as its description.`,
-      `Pushes ${ready.branch} to https://one.invalid/r.git and two.invalid:r.git, and opens a draft pull request into dev with the team's summary as its description. 2 commits of your own that are not on origin go up with it.`
+      `Pushes ${ready.branch} to https://one.invalid/r.git. If the branch has no pull request yet, a draft into main is opened, with the team's summary as its description.`,
+      `Pushes ${ready.branch} to https://one.invalid/r.git and two.invalid:r.git. If the branch has no pull request yet, a draft into dev is opened, with the team's summary as its description. 2 commits of your own that are not on origin go up with it.`
     ])
     assert.deepEqual(ipc.callsTo('fleet:openPr'), [['p', 'abc', 'dev']])
+    assert.deepEqual(toasts, ['The branch is pushed and has its pull request.'])
     ipc.handle('fleet:beforePr', () => Promise.reject(new Error('Your checkout is not on a branch')))
     toasts.length = 0
     await press()
