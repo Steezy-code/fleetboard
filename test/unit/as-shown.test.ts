@@ -32,6 +32,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { linkInTheWay } = fleet
+const { read } = await import('../../src/main/journal')
 const { declareProject } = await import('../../src/main/roots')
 const { git, strayFolder, workTree } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -451,10 +452,14 @@ test('what the app commits is in the worktree, and nothing from a folder that co
 })
 
 test('a merge writes to the folder of its repository or not at all, whatever core.worktree says or a link leads to, and so does its Undo', async () => {
+  /** What the Night log has of merges, of undone ones, and of what teams took. */
+  const log = () => (['fleet.merge', 'fleet.undo', 'team'] as const).map((kind) => read({ kind }).length)
+  const [merges, undone, records] = log() as [number, number, number]
   const at = await solo(anew)
   const p = await at.look()
   await onlyHere(at.d, () => at.merge(p), 'Not merged')
   await noLink(at.d, () => at.merge(p), 'Not merged')
+  assert.deepEqual(log(), [merges, undone, records], 'what was refused is not in the Night log')
   assert.equal(await tooLate('merge', () => at.merge(p)), '')
 
   // a worker's branch into the Lead's: a worktree can have settings of its own
@@ -472,12 +477,15 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
   await teamOf('stray')
   await onlyHere(crew.d, crew.merge, 'Not merged')
   await noLink(crew.d, crew.merge, 'Not merged')
+  assert.deepEqual(log(), [merges + 1, undone, records], 'nor counted among what teams took')
   assert.equal(await tooLate('merge', crew.merge), '')
   assert.ok(fs.existsSync(path.join(crew.d, 'other', 'new.txt')))
   const undo = async () => (await fleet.revertMerge('stray', head(crew.d))).error ?? ''
   await onlyHere(crew.d, undo, 'Not undone')
   await noLink(crew.d, undo, 'Not undone')
+  assert.deepEqual(log().slice(0, 2), [merges + 2, undone])
   assert.equal(await tooLate('revert', undo), '')
+  assert.deepEqual(log(), [merges + 2, undone + 1, records + 1])
   for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
 })
 
