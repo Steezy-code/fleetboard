@@ -115,7 +115,7 @@ let looks = Promise.resolve()
 let hands = 0
 // ponytail: in memory, so the half hour starts again with the app
 const shown: Record<string, number> = {}
-/** written in the Night log, and since then only made way: not written again when it comes back */
+/** written in the Night log, and since then only made way: when its cause was last there. Not written again when it comes back, unless that is half an hour ago. */
 const written: Record<string, number> = {}
 
 /** The notice on the card, if there is one. */
@@ -185,6 +185,7 @@ async function lookNow() {
   // another board, or switched off, while main was asked for a screen
   if (last !== now) return
   const sigs = stopHolds() ? [] : signals(now, snap)
+  for (const { key } of sigs) if (now - (written[key] ?? -Infinity) < AGAIN_MS) written[key] = now
   const { up } = useNotice.getState()
   if (up) {
     if (!sigs.some((s) => s.key === up.signal.key)) settle(up.signal, "Oracle's notice went by itself")

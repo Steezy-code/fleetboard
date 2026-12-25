@@ -135,3 +135,13 @@ test('a picked route types its own words into that console while it is still at 
   await app.waitFor(async () => (await night()).some((l) => l.startsWith('You picked “Ask it what is blocking”')), { label: 'the Night log' })
   assert.deepEqual(app.rendererErrors, [])
 })
+
+test('the digest counts each notice once: Maya’s, which made way and came back three times, and Bo’s', async () => {
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
+  const button = '.drawer [title="Write today’s digest"]'
+  await app.waitFor(() => app.eval((sel) => !!document.querySelector(sel), button), { label: 'the button in the Night log' })
+  await app.click(button)
+  const digest = await app.waitFor(async () => (await app.texts('.docnode .doc-md'))[0], { label: 'the digest on the board' })
+  assert.match(digest, /Oracle pointed something out 2 times\./)
+  assert.deepEqual(app.rendererErrors, [])
+})

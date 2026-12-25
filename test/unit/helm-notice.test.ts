@@ -383,6 +383,28 @@ test('it does not come while something else is in front, nor stay when something
   assert.equal(night().length, 1, 'one line, for it was the same notice each time')
 })
 
+test('one that made way for an hour is still the same notice, and one whose cause was gone that long is not', async (t) => {
+  const pass = await stuck(t)
+  useApp.setState({ focusedNode: 'b' })
+  for (let m = 0; m < 60; m++) {
+    await again(pass)
+    await pass(0.5)
+  }
+  assert.equal(card(), null)
+  useApp.setState({ focusedNode: null })
+  await pass(0.5)
+  assert.ok(card(), 'back')
+  assert.equal(night().length, 1, 'written once')
+
+  useApp.setState({ focusedNode: 'b' })
+  screen.a = []
+  await pass(60)
+  useApp.setState({ focusedNode: null })
+  for (let i = 0; i < 3; i++) await again(pass)
+  assert.ok(card(), 'another')
+  assert.equal(night().length, 2)
+})
+
 test('it does not come within 3 seconds of a key or a click, wherever that was', async (t) => {
   const pass = await watch(t)
   await pass(11)
