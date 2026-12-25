@@ -196,7 +196,8 @@ src/renderer/src/
   tracker. Each mark is named `<expected status>: <what is on screen>`. `node test/tools/replay.mjs file.cast`
   prints the screen at each mark. To cover a new CLI or screen, record it and add marks.
 - `npm run test:e2e`: builds the app and drives it under Xvfb over the DevTools protocol (test/e2e/harness.ts),
-  each run with its own `FLEETBOARD_HOME`, home folder and PATH. `claude` there is a scripted fake
+  each run with its own `FLEETBOARD_HOME`, home folder and PATH (on Windows the PATH you have, less every folder
+  that holds an agent CLI, so that the app does not start the ones installed). `claude` there is a scripted fake
   (test/fake-agent/claude.mjs): a Claude-like TUI that runs the real hook commands, speaks MCP to the fleet
   server and follows a JSON scenario, so Teams run end to end without tokens. `E2E_SHOTS=dir` saves screenshots.
 - test/e2e/real: the same flows with the real CLIs, run by hand. Claude Code: `FLEETBOARD_REAL_CLAUDE_CONFIG`
