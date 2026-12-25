@@ -31,11 +31,11 @@ const shim = (name: string, text: string) => {
   fs.writeFileSync(file, text)
   return file
 }
-/** An empty file in the folder the shims are in. */
+/** An empty file in the folder the shims are in. Only one that may be run counts as a program, off Windows. */
 const target = (...rel: string[]) => {
   const file = path.join(shims, ...rel)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, '')
+  fs.writeFileSync(file, '', { mode: 0o755 })
   return file
 }
 
@@ -49,7 +49,7 @@ test("an npm .cmd wrapper gives what it runs, and whether with node; anything el
   assert.deepEqual(shimTarget(shim('dots', exeShim('node_modules\\x\\..\\@anthropic-ai\\claude-code\\bin\\claude.exe'))), { file: exe, node: false })
 
   // a .js script may be anywhere: project-local node_modules\.bin and pnpm's global bin both point outside their folder
-  for (const f of ['outside.exe', 'outside.js', 'outside']) fs.writeFileSync(path.join(dir, f), '')
+  for (const f of ['outside.exe', 'outside.js', 'outside']) fs.writeFileSync(path.join(dir, f), '', { mode: 0o755 })
   assert.deepEqual(shimTarget(shim('up', nodeShim('..\\outside.js'))), { file: path.join(dir, 'outside.js'), node: true })
   assert.deepEqual(shimTarget(shim('pnpm', pnpmShim('..\\outside.js'))), { file: path.join(dir, 'outside.js'), node: true })
   fs.mkdirSync(path.join(shims, 'folder.exe'))

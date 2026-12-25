@@ -328,8 +328,19 @@ test('the handlers take the project and the worktree only as folders Fleetboard 
     ['solo:pr', project, 'proj', cwd, head, 'main', 'title', ''],
     ['solo:remove', project, 'proj', cwd]
   ]
-  for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret, path.relative(process.cwd(), w.cwd)].flatMap((cwd) => calls(repo, cwd))])
+  for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret].flatMap((cwd) => calls(repo, cwd))])
     await assert.rejects(ipcMain.invoke(ch, ...args), /Outside the folders Fleetboard may use/, `${ch} ${args[2]}`)
+  // a relative one, that from here does lead to the worktree. From the folder the app was started in it can be on
+  // another drive, and then there is no relative path to it
+  const rel = path.relative(tmp, path.resolve(w.cwd))
+  const was = process.cwd()
+  process.chdir(tmp)
+  try {
+    assert.ok(!path.isAbsolute(rel) && fs.existsSync(path.join(rel, 'app', 'a.txt')), rel)
+    for (const [ch, ...args] of calls(repo, rel)) await assert.rejects(ipcMain.invoke(ch, ...args), /Outside the folders Fleetboard may use/, `${ch} ${rel}`)
+  } finally {
+    process.chdir(was)
+  }
   // a project id is a folder name here: one that climbs out never reaches a handler
   for (const id of ['..', '../proj', 'a/b', 'a\\b', '', 'proj\n']) assert.throws(() => validateIpc('solo:sweep', [repo, id, []]), Error, JSON.stringify(id))
   assert.ok(fs.existsSync(w.cwd))
