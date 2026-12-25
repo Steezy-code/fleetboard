@@ -101,3 +101,87 @@ test('the app knows which Fleetboard it is, and asks GitHub once whether there i
   assert.ok(shown.includes(`Fleetboard ${out.current}`), shown)
   await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
+
+/** A board of its own, its consoles shells that say over and over how many rows they have. Also what the window told main. */
+async function sizes() {
+  const sb = makeSandbox()
+  const repo = makeRepo(sb)
+  const a = await App.launch({ sandbox: sb, mainInspector: true })
+  await a.openProject(repo)
+  await a.evalMain(`{
+    const { ipcMain } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron')
+    globalThis.told = []
+    ipcMain.on('pty:resize', (_e, id, cols, rows) => told.push({ id, cols, rows }))
+  } 0`)
+  const loop = process.platform === 'win32' ? 'while (1) { "ROWS" + [Console]::WindowHeight + ";"; Start-Sleep -Milliseconds 100 }' : 'while :; do echo "ROWS$(stty size | cut -d" " -f1);"; sleep 0.1; done'
+  const said = async (id: string) => [...(await a.invoke<string>('pty:tail', id, 20_000)).matchAll(/ROWS(\d+);/g)].map((m) => Number(m[1]))
+  return {
+    a,
+    said,
+    told: (id: string) => a.evalMain<{ cols: number; rows: number }[]>(`told.filter((t) => t.id === '${id}').map(({ cols, rows }) => ({ cols, rows }))`),
+    spawn: async () => {
+      const id = await a.eval((loop) => (window as any).__fleetboard.spawnConsoles({ agentId: 'shell', initialPrompt: loop })[0] as string, loop)
+      await a.waitFor(async () => (await said(id)).length > 5, { timeout: 40_000, label: 'the shell says its size' })
+      return id
+    },
+    /** the tile in view at this zoom, laid out for it, and time for a size to reach the shell */
+    zoom: async (id: string, zoom: number) => {
+      await a.eval(({ id, zoom }) => {
+        const { useApp, activeWs } = (window as any).__fleetboard
+        const n = activeWs().nodes.find((n: any) => n.id === id)
+        useApp.getState().setCamera({ x: 200 - n.x * zoom, y: 150 - n.y * zoom, zoom })
+      }, { id, zoom })
+      await a.waitFor(() => a.eval(({ id, small }) => (document.querySelector(`[data-node-id="${id}"] .node-body`)!.clientHeight === 0) === small, { id, small: zoom < 0.5 }), { label: `laid out for zoom ${zoom}` })
+      await settle(1500)
+    }
+  }
+}
+
+test('a console keeps its size while its tile is too small to read', async () => {
+  const { a, said, told, spawn, zoom } = await sizes()
+  try {
+    const id = await spawn()
+    await zoom(id, 1)
+    const rows = (await said(id)).at(-1)!
+    const before = await told(id)
+    await zoom(id, 0.4)
+    const hit = await a.eval((id) => {
+      const tile = document.querySelector(`[data-node-id="${id}"]`)!
+      const r = tile.getBoundingClientRect()
+      const at = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((x) => [0.1, 0.3, 0.5, 0.7, 0.9, 1.2, 1.6].map((y) => document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)))
+      return { tile: at.filter((e) => tile.contains(e)).length, terminal: at.filter((e) => e?.closest('.node-body')).length }
+    }, id)
+    assert.deepEqual(hit, { tile: 25, terminal: 0 }, 'what is pressed is the tile, never its terminal')
+    await zoom(id, 1)
+    assert.deepEqual(await told(id), before, 'the window told main of no other size')
+    assert.deepEqual([...new Set(await said(id))], [rows], 'the shell has had one size')
+  } finally {
+    await a.close()
+  }
+})
+
+test('a console made, or given another font size, while too small to read gets its size when it can be read', async () => {
+  const { a, said, told, spawn, zoom } = await sizes()
+  try {
+    await a.eval(() => (window as any).__fleetboard.useApp.getState().setCamera({ x: 0, y: 0, zoom: 0.4 }))
+    const id = await spawn()
+    await zoom(id, 0.4)
+    assert.deepEqual([...new Set(await said(id))], [24], "a terminal's usual size, not one row")
+    await zoom(id, 1)
+    const small = (await told(id)).at(-1)
+    assert.ok(small && small.rows > 5 && small.cols > 40, JSON.stringify(small))
+    assert.equal((await said(id)).at(-1), small.rows)
+
+    await zoom(id, 0.4)
+    const before = await told(id)
+    await a.eval(() => (window as any).__fleetboard.useApp.getState().setSettings({ fontSize: 18 }))
+    await settle(1000)
+    assert.deepEqual(await told(id), before, 'nothing yet')
+    await zoom(id, 1)
+    const large = (await told(id)).at(-1)!
+    assert.ok(large.rows < small.rows && large.cols < small.cols, `${JSON.stringify(large)} after ${JSON.stringify(small)}`)
+    assert.equal((await said(id)).at(-1), large.rows)
+  } finally {
+    await a.close()
+  }
+})

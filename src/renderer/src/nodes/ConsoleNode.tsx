@@ -47,6 +47,19 @@ export default function ConsoleNode({ node }: Props) {
   )
 }
 
+/**
+ * The terminal, and by its onResize the program in it, gets the size of its box. A box with no height is that of
+ * a tile too small to read (zoom-compact), and says nothing about the size: the program keeps the one it has.
+ */
+function fitToBox(term: Terminal, fit: FitAddon) {
+  if (!term.element?.parentElement?.clientHeight) return
+  try {
+    fit.fit()
+  } catch {
+    /* not laid out yet, or hidden */
+  }
+}
+
 export function ConsoleTerminal({ node }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -77,11 +90,7 @@ export function ConsoleTerminal({ node }: Props) {
     term.open(host.current!)
     termRef.current = term
     fitRef.current = fit
-    try {
-      fit.fit()
-    } catch {
-      /* not laid out yet */
-    }
+    fitToBox(term, fit)
 
     // Let the CLI see Shift+Enter as a newline the way it does in common terminals.
     term.attachCustomKeyEventHandler((e) => {
@@ -150,13 +159,7 @@ export function ConsoleTerminal({ node }: Props) {
 
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
     const view = host.current!.ownerDocument.defaultView as (Window & typeof globalThis) | null
-    const ro = new (view ?? window).ResizeObserver(() => {
-      try {
-        fit.fit()
-      } catch {
-        /* hidden */
-      }
-    })
+    const ro = new (view ?? window).ResizeObserver(() => fitToBox(term, fit))
     ro.observe(host.current!)
     return () => {
       cancelled = true
@@ -173,7 +176,7 @@ export function ConsoleTerminal({ node }: Props) {
   useEffect(() => {
     if (termRef.current && termRef.current.options.fontSize !== fontSize) {
       termRef.current.options.fontSize = fontSize
-      fitRef.current?.fit()
+      if (fitRef.current) fitToBox(termRef.current, fitRef.current)
     }
   }, [fontSize])
   useEffect(() => {
