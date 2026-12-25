@@ -56,7 +56,12 @@ export async function summarise(id: string, name: string): Promise<boolean> {
   const request = `Summarise what ${name} tried`
   setVoice({ transcript: request, reply: '' })
   try {
-    const json = await askOracle(async () => triedPrompt(await consoleTail(id, CHARS)))
+    const json = await askOracle(async () => {
+      const tail = await consoleTail(id, CHARS)
+      // main lets go of a screen with its process: asked about nothing, a model makes something up
+      if (!tail.trim()) throw new Error('its terminal has ended or is empty')
+      return triedPrompt(tail)
+    })
     if (!json || !here()) return false
     const part = (key: string, max = STEP) => (typeof json[key] === 'string' ? plain(json[key], max) : '')
     const said = { doing: part('doing'), failed: part('failed'), tried: part('tried'), next: part('next') }

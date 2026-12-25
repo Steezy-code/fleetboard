@@ -253,6 +253,15 @@ test('a run that failed, no CLI, or a reply that is not usable: one sentence, an
   }
 })
 
+test('a console that ended right before the click has nothing left to read: that is said, and nobody is asked to make something of it', async () => {
+  // main lets go of the screen with the process
+  output = ''
+  answers(REPLY)
+  assert.equal(await summarise('a', 'Maya'), false)
+  assert.deepEqual([ipc.callsTo('cli:run'), useHelm.getState().tried, useHelm.getState().thinking], [[], null, false])
+  assert.deepEqual(toasts(), ['Oracle could not summarise what Maya tried: its terminal has ended or is empty'])
+})
+
 test('while it runs Oracle says so, and its stop button ends it without a word', async () => {
   let end: (r: unknown) => void = () => {}
   reply = () => new Promise((r) => (end = r))
