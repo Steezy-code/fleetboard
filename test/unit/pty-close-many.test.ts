@@ -17,7 +17,7 @@ if (!windows.skip) {
   for (const k of Object.keys(process.env)) if (k.toUpperCase() === 'PATH') delete process.env[k]
   process.env.PATH = [dir, path.join(process.env.SystemRoot!, 'System32'), process.env.SystemRoot].join(path.delimiter)
 }
-const { PtyManager } = await import('../../src/main/pty')
+const { PtyManager, programEnded } = await import('../../src/main/pty')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
 function manager() {
@@ -76,6 +76,46 @@ test('one that takes long to end holds the others up for a moment only', windows
   assert.deepEqual(asked, ['stuck', 'next'])
 })
 
+test('one that is closed twice is ended once', windows, async () => {
+  const { ptys, asked, finish } = pretend('a', 'b')
+  for (const id of ['a', 'b', 'a', 'b']) ptys.kill(id)
+  for (const i of [0, 1]) {
+    await settle()
+    finish[i]!()
+  }
+  await settle()
+  assert.deepEqual(asked, ['a', 'b'])
+})
+
+test('one that has ended is left alone before its exit is told, for its number may be another\'s by then', windows, async () => {
+  const { ptys, sessions, asked, finish } = pretend('a', 'b', 'c')
+  for (const id of ['a', 'b']) ptys.kill(id)
+  await settle()
+  // node-pty knows at once, and tells a second later
+  ;(sessions.get('b') as any).proc._agent = { exitCode: 0 }
+  finish[0]!()
+  await settle()
+  assert.deepEqual(asked, ['a'])
+  await ptys.dispose()
+  assert.deepEqual(asked, ['a', 'a at quit', 'c at quit'])
+})
+
+test('one that cannot be ended does not keep the others from it', windows, async () => {
+  const { ptys, sessions, asked } = pretend('broken', 'next')
+  Object.defineProperty((sessions.get('broken') as any).proc, 'pid', { get() { throw new Error('no number') } })
+  ptys.kill('broken')
+  ptys.kill('next')
+  await settle()
+  assert.deepEqual(asked, ['next'])
+})
+
+test('what was closed is not among the consoles a quit asks about', windows, () => {
+  const { ptys } = pretend('a', 'b', 'c')
+  ptys.kill('a')
+  assert.equal(ptys.open, 2)
+  assert.equal(ptys.size, 3, 'it still runs')
+})
+
 test('quitting ends the ones that still wait, each once', windows, async () => {
   const { ptys, asked, finish } = pretend('a', 'b', 'c')
   for (const id of ['a', 'b', 'c']) ptys.kill(id)
@@ -107,6 +147,20 @@ test('whoever waits for a console to end is not told so while it still waits for
   t.mock.timers.tick(100)
   await turns()
   assert.equal(gone, true, 'but not for ever')
+})
+
+test('node-pty knows that a console has ended before it tells', windows, async () => {
+  fs.writeFileSync(path.join(dir, 'fb-parent.cmd'), '@ping -n 2 127.0.0.1 >nul\r\n@exit /b 0\r\n')
+  const ptys = manager()
+  let told = false
+  ptys.onExit(() => (told = true))
+  await ptys.spawn({ id: 'brief', agentId: 'fb-parent', cwd: dir, cols: 80, rows: 24 })
+  const { proc } = (ptys as any).sessions.get('brief')
+  assert.equal(programEnded(proc), false)
+  while (!programEnded(proc) && !told) await new Promise((r) => setTimeout(r, 10))
+  assert.equal(told, false, 'was node-pty upgraded? see programEnded in pty.ts')
+  while (!told) await new Promise((r) => setTimeout(r, 25))
+  for (const other of [{}, { _agent: null }, { _agent: {} }]) assert.equal(programEnded(other as never), false, 'made differently: as if it runs')
 })
 
 test('real consoles closed together have all ended, and what they ran with them, also when a panic stop froze them while they waited', windows, async () => {

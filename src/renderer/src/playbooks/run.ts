@@ -59,6 +59,8 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
   if (!(await confirmTeamFolder(p.path))) return null
   app.toast(`${pb.name}: starting a Lead…`)
   const lead = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, title, charter })
+  // the user closed its tile before it had started: there is no Lead to speak of, nor to put tiles beside
+  if (lead.status === 'closed') return null
 
   // extra tiles (live preview, dev server) go to the right of the new Lead once it is on the board
   const tiles = pb.tiles?.(values) ?? []

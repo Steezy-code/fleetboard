@@ -104,6 +104,14 @@ export function releaseReader(proc: pty.IPty) {
 }
 
 /**
+ * Windows: whether a console's program has ended. onExit says so a second later, and all that while its number
+ * can be another program's. node-pty knows by its own handle, which no other program can come by; asking
+ * Windows about the number would find whoever has it now. A node-pty made differently counts as running, as
+ * it did before (test/unit/pty-close-many.test.ts then says so).
+ */
+export const programEnded = (proc: pty.IPty) => (proc as { _agent?: { exitCode?: number } | null })._agent?.exitCode !== undefined
+
+/**
  * Whether there is no folder at this path, links followed. A slow drive is waited for, and only a plain "not
  * there" counts: what cannot be looked at (no permission, a share that does not answer) is left to the start.
  */
@@ -409,6 +417,8 @@ export class PtyManager {
       if (own) (own.cancelled = true), this.starting.delete(id)
       return
     }
+    // asked once is enough: its number may be free by now, and then another's
+    if (s.ending) return
     s.ending = true
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
@@ -420,11 +430,16 @@ export class PtyManager {
       // 0.5, on a busy machine 5 instead of 1.
       // ponytail: consoles that end by themselves at the same moment are still exposed. Only a node-pty with a
       // lock closes that (1.2.0, in beta), and then this can go.
-      this.ending = this.ending.then(() => {
-        // the app is quitting, which ends them all, or it ended by itself while it waited
-        if (this.disposing || this.sessions.get(id) !== s) return
-        return new Promise((next) => (killTree(s.proc.pid, 'SIGKILL', next), setTimeout(next, END_APART_MS)))
-      })
+      this.ending = this.ending
+        .then(() => {
+          // the app is quitting, which ends them all, or it ended by itself while it waited
+          if (this.disposing || this.sessions.get(id) !== s || programEnded(s.proc)) return
+          // ponytail: it can still end, and its number go to another, before taskkill has started and looked it
+          // up, 0.2 to 0.7 s. Only a kill by handle closes that, which neither Node nor node-pty offers.
+          return new Promise<void>((next) => (killTree(s.proc.pid, 'SIGKILL', next), setTimeout(next, END_APART_MS)))
+        })
+        // one that goes wrong must not keep every later one from its turn
+        .catch(() => {})
       return
     }
     // a stopped process cannot act on a hangup until it runs again
@@ -841,7 +856,7 @@ export class PtyManager {
     const live = [...this.sessions.values()]
     if (IS_WIN) {
       // the window is going: end every console's tree before it does
-      for (const s of live) killTreeSync(s.proc.pid)
+      for (const s of live) if (!programEnded(s.proc)) killTreeSync(s.proc.pid)
       return letAllGo()
     }
     for (const s of live) wake(s.tree)
@@ -857,5 +872,10 @@ export class PtyManager {
 
   get size() {
     return this.sessions.size
+  }
+
+  /** How many a quit would take from the user: not what they closed, which only waits for its turn to be ended. */
+  get open() {
+    return [...this.sessions.values()].filter((s) => !s.ending).length
   }
 }

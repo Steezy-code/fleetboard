@@ -135,6 +135,8 @@ Runs of the real `PtyManager` in plain Node, each in a process of its own, with 
 - The times are medians. Busy is a load above 60%, mostly 90% and more, from other programs. A tile is gone at once either way, but its agent works on until its turn comes. A panic stop meanwhile freezes it like the rest, and it ends all the same. The bar counts what was closed until it has ended, so it says "All paused" only when that is so.
 - One crash in 25 is too few to show by counting that it is gone. The distance between two ends is what shows it: down to 1 µs before, never under 187 ms after, in 950 pairs.
 - Still exposed: consoles that end by themselves at the same moment, and in theory one that ends while another starts or is resized (0 of 20 runs each). Only a lock in node-pty closes that. It is in the 1.2.0 betas.
+- A console that ends while it waits is left alone: node-pty knows of the end by its own handle, a second before it reports it, and from then on the process number can be another program's. What is left is the time `taskkill` takes to start and look the number up, 0.2 to 0.7 s: the console would have to end in that time and its number be given out again.
+- One that waits to be ended still counts as running, because it is. Quitting does not ask about it, and ends it. Replacing the board from a backup is refused until it has ended, the phone lists it, and the message after a window crash counts it.
 
 ### Board saves hold main for about half as long; they are still synchronous
 

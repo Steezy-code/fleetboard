@@ -82,7 +82,8 @@ export async function sendGoal(goal: string, charter?: Charter) {
   app.toast('Starting a Lead for this goal…')
   const { followUpTo: _gone, ...asNewTeam } = confirmed
   const m = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, charter: asNewTeam })
-  return m
+  // the user closed its tile before it had started: there is no Lead to speak of
+  return m.status === 'closed' ? undefined : m
 }
 
 /** Find the workspace holding a node (team consoles may live in a background workspace). */

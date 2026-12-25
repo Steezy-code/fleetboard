@@ -3,6 +3,7 @@
 // manager is a stand-in, and the tools are called over the team server as an agent calls them.
 import { after, beforeEach, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -12,7 +13,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-start-cancelled-'))
 process.env.FLEETBOARD_HOME = path.join(dir, 'fb')
 process.env.HOME = process.env.USERPROFILE = dir
 delete process.env.CLAUDE_CONFIG_DIR
-const { fleetLaunch, fleetState, register, startLead, stopFleetTicks } = await import('../../src/main/fleet')
+const { fleetLaunch, fleetState, register, startCancelled, startLead, stopFleetTicks } = await import('../../src/main/fleet')
 
 // the team server is left running by the app's quit; it must not hold this process open, nor what is connected to it
 const createServer = http.createServer
@@ -25,7 +26,9 @@ const emitted: any[][] = []
 let spawn: (req: { id: string }) => unknown
 let onBoard: (member: { id: string }) => void
 const spawned: string[] = []
-const ptys = { disposing: false, onExit: () => {}, onSpawn: () => {}, status: () => null, isStarting: () => false, stop: async () => {}, spawn: async (req: { id: string }) => (spawned.push(req.id), spawn(req)) }
+const exits: ((id: string, code: number | undefined, appClosing: boolean) => void)[] = []
+// the team's timers run all the while, and ask for readyForInput and lastOutput
+const ptys = { disposing: false, onExit: (fn: (typeof exits)[number]) => exits.push(fn), onSpawn: () => {}, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, stop: async () => {}, spawn: async (req: { id: string }) => (spawned.push(req.id), spawn(req)) }
 await register({
   ipc: { handle: (ch: string, fn: any) => handlers.set(ch, fn) },
   emit: (ch: string, ...a: any[]) => {
@@ -86,7 +89,7 @@ test('a worker closed before it had started: its Lead is told, the user is not, 
   spawn = () => null
   const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', task_ref: '1' })
   assert.equal(r.isError, true)
-  assert.match(r.text, /was closed before it had started/)
+  assert.equal(r.text, 'The user closed Ada before it had started. Ask before you start it again.')
   const w = s().members[spawned.at(-1)!]!
   assert.equal(w.status, 'closed')
   assert.deepEqual(s().messages.filter((x) => x.to === w.id), [])
@@ -94,12 +97,12 @@ test('a worker closed before it had started: its Lead is told, the user is not, 
   assert.deepEqual(troubles(), [])
 })
 
-test('one dismissed while the board makes its tile is not started at all', async () => {
+test('one dismissed while the board makes its tile is not started at all, and that is not said to be the user\'s doing', async () => {
   const m = await lead()
   await call(m.id, 'fleet_plan', { tasks: ['write it'] })
   onBoard = (w) => (s().members[w.id]!.status = 'closed')
   const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', task_ref: '1' })
-  assert.match(r.text, /was closed before it had started/)
+  assert.equal(r.text, 'Ada was closed before it had started.')
   assert.deepEqual(spawned, [m.id])
   free()
 })
@@ -111,6 +114,53 @@ test('the task of a worker that could not start is free again too', async () => 
   const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', task_ref: '1' })
   assert.match(r.text, /Ada could not start: not installed/)
   free()
+})
+
+test('a member closed while it was starting again has ended: its Lead is told, once, and its place is free', async () => {
+  const m = await lead()
+  await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done' })
+  const w = s().members[spawned.at(-1)!]!
+  const told = () => s().messages.filter((x) => x.to === m.id && x.kind === 'report').length
+  // its first start is answered for where it was asked for
+  startCancelled(w.id)
+  assert.equal(w.status, 'working')
+  // the app was started again meanwhile, or it ended after it had reported: either way it is not known as started
+  for (const fn of exits) fn(w.id, 1, false)
+  assert.equal(told(), 1)
+  w.status = 'working'
+  startCancelled(w.id)
+  startCancelled(w.id)
+  assert.equal(w.status, 'reported')
+  assert.equal(told(), 2)
+})
+
+test('in a repository, the worktree and branch of a member that never ran go, and its name can be used again', async () => {
+  const repo = path.join(dir, 'repo')
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', ...args], { cwd, encoding: 'utf8' }).trim()
+  const left = () => [git(repo, 'worktree', 'list', '--porcelain').match(/^worktree /gm)!.length, git(repo, 'branch', '--list', 'fleet/*', '--format=%(refname:short)').split('\n').filter(Boolean)]
+  fs.mkdirSync(repo)
+  git(repo, 'init', '-q')
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'first')
+  const start = () => startLead({ projectId: 'r', projectPath: repo, goal: 'tidy up' })
+
+  spawn = () => null
+  assert.equal((await start()).status, 'closed')
+  assert.deepEqual(left(), [1, []])
+
+  spawn = (req) => ({ id: req.id })
+  const m = await start()
+  // the Lead has merged work: its workers start from commits that the user's branch does not have
+  git(m.cwd, 'commit', '-q', '--allow-empty', '-m', 'merged')
+  const worker = () => call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', name: 'Ada' })
+  for (const never of [() => null, () => { throw new Error('not installed') }]) {
+    spawn = never
+    assert.equal((await worker()).isError, true)
+    assert.deepEqual(left(), [2, [m.branch]])
+  }
+  spawn = (req) => ({ id: req.id })
+  const r = await worker()
+  assert.match(r.text, /^Ada started/)
+  assert.deepEqual(left(), [3, [m.branch, `${m.branch}--ada`]])
 })
 
 test('members the quit kept from starting stay in their team with their tasks, for the next launch', async () => {
