@@ -7,7 +7,7 @@ import { useApp } from '../state/store'
 // Fleet model shared by the mission map, the orchestrator and loops: every console / team /
 // orchestrator across all workspaces of the open project.
 
-export type Bucket = 'working' | 'needs-you' | 'idle' | 'done'
+export type Bucket = 'working' | 'needs-you' | 'idle' | 'paused' | 'done'
 
 export interface FleetConsole {
   id: string
@@ -89,7 +89,7 @@ export const statusOf = (statuses: Record<string, ConsoleStatus>, live: Record<s
   statuses[id] ?? (live[id] ? 'idle' : 'exited')
 
 export const bucketOf = (s: ConsoleStatus): Bucket =>
-  s === 'working' ? 'working' : s === 'needs-you' ? 'needs-you' : s === 'done' || s === 'exited' ? 'done' : 'idle'
+  s === 'working' || s === 'needs-you' || s === 'paused' ? s : s === 'done' || s === 'exited' ? 'done' : 'idle'
 
 /** Statuses for a list of ids, as a stable array. */
 export function useStatuses(ids: string[]): ConsoleStatus[] {
@@ -113,7 +113,7 @@ export const PAUSE_TEXT: Record<Doubt, string> = { pausing: 'pausing…', partia
 /** STATUS_TEXT, but for a console that is not frozen yet. */
 export const statusText = (status: ConsoleStatus, doubt?: Doubt) => (status === 'paused' && doubt === 'pausing' ? PAUSE_TEXT.pausing : STATUS_TEXT[status])
 
-export const BUCKET_LABEL: Record<Bucket, string> = { working: 'Working', 'needs-you': 'Needs you', idle: 'Idle', done: 'Done' }
+export const BUCKET_LABEL: Record<Bucket, string> = { working: 'Working', 'needs-you': 'Needs you', idle: 'Idle', paused: 'Paused', done: 'Done' }
 
 /** Installed agents (found on PATH), shell always available. */
 export function useInstalledAgents(): string[] {
