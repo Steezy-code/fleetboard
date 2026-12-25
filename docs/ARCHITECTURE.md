@@ -226,8 +226,8 @@ src/renderer/src/
 - CI (.github/workflows/ci.yml) runs typecheck (twice: `tsconfig.json` and `tsconfig.strict.json`),
   the linter, two `npm audit` passes, unit and end-to-end tests on Linux, and typecheck, unit tests,
   a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts,
-  solo-sessions.test.ts, claude-user.test.ts) on Windows. It runs on a pull request and on a push to master —
-  a branch with a pull request open would otherwise run all of it twice. The Windows installer is
+  solo-sessions.test.ts, claude-user.test.ts, editor-conflict.test.ts, product-hardening.test.ts) on Windows.
+  It runs on a pull request and on a push to master — a branch with a pull request open would otherwise run all of it twice. The Windows installer is
   built on master as a packaging check and not kept: release.yml builds the shipped one from a
   vX.Y.Z tag on master, after the tests pass.
 - `FB_E2E_HEADLESS=1` skips Xvfb entirely (`--ozone-platform=headless`), which is how to run the e2e

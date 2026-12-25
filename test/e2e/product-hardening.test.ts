@@ -79,7 +79,9 @@ test('offscreen terminals stay mounted, receive output and become visible on foc
     await app.waitFor(async () => (await app.invoke('pty:list')).some((p: any) => p.id === id), { label: 'shell running' })
     await app.eval((id) => (window as any).__fleetboard.useApp.getState().updateNode(id, { x: 10000 }), id)
     await app.waitFor(() => app.eval((id) => (document.querySelector(`[data-node-id="${id}"]`) as HTMLElement)?.style.contentVisibility === 'hidden', id), { label: 'offscreen paint skipped' })
-    await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, "printf '\\150\\151\\144\\144\\145\\156\\137\\157\\153\\n'", true), id)
+    // the line itself does not have the words: only its output does
+    const line = process.platform === 'win32' ? "'hidden' + '_ok'" : "printf '\\150\\151\\144\\144\\145\\156\\137\\157\\153\\n'"
+    await app.eval(({ id, line }) => (window as any).__fleetboard.sendToConsole(id, line, true), { id, line })
     await app.waitFor(async () => /hidden_ok/.test(await app.invoke('pty:tail', id, 2000)), { label: 'hidden terminal output' })
     await app.eval((id) => (window as any).__fleetboard.useApp.getState().enterFocus(id), id)
     await app.waitFor(() => app.eval((id) => (document.querySelector(`[data-node-id="${id}"]`) as HTMLElement)?.style.contentVisibility !== 'hidden', id), { label: 'focused terminal visible' })
