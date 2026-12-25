@@ -1,5 +1,7 @@
 // Comments on lines of a diff, and the one message that carries them to an agent.
 
+import { shownName } from '@shared/mergeReview'
+
 export interface DiffLine {
   text: string
   cls: '' | 'meta' | 'hunk' | 'add' | 'del'
@@ -41,6 +43,11 @@ export function diffLines(diff: string, file = ''): DiffLine[] {
     return { text, cls: 'hunk' }
   })
 }
+
+/** A line as it is shown: a file's name in git's own lines reads as it does everywhere else, and what people wrote stays as it is. */
+export const shownLine = (l: DiffLine): string =>
+  // git ends a name that holds a space with a tab
+  l.cls === 'meta' && /^(diff |--- |\+\+\+ |(rename|copy) (from|to) |Binary files | ?\S.* \| +(\d|Bin|Unmerged))/.test(l.text) ? shownName(l.text.replace(/\t$/, '')) : l.text
 
 export interface Comment {
   path: string

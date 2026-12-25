@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { ipc } from '../support/renderer-env'
 import { diffLines, reviewMessage, sameSpot } from '../../src/renderer/src/workbench/review'
-const { sendReview, useReview } = await import('@/workbench/DiffView')
+const { DiffLines, sendReview, useReview } = await import('@/workbench/DiffView')
 const { useApp } = await import('@/state/store')
 
 const diff = ['diff --git a/x.sql b/x.sql', '--- a/x.sql', '+++ b/x.sql', '@@ -3,3 +3,3 @@ fn', ' keep', '--- old note', '+++ new', ' end', '\\ No newline at end of file', '@@ -20 +20,2 @@', ' a', '+b', ''].join('\n')
@@ -26,6 +28,23 @@ test('a line knows its file, from the headers of a diff of several or as given f
   assert.deepEqual([...new Set(at)], ['x.sql', 'o\u017c d.ts'])
   assert.deepEqual([...new Set(diffLines('@@ -1 +1 @@\n-a\n+b', 'only.ts').map((l) => l.path))], [undefined, 'only.ts'])
 })
+test('a name in git’s own lines is shown as it is elsewhere, and what people wrote as they wrote it', () => {
+  const turned = 'src/\u202ests.a b.ts'
+  const family = '\u{1f469}\u200d\u{1f467}'
+  const text = [
+    'commit abc', `    ${family} | 2 of us`, '',
+    ` ${turned} | 2 +-`,
+    `diff --git a/${turned} b/${turned}`, `rename from ${turned}`, `rename to ${turned}`, `--- a/${turned}\t`, `+++ b/${turned}\t`,
+    '@@ -1 +1 @@', `-${family}`, `+${family}\u202e`,
+    `diff --git a/${turned}.bin b/${turned}.bin`, `Binary files a/${turned}.bin and b/${turned}.bin differ`
+  ].join('\n')
+  const shown = renderToStaticMarkup(createElement(DiffLines, { text, review: 'names' })).replace(/<[^>]*>/g, '\n').split('\n').filter((l) => l.trim() && l !== '+').join('\n')
+  const written = 'src/\\u{202e}sts.a b.ts'
+  assert.equal(shown, text.replaceAll(turned, written).replaceAll('\t', '').replace('\n\n', '\n'))
+  // a comment for the agent still goes to the file by its real name
+  assert.equal(diffLines(text).find((l) => l.cls === 'add')?.path, turned)
+})
+
 test('a comment on a commit names it, and shows under that commit only', () => {
   const c = { path: 'a.ts', line: 1, removed: false, code: 'b', text: 'no', commit: 'abc1234' }
   assert.match(reviewMessage([c]), /a\.ts:1 in commit abc1234 `b`: no$/)
