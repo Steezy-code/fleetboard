@@ -4,7 +4,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest, PushPreview } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
-import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
+import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, MAX_ENTRIES, namedEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { COMMITS_UNREAD, excludedBy, notRead, patchCommits, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
@@ -967,7 +967,7 @@ const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         task: str('The task, specific and self-contained'),
-        owns: strArr('Files or folders this worker may edit; no other worker may own them'),
+        owns: strArr(`Files or folders this worker may edit, ${MAX_ENTRIES} at the most; no other worker may own them`),
         done_when: str('A check that proves the task is done, e.g. "npm test passes"'),
         agent: str('Agent CLI id: claude, codex, gemini, antigravity or freebuff. Defaults to the lead’s CLI'),
         name: str('Optional worker name'),
@@ -1132,6 +1132,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       const reviewer = name === 'fleet_spawn_reviewer'
       if (!reviewer && team().filter((x) => x.role === 'worker' && x.status === 'working').length >= MAX_WORKERS)
         return fail(`You already have ${MAX_WORKERS} workers running. Wait for reports (fleet_wait) before starting more.`)
+      // not cut short: its brief would leave out files it is to change, and the card would call its work in them outside its scope
+      const claims = namedEntries(a.owns ?? [])
+      if (claims > MAX_ENTRIES) return fail(`No worker was started: owns names ${claims} files or folders, and ${MAX_ENTRIES} is the most for one worker. Name the folders they are in, or split the task.`)
       const agentId = String(a.agent ?? '').trim().toLowerCase() || m.agentId
       if (!TEAM_AGENTS.includes(agentId))
         return fail(`${agentById(agentId)?.name ?? `"${a.agent}"`} cannot join a team: it has no way to reach the fleet tools. Use ${TEAM_AGENTS.slice(0, -1).join(', ')} or ${TEAM_AGENTS.at(-1)}.`)

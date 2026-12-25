@@ -300,6 +300,17 @@ test('a review of very many claims ends, and what it could not compare counts as
   assert.deepEqual(['docs/a.txt', 'a.md', 'docs/b.txt', 'b.md'].map((p) => r.flags.some((x) => x.path === p && x.outside)), [false, false, false, true], 'a plain folder is always compared')
 })
 
+// they were split again for each file: 7 s in the window for these, at each refresh of the Inbox
+test('a claim or an exclusion is taken apart once, however many files it is held against', () => {
+  const slow = (n: number) => Array.from({ length: n }, (_, i) => `${'a**b'.repeat(70)}${i}`)
+  const files = Array.from({ length: 8_000 }, (_, i) => `src/part${i % 40}/deep/folder/file-${i}.ts`)
+  const from = performance.now()
+  const r = reviewReady(fleet([member({ id: 'w1', name: 'Nadia', owns: [...slow(100), 'src/part1'] })], { files }, ['src/part2', ...slow(19)]))!
+  const ms = Math.round(performance.now() - from)
+  assert.deepEqual([r.flags.filter((f) => f.excluded).length, r.flags.filter((f) => f.outside).length], [200, 7_800])
+  assert.ok(ms < 2500, `it took ${ms} ms`)
+})
+
 test('an excluded file is flagged with its exclusion and blocks the review', () => {
   // the worker owns src, so the file is inside its scope and is not sensitive: the exclusion alone has to raise it
   const s = fleet([member({ id: 'w1', name: 'Nadia', owns: ['src'], doneWhen: 'ok', report: 'ok' })], { files: ['src/main/a.ts', 'src/renderer/src/App.tsx'] }, ['src/renderer/'])

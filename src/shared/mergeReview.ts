@@ -143,30 +143,42 @@ const readings = (o: string, more = 4): string[] => {
   return [...readings(head + tail, more - 1), ...readings(`${head}*/**/${tail}`, more - 1)]
 }
 
+/** A file (already `norm`ed) and an entry, each taken apart once: a review holds every file against every entry. */
+type Named = { file: string; path: string[] }
+type Entry = (f: Named, work: { left: number }) => boolean
+const named = (f: string): Named => {
+  const file = f.toLowerCase()
+  // the root is the empty name before a first slash
+  return { file, path: `/${file}`.split('/') }
+}
+const entry = (raw: string): Entry => {
+  // a leading slash anchors at the root, as in .gitignore, which an entry is anyway
+  const o = norm(norm(raw).replace(/^\/+/, '')).toLowerCase()
+  if (!o) return () => false
+  if (!/[*?]/.test(o)) return ({ file }) => file === o || file.startsWith(`${o}/`)
+  // four stars or more before a slash have always covered what `**` does without it (`a****/b` on `axb`)
+  const glob = (o.includes('/') ? `/${o}` : `**/${o}`).replace(/\*{4,}\/(\*{2,}\/)*/g, '**')
+  const globs = readings(glob).map(globSegments)
+  return ({ path }, work) => globs.some((g) => coversPath(g, path, work))
+}
+
 /**
  * Does one entry cover `f` (already `norm`ed)? A plain entry is the file itself or a folder holding
  * it, from the repo root. An entry with a wildcard is a glob, matched the way .gitignore does: from
  * the root when it has a slash, at any depth when it has none (`*.lock`), and a folder it matches
  * covers what is inside. Case is ignored: on Windows and macOS `Docs` and `docs` are one folder.
  */
-export const covers = (f: string, raw: string, work = { left: Infinity }): boolean => {
-  // a leading slash anchors at the root, as in .gitignore, which an entry is anyway
-  const o = norm(norm(raw).replace(/^\/+/, '')).toLowerCase()
-  if (!o) return false
-  const file = f.toLowerCase()
-  if (!/[*?]/.test(o)) return file === o || file.startsWith(`${o}/`)
-  // the root is the empty name before a first slash
-  const path = `/${file}`.split('/')
-  // four stars or more before a slash have always covered what `**` does without it (`a****/b` on `axb`)
-  const glob = (o.includes('/') ? `/${o}` : `**/${o}`).replace(/\*{4,}\/(\*{2,}\/)*/g, '**')
-  return readings(glob).some((g) => coversPath(globSegments(g), path, work))
-}
+export const covers = (f: string, raw: string, work = { left: Infinity }): boolean => entry(raw)(named(f), work)
 
-/** Is `file` inside one of `owns`? */
-export function ownedBy(file: string, owns: string[] | undefined, work?: { left: number }): boolean {
-  const f = norm(file)
-  return (owns ?? []).some((raw) => covers(f, raw, work))
+/** Is a file inside one of `owns`? */
+const owner = (owns: string[]) => {
+  const all = owns.map(entry)
+  return (file: string, work = { left: Infinity }): boolean => {
+    const f = named(norm(file))
+    return all.some((covered) => covered(f, work))
+  }
 }
+export const ownedBy = (file: string, owns: string[] | undefined): boolean => owner(owns ?? [])(file)
 
 /**
  * An exclusion `covers` may match, or null for one that must not be used at all: a pattern of
@@ -192,16 +204,20 @@ export const enforceable = (raw: string): boolean => {
  * repo root; a project opened at a sub-folder (`prefix`) may have its rules written from there, so
  * an entry matching either way counts.
  */
-export function excludedBy(file: string, wontTouch: string[] | undefined, prefix = ''): string | null {
-  const f = norm(file)
+export const excludedBy = (file: string, wontTouch: string[] | undefined, prefix = ''): string | null => excluder(wontTouch, prefix)(file)
+
+function excluder(wontTouch: string[] | undefined, prefix = '') {
   const p = norm(prefix)
-  const inProject = p && f.startsWith(`${p}/`) ? f.slice(p.length + 1) : null
-  return (
-    (wontTouch ?? []).find((raw) => {
-      const o = asExclusion(raw)
-      return o !== null && (covers(f, o) || (inProject !== null && covers(inProject, o)))
-    }) ?? null
-  )
+  const work = { left: Infinity }
+  const all = (wontTouch ?? []).flatMap((raw) => {
+    const o = asExclusion(raw)
+    return o === null ? [] : [{ raw, covered: entry(o) }]
+  })
+  return (file: string): string | null => {
+    const f = norm(file)
+    const names = [f, ...(p && f.startsWith(`${p}/`) ? [f.slice(p.length + 1)] : [])].map(named)
+    return all.find(({ covered }) => names.some((n) => covered(n, work)))?.raw ?? null
+  }
 }
 
 const gapOf = (m: FleetMember): Claim['gap'] | undefined => {
@@ -247,12 +263,13 @@ export function reviewReady(s: FleetState): MergeReview | null {
   // outside. Some 8,000 files against 100 globs reach it; compare folders before files should a real merge get there.
   const claimed = [...crew.flatMap((m) => m.owns ?? []), ...(lead?.owns ?? [])]
   // one that is too long to compare is still a claim: it covers nothing, so every file is outside of it
-  const granted = claimed.filter((o) => o.length <= MAX_ENTRY)
+  const granted = owner(claimed.filter((o) => o.length <= MAX_ENTRY))
+  const ruledOut = excluder(s.charter?.wontTouch, s.repoPrefix)
   const work = { left: MAX_STEPS }
   const flags: FileFlag[] = []
   for (const f of r.files) {
-    const outside = claimed.length > 0 && !ownedBy(f, granted, work)
-    const excluded = excludedBy(f, s.charter?.wontTouch, s.repoPrefix)
+    const outside = claimed.length > 0 && !granted(f, work)
+    const excluded = ruledOut(f)
     const rule = RISKS.find((x) => x.hit(norm(f)))
     if (excluded || outside || rule) flags.push({ path: f, outside, ...(excluded ? { excluded } : {}), ...(rule ? { why: rule.why } : {}) })
   }
