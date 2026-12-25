@@ -358,11 +358,23 @@ export function removeTree(dir: string) {
   }
 }
 
+/**
+ * Whether this is a folder and no link. On Windows the folder it is in says so, because lstat calls a
+ * mounted volume, and a junction by volume id, a folder. What is not found there is not entered.
+ */
+function isFolder(at: string): boolean {
+  if (!IS_WIN) return fs.lstatSync(at).isDirectory()
+  // the name may be in another case than on disk
+  const name = path.basename(at).toLowerCase()
+  const found = fs.readdirSync(path.dirname(at), { withFileTypes: true }).filter((e) => e.name.toLowerCase() === name)
+  return found.length > 0 && found.every((e) => e.isDirectory())
+}
+
 /** One go at it. What could not be removed is returned, not thrown, so that the rest still goes. */
 function removeOnce(at: string, isDir?: boolean): unknown {
   let error: unknown
   try {
-    if (isDir ?? fs.lstatSync(at).isDirectory()) {
+    if (isDir ?? isFolder(at)) {
       // a link is no directory here, whatever it leads to
       for (const e of fs.readdirSync(at, { withFileTypes: true })) error = removeOnce(path.join(at, e.name), e.isDirectory()) ?? error
       if (!error) fs.rmdirSync(at)

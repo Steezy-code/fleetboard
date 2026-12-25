@@ -38,7 +38,7 @@ Rules last until the window reloads or the team ends. Only the top-level files t
 
 ## Deleting folders that hold links
 
-On Windows, dismissing a Gemini or Antigravity team member, and the end of a background run with Antigravity, could delete files of yours. Each had a home of its own with the folders of your `~/.gemini` linked into it (chats, history, Antigravity's conversations), and deleting that home emptied the folders behind the links, without an error (seen with Electron 44.9.3). Files directly in `~/.gemini`, such as the sign-in and the settings, were not touched. Gemini members have had such a home since the first Windows version (0.1.0-win.1, 2026-10-19), Antigravity since 2026-10-25, after 0.2.1. Deleting a skill or a profile that held a link did the same to the folder behind it.
+On Windows, dismissing a Gemini or Antigravity team member, and the end of a background run with Antigravity (planning, brainstorms, documents, handoffs and the like), could delete files of yours. Each had a home of its own with the folders of your `~/.gemini` linked into it (chats, history, Antigravity's conversations), and deleting that home emptied the folders behind the links, without an error. This was seen with Electron 44.9.3; the releases up to 0.2.1 have 44.9.0, which was not tried. Files directly in `~/.gemini`, such as the sign-in and the settings, were not touched. Gemini members have had such a home since the first Windows version (0.1.0-win.1, 2026-10-19), Antigravity since 2026-10-25, after 0.2.1. Deleting a skill or a profile that was a link or held one did the same to the folder behind it.
 
 Fleetboard now takes out the link and leaves alone what it leads to. It has no copy of what was lost.
 

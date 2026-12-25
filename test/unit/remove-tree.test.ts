@@ -4,7 +4,7 @@
 // which the last test starts.
 import { after, beforeEach, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -25,7 +25,7 @@ assert.equal(os.homedir(), home)
 const { dirs } = await import('../../src/main/paths')
 assert.equal(dirs.root, root)
 
-const { linkPath, removeTree } = await import('../../src/main/platform')
+const { linkPath, removeTree, systemProgram } = await import('../../src/main/platform')
 const { geminiTeamHome, removeGeminiTeamHome } = await import('../../src/main/gemini-home')
 const { agentProfile, removeAgentProfile } = await import('../../src/main/agent-profile')
 const { register, stateFileFor, stopFleetTicks, unlinkHeavyDirs } = await import('../../src/main/fleet')
@@ -73,16 +73,22 @@ test("a Gemini member's home goes, and the user's .gemini stays whole", () => {
   homeIsWhole()
 })
 
-test('a Gemini home that stays held does not stop the dismissal of its member or of the rest of the team', async (t) => {
+test('a Gemini home or an MCP config that stays held does not stop the dismissal of its member or of the rest of the team', async (t) => {
   const ids = ['con_held', 'con_next', 'con_lead']
   const members = ids.map((id) => ({ id, name: id, role: id === 'con_lead' ? 'lead' : 'worker', leadId: id === 'con_lead' ? undefined : 'con_lead', agentId: 'gemini', projectId: 'p', cwd: tmp, status: 'working', createdAt: 1 }))
   fs.writeFileSync(stateFileFor('p'), JSON.stringify({ projectId: 'p', projectPath: tmp, members: Object.fromEntries(members.map((m) => [m.id, m])), tasks: [], messages: [], asks: [] }))
   const [held, next] = ids.map((id) => geminiTeamHome(id, { url: 'u', token: 't' }, process.env)) as [string, string]
-  const config = put(dirs.hooks, 'mcp-con_held.json')
-  const rmdir = fs.rmdirSync
+  const [config, heldConfig] = [put(dirs.hooks, 'mcp-con_held.json'), put(dirs.hooks, 'mcp-con_next.json')]
+  fs.writeFileSync(heldConfig, 'SECRET')
+  const { rmdirSync, rmSync } = fs
+  const busy = (p: string) => Object.assign(new Error(`EBUSY: resource busy or locked, '${p}'`), { code: 'EBUSY' })
   t.mock.method(fs, 'rmdirSync', (p: string) => {
-    if (p === held) throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${p}'`), { code: 'EBUSY' })
-    rmdir(p)
+    if (p === held) throw busy(p)
+    rmdirSync(p)
+  })
+  t.mock.method(fs, 'rmSync', (p: string, options: fs.RmOptions) => {
+    if (p === heldConfig) throw busy(p)
+    rmSync(p, options)
   })
   const created = t.mock.method(http, 'createServer')
   t.after(() => {
@@ -95,7 +101,9 @@ test('a Gemini home that stays held does not stop the dismissal of its member or
 
   assert.equal(await ipcMain.invoke('fleet:discard', 'p'), true)
   assert.deepEqual(gone, ids)
-  assert.deepEqual([held, next, config].map(there), [true, false, false], 'only what is held is left')
+  assert.deepEqual([held, heldConfig, next, config].map(there), [true, true, false, false], 'only what is held is left')
+  const log = fs.readFileSync(path.join(root, 'logs', 'main.log'), 'utf8')
+  assert.ok(log.includes(held) && log.includes(heldConfig) && !log.includes('SECRET'), log)
   // saved a moment later
   const saved = () => Object.values(JSON.parse(fs.readFileSync(stateFileFor('p'), 'utf8')).members as Record<string, { status: string }>).map((m) => m.status)
   for (let i = 0; i < 100 && saved().includes('working'); i++) await sleep(50)
@@ -151,11 +159,27 @@ test('removeTree: a link itself is taken out, nothing there is no error, a read-
     homeIsWhole()
   }
   removeTree(link)
-  const dir = path.join(tmp, 'plain')
+  const dir = path.join(tmp, 'Plain')
   fs.chmodSync(put(dir, 'a', 'b', 'locked'), 0o444)
   linkPath(notes, path.join(dir, 'a', 'b', 'link'))
-  removeTree(dir)
+  // Windows finds a folder by its name in any case
+  removeTree(WIN ? dir.toLowerCase() : dir)
   assert.equal(there(dir), false)
+  homeIsWhole()
+})
+
+test('removeTree: a link by volume id, as a mounted volume is one, is not entered', { skip: !WIN && 'Windows only' }, () => {
+  const { root: drive } = path.parse(notes)
+  const volume = execFileSync(systemProgram('mountvol.exe'), [drive, '/L'], { encoding: 'utf8', windowsHide: true }).trim()
+  const link = path.join(tmp, 'Mounted')
+  fs.symlinkSync(volume + path.relative(drive, notes), link, 'junction')
+  assert.ok(fs.lstatSync(link).isDirectory(), 'lstat does not tell it from a folder')
+  for (const at of [link, link.toLowerCase()]) {
+    assert.throws(() => removeTree(at), { code: 'EPERM' })
+    homeIsWhole()
+  }
+  // takes out the link alone; removeTree(tmp) at the end could not
+  fs.rmdirSync(link)
   homeIsWhole()
 })
 
