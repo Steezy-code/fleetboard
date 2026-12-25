@@ -5,6 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
 import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
 import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
@@ -48,14 +49,30 @@ export async function removable(projectPath: string, dir: string): Promise<boole
 }
 
 /**
- * The folder of a worktree createSolo made, or null when there is none of that name. A link there is
- * none: what it leads to could be a worktree the user made, which git would remove as readily.
+ * Whether git has no worktree in this folder any more: the folder its `.git` file names, or the HEAD in that, is gone.
+ * Told by the files, not by asking git: its words for this differ by version, and a git that is missing, slow or refuses
+ * the folder has forgotten nothing. Nor has it where `.git` is anything else or cannot be read: git then says why.
+ */
+export function forgottenByGit(dir: string): boolean {
+  try {
+    const admin = /^gitdir: (.+?)[\r\n]*$/.exec(readRegularText(path.join(dir, '.git'), 1 << 20))?.[1]
+    // under worktree.useRelativePaths it is relative to where the worktree really is: ~/.fleetboard may be a link
+    return !!admin && !fs.lstatSync(path.resolve(realPath(dir), admin, 'HEAD'), { throwIfNoEntry: false })
+  } catch (e: any) {
+    return e.code === 'ENOENT'
+  }
+}
+
+/**
+ * The folder of a worktree createSolo made, or null when there is none of that name, or only what is left
+ * of a removed one. A link there is none: what it leads to could be a worktree the user made, which git
+ * would remove as readily.
  */
 function madeHere(projectId: string, name: string): string | null {
   const root = path.join(treesDir, projectId)
   const dir = path.join(root, name)
   const real = (p: string) => !!fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory()
-  return name.startsWith(PREFIX) && real(root) && real(dir) && fs.existsSync(path.join(dir, '.git')) ? dir : null
+  return name.startsWith(PREFIX) && real(root) && real(dir) && !forgottenByGit(dir) ? dir : null
 }
 
 /** One of these folders is the worktree or in it: where they really are, since ~/.fleetboard may be a link. */
@@ -86,9 +103,8 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
   // never --force: git refuses, and the folder stays, if something changed since the check
   const r = await git(projectPath, ['worktree', 'remove', dir])
   // stopped by a program in one of its folders, git has forgotten the worktree all the same, and what it did not get to is
-  // left, at times its .git too. Without a .git, git would answer for a repository further up
-  const gone = r.ok || !fs.existsSync(path.join(dir, '.git')) || forgotten((await git(dir, ['rev-parse', '--git-dir'])).err)
-  if (!gone) return kept(`Git could not remove the worktree, so it stays in ${dir}: ${r.err}`)
+  // left, at times its .git too
+  if (!r.ok && !forgottenByGit(dir)) return kept(`Git could not remove the worktree, so it stays in ${dir}: ${r.err}`)
   // -d, not -D: a branch with a commit made since the check stays
   const merged = (await git(projectPath, ['branch', '-d', branch])).ok
   // it is no worktree any more, but some program is in the folder. Only ever an empty one goes here
@@ -102,9 +118,6 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
   return { removed: true, left: `The worktree is removed${stuck}. ${merged ? 'Everything that was in it is merged.' : `Its branch ${branch} is kept: git did not delete it, so it may have work that is not merged.`}` }
 }
 
-/** Git's answer in a folder that is no worktree, or is one no more. Any other failure says nothing about that (run.ts has git speak English). */
-const forgotten = (err: string) => /^fatal: not a git repository/m.test(err)
-
 // ---------------------------------------------------------------- finishing one: merge it here, or open a pull request
 
 /** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. */
@@ -112,10 +125,9 @@ async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; br
   const dir = madeHere(projectId, path.relative(path.join(treesDir, projectId), cwd).split(path.sep)[0] ?? '')
   const on = dir ? await git(dir, ['branch', '--show-current']) : null
   const branch = on?.stdout.trim() ?? ''
-  // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches. Git knows
-  // none in what is left of a removed one
-  if (on && !on.ok && !forgotten(on.err)) throw new Error(`Git could not read the worktree: ${on.err}`)
-  if (!dir || !on?.ok || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
+  if (on && !on.ok) throw new Error(`Git could not read the worktree: ${on.err}`)
+  // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches
+  if (!dir || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
   return { dir, branch }
 }

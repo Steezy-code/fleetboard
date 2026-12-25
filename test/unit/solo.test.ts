@@ -1,15 +1,16 @@
 // Solo worktrees against real git: what may be cleared, and above all what may not.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import childProcess, { execFileSync, execSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { ipcMain } from '../support/electron-stub'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
-const { createSolo, existingPr, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, existingPr, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
 
 const repo = path.join(tmp, 'repo')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8' }).trim()
@@ -319,7 +320,7 @@ test('one git will not remove stays whole, and is not said to have something in 
 test('git that cannot answer has not removed a worktree', async () => {
   const { gitEnv } = await import('../../src/main/run')
   const env = await gitEnv()
-  assert.equal(env.LC_ALL, 'C', 'what git says is read, so it says it in English')
+  assert.equal(env.LC_ALL, 'C', 'git speaks one language, whatever the user’s: some of what it says is read (git.ts)')
   const own = { ...env }
   for (const [why, broken] of [
     [/not installed/, { PATH: '' }],
@@ -342,6 +343,90 @@ test('git that cannot answer has not removed a worktree', async () => {
     assert.equal(g(repo, 'branch', '--list', w.branch).replace(/^\+ /, ''), w.branch)
     assert.deepEqual(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), { removed: true, left: '' }, 'and goes once git answers')
   }
+})
+
+// CI's git 2.56 has other words for this than 2.54 had, and the next one may have others again
+test('whether git has forgotten a worktree does not depend on how git says so', async (t) => {
+  const real = childProcess.execFile as any
+  let words = ''
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, cb: (e: unknown, out: string, err: string) => void) =>
+    real(file, args, opts, (e: unknown, out: string, err: string) => cb(e, out, err.replace(/^fatal: (not a git repository|gitfile does not point to).*/m, () => words)))
+  )
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  for (const said of ['fatal: not a git repository: %s', 'fatal: gitfile does not point to a valid repository: %s', 'fatal: something no git has said yet']) {
+    const w = await make()
+    const admin = g(w.cwd, 'rev-parse', '--absolute-git-dir')
+    words = said.replace('%s', admin)
+    // as when a program in one of its folders stops git: its own record of the worktree is gone, the files are not
+    asked = [() => {}, () => fs.rmSync(admin, { recursive: true })]
+    const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+    assert.equal(r.removed, true, `${said}: ${r.left}`)
+    assert.match(r.left, /^The worktree is removed, but its folder .* could not be deleted/)
+    assert.equal(g(repo, 'branch', '--list', w.branch), '', 'its branch goes too')
+    assert.ok(fs.existsSync(path.join(w.cwd, 'app', 'a.txt')), 'what git left is left')
+    await assert.rejects(previewSolo(repo, 'proj', w.cwd), /no worktree of its own/, said)
+  }
+})
+
+test('git has forgotten a worktree when the folder its .git file names, or the HEAD in it, is gone', (t) => {
+  // an answer from the files alone: git is not asked, so no version of it can change this
+  t.mock.method(childProcess, 'execFile', () => assert.fail('git was asked'))
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  const at = path.join(tmp, 'forms')
+  const admin = path.join(at, 'a repo', '.git', 'worktrees', 'one')
+  const dir = path.join(at, 'trees', 'one')
+  const file = path.join(dir, '.git')
+  put(path.join(admin, 'HEAD'), 'ref: refs/heads/solo/one\n')
+  fs.mkdirSync(dir, { recursive: true })
+  const rel = path.relative(dir, admin)
+  const forms = [admin, admin.replaceAll('\\', '/'), rel, rel.replaceAll('\\', '/')]
+  if (process.platform === 'win32') {
+    const short = execSync(`for %I in ("${admin}") do @echo %~sI`, { encoding: 'utf8' }).trim()
+    // a drive can be set to make none
+    if (short !== admin) assert.match(short, /~\d/), forms.push(short, short.replaceAll('\\', '/'))
+  }
+  // ~/.fleetboard may be a link: a relative path is from where the worktree really is
+  const linked = path.join(tmp, 'forms-link')
+  fs.symlinkSync(path.join(at, 'trees'), linked, 'junction')
+  const check = (gone: boolean, why: string) => {
+    for (const form of forms)
+      for (const end of ['\n', '', '\r\n']) {
+        put(file, `gitdir: ${form}${end}`)
+        for (const by of [dir, path.join(linked, 'one')]) assert.equal(forgottenByGit(by), gone, `${why}: ${JSON.stringify(form + end)} in ${by}`)
+      }
+  }
+  check(false, 'both there')
+  fs.rmSync(path.join(admin, 'HEAD'))
+  check(true, 'no HEAD')
+  fs.rmSync(admin, { recursive: true })
+  check(true, 'no folder')
+  // none of these says that git has forgotten it
+  for (const text of ['', 'gitdir:', 'gitdir: ', 'gitdir: \n', `gitdir:${admin}`, `GITDIR: ${admin}`, ` gitdir: ${admin}`, admin, `gitdir: ${admin}\nmore`, `gitdir: ${admin}\0`, 'x'.repeat(2 << 20)]) {
+    put(file, text)
+    assert.equal(forgottenByGit(dir), false, JSON.stringify(text.slice(0, 80)))
+  }
+  // the .git file, then the HEAD, that may not be read: whether it is there is not known
+  put(file, `gitdir: ${admin}`)
+  for (const read of ['statSync', 'lstatSync'] as const) {
+    assert.equal(forgottenByGit(dir), true)
+    const refuses = t.mock.method(fs, read, () => {
+      throw Object.assign(new Error('refused'), { code: 'EACCES' })
+    })
+    assert.equal(forgottenByGit(dir), false, read)
+    refuses.mock.restore()
+  }
+  fs.rmSync(file)
+  assert.equal(forgottenByGit(dir), true, 'no .git: git got to it')
+  fs.mkdirSync(file)
+  assert.equal(forgottenByGit(dir), false, 'a repository of its own')
 })
 
 test('a commit made at the last moment keeps the branch, and that is said', async () => {
