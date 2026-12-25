@@ -9,8 +9,10 @@ import { ghEnv, run, git as runGit, type GitOpts, type RunOut } from './run'
 
 // Git card / GitHub panel IPC. Every handler resolves to { ok: true, ... } or { ok: false, error }.
 
+/** What the user clicks: their hooks run, as in their own shell. What the card only shows it asks for by itself, and none run. */
+const CLICKED = new Set(['add', 'commit', 'push', 'fetch', 'merge', 'checkout', 'init'])
 // a diff of a large working tree is the reason for the generous buffer
-const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, ...opts })
+const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, hooks: CLICKED.has(args.find((a) => !a.startsWith('-')) ?? ''), ...opts })
 
 /** The useful part of git's stderr (drops hints and blank lines). */
 function cleanErr(r: RunOut, fallback = 'git failed') {

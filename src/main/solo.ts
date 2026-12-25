@@ -8,7 +8,7 @@ import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfini
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
+import { endUpload, ghEnv, git as runGit, run, uploadLfs } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -16,7 +16,7 @@ import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
 
 const PREFIX = 'solo-'
 const git = async (cwd: string, args: string[]) => {
-  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 32 * 1024 * 1024, gitOpts: NO_HOOKS })
+  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 32 * 1024 * 1024 })
   return { ok: r.code === 0, stdout: r.stdout, err: (r.stderr.trim() || r.stdout.trim()).slice(0, 600) }
 }
 
@@ -98,6 +98,7 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
   if (!(await removable(projectPath, dir))) return kept(`The worktree has something else in it, so it stays in ${dir}.`)
   // asked last, for one started since: on Windows git empties a folder in use before it fails on it
   if (usedBy(inUse(), dir)) return kept(`A console is running in the worktree, so it stays in ${dir}.`)
+  await endUpload(dir)
   // the link to the user's own node_modules goes first, so removing the folder cannot reach through it
   if (!unlinkHeavyDirs(dir)) return kept(`Its link to node_modules could not be removed, so the worktree stays in ${dir}.`)
   // never --force: git refuses, and the folder stays, if something changed since the check
@@ -190,10 +191,12 @@ export async function notMerged(projectPath: string, err: string): Promise<strin
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */
-export async function prSolo(projectPath: string, projectId: string, cwd: string, head: string, shown: string, title: string, body: string): Promise<{ url: string }> {
+export async function prSolo(projectPath: string, projectId: string, cwd: string, head: string, shown: string, title: string, body: string, say: (message: string) => void): Promise<{ url: string }> {
   const { dir, branch } = await soloOf(projectId, cwd)
   await seen(dir, branch, head)
   const into = await intoBranch(projectPath, shown)
+  const held = await uploadLfs(dir, head, say)
+  if (held) throw new Error(held)
   const push = await git(dir, ['push', 'origin', `${head}:refs/heads/${branch}`])
   if (!push.ok) throw new Error(`Push failed: ${push.err}`)
   const r = await run('gh', ['pr', 'create', '--draft', '--base', into, '--head', branch, '--title', title, '--body', body], { cwd: dir, env: await ghEnv(), timeout: 60_000 })
@@ -204,7 +207,7 @@ export async function prSolo(projectPath: string, projectId: string, cwd: string
   return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
 
-export function register({ ipc, ptys }: MainContext) {
+export function register({ ipc, ptys, emit }: MainContext) {
   /** The folder as it was checked. A relative one is refused: a project and a worktree are never named that way. */
   const folder = (p: string, what: string): string => {
     const abs = path.isAbsolute(p) ? allowedPath(p, what) : null
@@ -215,7 +218,7 @@ export function register({ ipc, ptys }: MainContext) {
   ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, () => [...inUse, ...ptys.folders()]))
   ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
   ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), head, into))
-  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), head, into, title, body))
+  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), head, into, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
   ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => {
     const project = folder(projectPath, 'solo:remove')
     const { dir } = await soloOf(projectId, folder(cwd, 'solo:remove'))

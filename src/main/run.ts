@@ -2,8 +2,8 @@ import { execFile, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loginEnv } from './env'
-import { dirs } from './paths'
-import { GUARDED, launch, launchOptions, programFile } from './platform'
+import { readRegularText } from './paths'
+import { GUARDED, findExecutable, killTree, launch, launchOptions, programFile } from './platform'
 
 // One way to run a child process, and one answer to what git's environment and arguments must be.
 //
@@ -15,6 +15,7 @@ import { GUARDED, launch, launchOptions, programFile } from './platform'
 // each call site instead of once.
 
 export interface RunOut {
+  /** the program's own, or -1 where it has none: it could not be started, or was ended. Some programs answer with a 1 */
   code: number
   stdout: string
   stderr: string
@@ -24,6 +25,11 @@ export interface RunOpts {
   cwd: string
   env: Record<string, string>
   timeout?: number
+  /**
+   * Ends it before its time is over. With this what it started is ended too, both times; without, only the program itself.
+   * Off Windows it is only the program either way: execFile gives it no process group of its own.
+   */
+  stop?: AbortSignal
   maxBuffer?: number
   /** written to stdin and closed (a commit message, so it never reaches a command line) */
   input?: string
@@ -37,16 +43,20 @@ export interface RunOpts {
  * `bin` may be a bare name: it is looked up on PATH and never in `cwd` (programFile).
  */
 export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut> {
-  const { cwd, env, timeout = 20_000, maxBuffer = 16 * 1024 * 1024, input } = opts
+  const { cwd, env, timeout = 20_000, stop, maxBuffer = 16 * 1024 * 1024, input } = opts
   const name = path.basename(bin)
-  const failed = (stderr: string): RunOut => ({ code: 1, stdout: '', stderr })
+  const failed = (stderr: string): RunOut => ({ code: -1, stdout: '', stderr })
   return new Promise((resolve) => {
     const file = programFile(bin, env)
     if (!file) return resolve(failed(`${name} is not installed`))
+    let late = false
+    let timer: NodeJS.Timeout | undefined
     const done = (err: any, stdout: string, stderr: string) => {
-      const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0
+      clearTimeout(timer)
+      const code = err ? (typeof err.code === 'number' && !late ? err.code : -1) : 0
       let se = String(stderr ?? '')
-      if (err && !se.trim() && !String(stdout ?? '').trim()) {
+      if (late) se = `${name} timed out`
+      else if (err && !se.trim() && !String(stdout ?? '').trim()) {
         se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? `${name} is not installed` : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
@@ -54,11 +64,22 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
     let child: ChildProcess
     try {
       const l = launch(file, args, env)
-      child = execFile(l.file, l.args, { cwd, env, timeout, maxBuffer, ...launchOptions(l) }, done)
+      // with `stop` its own time limit is only for what the timer below could not end
+      child = execFile(l.file, l.args, { cwd, env, timeout: stop ? timeout + 5000 : timeout, maxBuffer, ...launchOptions(l) }, done)
     } catch (e: any) {
       return resolve(failed(String(e?.message ?? e)))
     }
+    if (stop) {
+      const end = () => {
+        late = true
+        // once it has ended, its id may be another program's
+        if (child.exitCode === null && child.signalCode === null) killTree(child.pid, 'SIGTERM')
+      }
+      timer = setTimeout(end, timeout)
+      stop.addEventListener('abort', end, { once: true })
+    }
     if (input != null) {
+      // one that ends before it has read all of it has its answer in the exit code
       child.stdin?.on('error', () => {})
       child.stdin?.write(input)
       child.stdin?.end()
@@ -121,8 +142,11 @@ export async function ghEnv(): Promise<Record<string, string>> {
  * `merge.autoStash` runs nothing, but with it on git takes a merge over uncommitted work: it stashes
  * that work, merges, and reports success also when putting it back ended in conflict markers in the
  * user's file. The app says "Merged" on that word, so here git refuses such a merge, as it does by default.
+ *
+ * `diff.submodule=diff` shows the changes in a submodule with a git of its own there, which has none of the options that
+ * DIFFS adds: it would run the `diff.external` of the submodule's config.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and
@@ -150,7 +174,7 @@ export const LFS_OFF = ['-c', 'filter.lfs.clean=', '-c', 'filter.lfs.smudge=', '
 /**
  * Config keys a repository can set to name a program that the sweep's own git calls (status, log,
  * an opt-in fetch) could run. core.fsmonitor and log.showSignature are switched off for every call
- * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
+ * above, the pager is cat (gitEnv), and hooks do not run (NO_HOOKS); these are the rest.
  * The part in the middle of a key may be empty and may hold any character, a line separator too.
  * The filter `lfs` does not count, as the sweep switches it off (LFS_OFF). filter.LFS is another one, and does.
  * An address can name one as well: for foo::x git runs git-remote-foo, or the repository's alias of that name. So the
@@ -235,12 +259,69 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
 }
 
 /**
- * For git calls the app makes on its own behalf, where a repository's hooks must not run: hooks are
- * programs, and with husky or lefthook they live in tracked files that an agent allowed to edit files
- * (but not to run commands) can change. An empty folder as the hooks path, since `--no-verify` covers
- * only the commit hooks and not post-checkout, post-merge or reference-transaction.
+ * On the git calls the app makes by itself no hook runs: hooks are programs, and with husky or lefthook
+ * they live in tracked files that an agent allowed to edit files (but not to run commands) can change.
+ * `--no-verify` covers only the commit hooks and not post-checkout, post-merge or reference-transaction.
+ *
+ * Hooks in a folder: git is pointed to one that cannot be. The app's own program is a file, so nothing is in it and
+ * nothing can be put there. An empty folder does not stay empty: git-lfs installs its hooks wherever this points.
+ *
+ * Hooks in a config (git 2.54 and later) have no switch for all, only one for each name, so git is asked for the names
+ * first (hooksOff).
+ *
+ * After a merge, a commit or a fetch git may clean up (maintenance.auto), in a process of its own that reads the config
+ * again. A tracked file that the config includes can have come in with that very merge, and name a hook that nobody was
+ * asked about. The clean-up also runs gc.recentObjectsHook, which is no hook by name. The user's own git still cleans up.
+ *
+ * What this does not cover:
+ * - other programs a config names: filters (git-lfs needs them), merge drivers, gpg.program, and on a push
+ *   credential.helper, remote.<name>.receivepack and the hooks of a remote that is a folder on this disk;
+ * - the programs that connect to a remote: core.gitProxy, the command in an `ext::` address where protocol.ext.allow lets
+ *   it, and remote.<name>.uploadpack. Not only on a fetch: a merge fetches too, for an object that a partial clone lacks;
+ * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper, and
+ *   remote.<name>.uploadpack, as it asks origin for its branches;
+ * - a config that changes between the question and the call;
+ * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
+ *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
+ * - a submodule's own config, where a push goes on into submodules (push.recurseSubmodules). The other calls do not go
+ *   there: with submodule.recurse on, `merge --abort` did, and ran its hooks.
  */
-export const NO_HOOKS = ['-c', `core.hooksPath=${dirs.noHooks}`]
+const NO_HOOKS = [['core.hooksPath', process.execPath], ['maintenance.auto', 'false']] as const
+
+/**
+ * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
+ * would double their cost. It would run one if it had to fetch an object that a partial clone lacks, so on these it may
+ * not (a git that does not know the variable has no hooks in its config either). A call that is not in this list is
+ * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed. Nor is `status`:
+ * to tell a renamed file it compares contents, and in a partial clone it has to fetch them.
+ */
+const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
+
+/**
+ * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
+ * of them includes. As environment and not as -c, which would end a name at the first "=" in it.
+ *
+ * Throws where the names cannot be had. Git is not run then: nobody knows what it would run. Next to nothing is refused
+ * that would have worked, as a config git cannot read stops the call itself too: only a hook whose name is not UTF-8,
+ * and a question that took over 20 seconds.
+ *
+ * ponytail: asked before every such call, also of a git too old for these hooks: one more git, some 35 ms on Windows. An
+ * answer kept for the next call would save that, and miss what an agent wrote in between.
+ */
+async function hooksOff(cwd: string, env: Record<string, string>, first: string[]): Promise<Record<string, string>> {
+  const r = await run('git', [...first, 'config', '--list', '-z'], { cwd, env })
+  if (r.code !== 0) throw new Error(`its settings could not be read, and they may name hooks (${r.stderr.trim().split('\n')[0]})`)
+  // an entry is key LF value; the name is all between the first dot and the last, and may be missing
+  const keys = r.stdout.split('\0').map((e) => e.split('\n')[0]!)
+  const hooks = [...new Set(keys.filter((k) => k.startsWith('hook.')).map((k) => k.slice(0, k.lastIndexOf('.'))))]
+  // bytes that are not UTF-8 arrive as this character, and would not be the same name on the way back
+  const lost = hooks.find((h) => h.includes('\ufffd'))
+  if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
+  const at = Number(env.GIT_CONFIG_COUNT)
+  // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false'])]
+  return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
+}
 
 /** Options for a git call. `gitOpts` go before the subcommand, where git wants them. */
 export interface GitOpts {
@@ -248,6 +329,8 @@ export interface GitOpts {
   input?: string
   maxBuffer?: number
   gitOpts?: string[]
+  /** let the hooks run: for what the user does by hand, as it would be in their own shell */
+  hooks?: boolean
   /** on top of gitEnv */
   env?: Record<string, string>
 }
@@ -264,11 +347,139 @@ export interface GitOpts {
 const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff-index', 'diff-files', 'range-diff', 'whatchanged'])
 
 /** The only way this app runs git. */
-export function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
-  const { gitOpts = [], env: more, ...rest } = opts
+export async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
+  const { gitOpts = [], env: more, hooks, ...rest } = opts
   // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env: { ...env, ...more }, ...rest }))
+  // not on a push: it may have to bring a submodule's commits along, and says so when it cannot
+  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
+  const first = [...GIT_OPTS, ...own, ...gitOpts]
+  const env = { ...(await gitEnv()), ...more }
+  if (!hooks) {
+    if (LOOKS.test(args.slice(at).join(' '))) env.GIT_NO_LAZY_FETCH = '1'
+    else
+      try {
+        Object.assign(env, await hooksOff(cwd, env, first))
+      } catch (e: any) {
+        return { code: 128, stdout: '', stderr: `git was not run: ${e.message}` }
+      }
+  }
+  return run('git', [...first, ...hardened], { cwd, env, ...rest })
+}
+
+/**
+ * How long an upload may take: the largest file GitHub takes on a free plan (2 GB) needs most of an hour at 5 Mbit/s. It is
+ * not for a server that stops answering, which git-lfs gives up on by itself.
+ */
+const LFS_LIMIT = 60 * 60_000
+/** The uploads that run now, by their folder. */
+const uploads = new Map<string, { stop: AbortController; over: Promise<string> }>()
+
+/** Before a folder is removed: ends the upload that runs in it. Windows does not remove a folder that a program works in. */
+export async function endUpload(cwd: string): Promise<void> {
+  const u = uploads.get(path.resolve(cwd))
+  u?.stop.abort()
+  await u?.over.catch(() => {})
+}
+
+/** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
+function lfsReason({ stdout, stderr }: RunOut): string {
+  // stdout first: of a file that someone has locked stderr says only that there is one
+  const lines = `${stdout}\n${stderr}`.split(/[\r\n]+/).filter((l) => l.trim() && !/^(Uploading LFS objects|hint:|Remote ".*" does not support|Locking support|\s+\$ git)/.test(l))
+  return (lines[0]?.endsWith(':') ? lines.slice(0, 2) : lines.slice(0, 1)).map((l) => l.trim()).join(' ').slice(0, 300) || 'it gave no reason'
+}
+
+/**
+ * Why git-lfs would not go by the commit's own settings, or ''. They name the server that the files go to (lfs.url), and it
+ * reads them from .lfsconfig in the folder; where there is none, from the index, and then from HEAD. So a change that the
+ * user did not see would send their files elsewhere, and the push would look like any other. The file itself is compared:
+ * git says nothing of an edit that it was told not to look for (update-index --skip-worktree, --assume-unchanged). Throws
+ * where git gives no answer, which is not the same as no such file.
+ */
+async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
+  const it = 'Nothing was pushed: .lfsconfig, which can say what server Git LFS files go to,'
+  const other = `${it} is not the one in the commit you looked at. Undo that change, or commit it and look at the work again.`
+  const ask = async (...args: string[]) => {
+    const r = await git(cwd, args)
+    if (r.code < 0) throw new Error(r.stderr)
+    return r
+  }
+  const own = await ask('cat-file', 'blob', `${commit}:.lfsconfig`)
+  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too
+  if (/\[include/i.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
+  const file = path.join((await ask('rev-parse', '--show-toplevel')).stdout.trim(), '.lfsconfig')
+  if (fs.existsSync(file)) {
+    const lines = (s: string) => s.replaceAll('\r\n', '\n')
+    try {
+      return own.code === 0 && lines(own.stdout) === lines(readRegularText(file, 1024 * 1024)) ? '' : other
+    } catch {
+      return other
+    }
+  }
+  const [seen, index, head] = await Promise.all([commit, '', 'HEAD'].map((at) => ask('rev-parse', '-q', '--verify', `${at}:.lfsconfig`)))
+  return index!.stdout === seen!.stdout && head!.stdout === seen!.stdout ? '' : other
+}
+
+/**
+ * Before the app pushes `commit` to origin: upload its files that are in Git LFS. Git does not push those, git-lfs does,
+ * from a pre-push hook, and on the app's own push no hook runs. Without them the push succeeds, and whoever takes the
+ * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on. An upload can take
+ * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it.
+ *
+ * git-lfs is started by its own name. For `git lfs`, where it is not installed, git looks for an alias, and the
+ * repository can name one. It asks for nothing, as git does not (gitEnv): it leaves passwords to git and ssh.
+ *
+ * ponytail: where git-lfs is not on the PATH the push goes on without a word. No console could have put a file into LFS
+ * there, but a program with a git-lfs of its own (GitHub Desktop) could have. Nor is this for a file whose line in
+ * .gitattributes the commit no longer has or never had (.git/info/attributes, core.attributesFile), or for one in a
+ * submodule. Should one of these turn up: look for the pointers themselves in what is pushed. A file that an earlier push
+ * left behind stays so: git-lfs takes what is on a branch of origin to be there. And .lfsconfig is looked at once: what
+ * changes it while git-lfs starts gets past.
+ */
+export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void): Promise<string> {
+  const at = path.resolve(cwd)
+  if (uploads.has(at)) return 'Nothing was pushed a second time: the Git LFS files of this branch are already being uploaded.'
+  const stop = new AbortController()
+  const over = upload(cwd, commit, say, stop.signal)
+  uploads.set(at, { stop, over })
+  try {
+    return await over
+  } finally {
+    uploads.delete(at)
+  }
+}
+
+async function upload(cwd: string, commit: string, say: (message: string) => void, stop: AbortSignal): Promise<string> {
+  const env = await gitEnv()
+  if (!findExecutable('git-lfs', env)) return ''
+  const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
+  // in a partial clone it would fetch each .gitattributes that is not here, one by one. Those are of folders that were
+  // never checked out, so nobody has put a file into LFS there
+  const look = await git(cwd, ['grep', '-qF', 'filter=lfs', commit, '--', ':(top,glob)**/.gitattributes'], { env: { GIT_NO_LAZY_FETCH: '1' } })
+  if (look.code === 1) return ''
+  if (look.code !== 0) return unknown(look.stderr)
+  let off: Record<string, string>
+  try {
+    const other = await otherLfsConfig(cwd, commit)
+    if (other) return other
+    off = await hooksOff(cwd, env, GIT_OPTS)
+  } catch (e: any) {
+    return unknown(e.message)
+  }
+  const stopped = 'Nothing was pushed: the folder of this work is being removed, so the upload of its Git LFS files was stopped.'
+  // Git for Windows puts a small program in front of git-lfs, and ending that one alone would leave the upload going (stop)
+  const lfs = (args: string[], timeout: number) => run('git-lfs', ['push', ...args, 'origin', commit], { cwd, env: { ...env, ...off }, timeout, stop })
+  if (stop.aborted) return stopped
+  // names each file that would go up. Where it fails, so does the upload, and that one says why
+  const waiting = await lfs(['--dry-run'], 60_000)
+  if (stop.aborted) return stopped
+  if (waiting.code === 0 && !waiting.stdout.trim()) return ''
+  say("Uploading this branch's Git LFS files before the push. That can take a while.")
+  const r = await lfs([], LFS_LIMIT)
+  if (stop.aborted) return stopped
+  if (r.code === 0) return ''
+  if (r.stderr === 'git-lfs timed out') return 'Nothing was pushed: after an hour the files in Git LFS were still being uploaded, so that was stopped. Try again, and only those that are not there yet are uploaded. Where one file alone takes longer, push the branch yourself in a terminal.'
+  return `Nothing was pushed, because the files in Git LFS could not be uploaded first. git-lfs says: ${lfsReason(r)}`
 }
