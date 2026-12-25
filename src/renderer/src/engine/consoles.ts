@@ -203,7 +203,7 @@ export function sweepSoloWorktrees() {
   })
 }
 
-/** Build the PTY spawn request for a console node and start it. */
+/** Build the PTY spawn request for a console node and start it. Null: it was closed before it had started. */
 export async function startConsole(node: BoardNode<ConsoleData>, cols: number, rows: number, resume = false) {
   const app = useApp.getState()
   const info = await request('pty:spawn', {
@@ -224,6 +224,7 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
     extraArgs: node.data.extraArgs,
     command: node.data.command
   })
+  if (!info) return null
   app.setLive(node.id, true, info.autoApproves)
   app.setStatus(node.id, info.status)
   return info
@@ -278,7 +279,8 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
     })
     if (!ok) return false
   }
-  await Promise.all(liveIds.map((id) => request('pty:kill', id)))
+  // all of them: one still starting is not live yet, and closing it keeps it from starting
+  await Promise.all(ids.map((id) => request('pty:kill', id)))
   if (remove) app.removeNodes(ids)
   return true
 }

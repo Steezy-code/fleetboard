@@ -559,8 +559,11 @@ function deliverTick() {
 
 // ---------------------------------------------------------------- consoles
 
-/** Ask the board to add a node for a new team console, then start its process. */
-async function startConsole(s: FleetState, m: FleetMember) {
+/**
+ * Ask the board to add a node for a new team console, then start its process. False: it was closed or
+ * dismissed before it had one, which someone asked for: there is nothing to report, and nobody to brief.
+ */
+async function startConsole(s: FleetState, m: FleetMember): Promise<boolean> {
   // asked for just before a panic stop froze its Lead: the stop did not see it, so it must not start now
   if (m.leadId && stopState(s.projectId).paused.includes(m.leadId)) throw new Error('the board was paused before it had started. Its Lead can start it again after Resume.')
   // before the board can mount the node and start it: this is a first start, not a restart
@@ -575,7 +578,13 @@ async function startConsole(s: FleetState, m: FleetMember) {
     m.name = named.name
     changed(s)
   }
-  await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
+  const closed = () => m.status === 'closed'
+  if (closed()) return false
+  if (await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })) return true
+  // its tile was closed: it never ran, so no exit follows to say it is gone, and it would keep its place.
+  // Not at a quit: it is still in its team at the next launch
+  if (!closed() && !ctx.ptys.disposing) await dismiss(s, m, 'merged')
+  return false
 }
 
 /** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
@@ -663,7 +672,7 @@ export async function startLead(opts: StartLeadRequest): Promise<FleetMember> {
   delete s.check
   changed(s)
   try {
-    await startConsole(s, m)
+    if (!(await startConsole(s, m))) return m
   } catch (e) {
     // no Lead without a console: its worktree goes, and the user is told why (the renderer shows the error)
     await dismiss(s, m, 'merged')
@@ -1009,7 +1018,11 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       const unlinked = !reviewer && !ref && s.tasks.some((t) => !t.owner && t.status === 'todo')
       changed(s)
       try {
-        await startConsole(s, w)
+        if (!(await startConsole(s, w))) {
+          if (ref && w.status === 'closed') delete ref.owner
+          changed(s)
+          return fail(`${w.name} was closed before it had started.`)
+        }
       } catch (e: any) {
         // its CLI could not start (not installed, a bad path): a member left "working" with no console
         // held a worker slot and its worktree for good, and nothing would ever report for it

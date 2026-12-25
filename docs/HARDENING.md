@@ -118,6 +118,24 @@ One console opened and closed first, so that what loads once is not counted. The
 - The programs a console leaves behind run on as before, seen on Windows build 26300, the only one tried. What they print is now dropped; it used to fill a pipe that nobody read, which holds such a program up once the pipe is full.
 - node-pty has no public way to do this. Its `kill()` is not one for a console that has ended: it starts `process.execPath`, which is Fleetboard itself in the packaged app, and ends what has the console's old process number. So `releaseReader` in `pty.ts` reaches for the thread's own `dispose()`, and `test/unit/pty-release.test.ts` fails on Windows if an upgrade changes that.
 
+### On Windows consoles closed together are ended one after another
+
+node-pty 1.1.0 keeps its consoles in one list and takes each out on a thread of its own when it ends, without a lock. Two that end within some millionths of a second can crash main, which ends every agent on every board. So Fleetboard ends the consoles it closes one after another: each once the `taskkill` before it is done, or after half a second.
+
+Runs of the real `PtyManager` in plain Node, each in a process of its own, with consoles that only wait:
+
+| What happens | Crashed before | Crashed after | Last one ended, before | After |
+|---|---:|---:|---:|---:|
+| 6 closed together | 0 of 20 | 0 of 20 | 0.3 s | 1.5 s |
+| 10 closed together | 1 of 25 | 0 of 20 | 0.5 s, busy 1.0 s | 2.3 s, busy 5.3 s |
+| 30 closed together | 0 of 23 | 0 of 20 | 1.7 s, busy 2.7 s | 7.5 s, busy 15 s |
+| Quit with 10 | 0 of 13 | 0 of 10 | 2.2 s | 2.5 s |
+| 6 that end by themselves together | 10 of 66 | not run again: nothing changed for them | | |
+
+- The times are medians. Busy is a load above 60%, mostly 90% and more, from other programs. A tile is gone at once either way, but its agent works on until its turn comes.
+- One crash in 25 is too few to show by counting that it is gone. The distance between two ends is what shows it: down to 1 µs before, never under 187 ms after, in 950 pairs.
+- Still exposed: consoles that end by themselves at the same moment, and in theory one that ends while another starts or is resized (0 of 20 runs each). Only a lock in node-pty closes that. It is in the 1.2.0 betas.
+
 ### Board saves hold main for about half as long; they are still synchronous
 
 A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, 400 ms apart, in Electron's Node outside the running app, median and p95:
