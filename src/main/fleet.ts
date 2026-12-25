@@ -771,6 +771,31 @@ export async function wouldTouch(cwd: string, commit: string, undo = false): Pro
   return { ok: true, files: [...new Set(all.flatMap((r) => r.out.split('\0')).filter(Boolean))], tree, done: bases.out === commit }
 }
 
+/**
+ * The range that shows what merging `commit` into `into` brings in: from the commit that the two have in common. Where there
+ * is more than one, as after a merge each way, `into...commit` takes one of them, and is silent on what the branch has undone
+ * since another. So the files are compared as the merge makes them. Where it ends in a conflict, or git cannot say (before
+ * 2.38), the branch itself: that shows no less, but the newer work in `into` as taken out. The same where there is none.
+ */
+export async function comesIn(cwd: string, into: string, commit: string): Promise<string> {
+  const bases = (await git(cwd, ['merge-base', '--all', into, commit])).out.split('\n')
+  if (bases[0] && bases.length === 1) return `${bases[0]}..${commit}`
+  const { tree, clean } = await mergedTree(cwd, into, commit)
+  return `${into}..${clean ? tree : commit}`
+}
+
+/**
+ * The range that a team's card shows of `head`: from where the team started, or from a newer commit of the user's that the
+ * Lead has merged since. What the Lead undid of that would not show otherwise, but is merged.
+ */
+async function cardRange(s: FleetState, lead: FleetMember, head: string): Promise<string> {
+  const start = lead.base ?? `${head}~1`
+  const mine = (await git(s.projectPath, ['rev-parse', '--verify', 'HEAD'])).out
+  // a branch without that start is not merged into (mergeReady), and one that has the work already says nothing of it
+  if (!lead.base || !mine || !(await containedIn(s.projectPath, start, mine)) || (await containedIn(s.projectPath, head, mine))) return `${start}..${head}`
+  return comesIn(s.projectPath, mine, head)
+}
+
 const SHOWN = 400_000
 /** The changes the user is shown before they merge or push them: all of them, or one file's. */
 export async function shownDiff(cwd: string, range: string, file?: string): Promise<string> {
@@ -1449,22 +1474,22 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         // one commit for everything the card says, and for what Merge later merges
         const head = await commitOf(m.cwd, m.branch)
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
-        const base = m.base ?? `${head}~1`
-        const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
+        const range = await cardRange(s, m, head)
+        const count = await git(m.cwd, ['rev-list', '--count', `${m.base ?? `${head}~1`}..${head}`])
         // git quotes a name that is not ASCII otherwise: the card would show it that way, and no exclusion would match it
-        const names = await git(m.cwd, ['diff', '--name-only', '-z', '--ignore-submodules=none', `${base}..${head}`])
-        const lines = await git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
+        const names = await git(m.cwd, ['diff', '--name-only', '-z', '--ignore-submodules=none', range])
+        const lines = await git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', range])
         // a card made of these would say that there is nothing to merge
         const failed = [count, names, lines].find((r) => !r.ok)
         if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
         const commits = Number(count.out) || 0
         const files = names.out.split('\0').filter(Boolean)
         const stat = numstat(lines.out)
-        const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
+        const { risks, risksPartial } = await readyRisks(m.cwd, ...(range.split('..') as [string, string]), stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         // discarded or merged while git was asked: a card would offer to merge work the user is done with
         if (gone()) return fail(LEFT)
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, range, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
         // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
         void endUpload(m.cwd)
       }
@@ -1803,8 +1828,7 @@ export async function register(c: MainContext) {
     if (!s || !lead?.branch) return ''
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
-    const base = lead.base ?? `${head}~1`
-    return shownDiff(lead.cwd, `${base}..${head}`, file)
+    return shownDiff(lead.cwd, s.ready!.range ?? `${lead.base ?? `${head}~1`}..${head}`, file)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
@@ -1818,7 +1842,7 @@ export async function register(c: MainContext) {
     const head = s.ready!.head
     if (!head) throw new Error(NO_HEAD)
     const into = await intoBranch(s.projectPath)
-    const push = await beforePush(lead.cwd, lead.base ?? `${head}~1`, head)
+    const push = await beforePush(lead.cwd, s.ready!.range?.split('..')[0] ?? lead.base ?? `${head}~1`, head)
     if (!push.to.length) throw new Error('This repository has no origin to push to.')
     return { into, ...push }
   })
@@ -1971,6 +1995,16 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
         const extra = Number((await git(s.projectPath, ['rev-list', '--count', `HEAD..${lead.base}`])).out) || 0
         const more = extra ? ` ${extra} commit${extra === 1 ? '' : 's'} the team started from` : ' history the team started from'
         return { ok: false, error: `Not merged: ${current.out} does not have the commit the team started from, so merging would also bring in${more}, which the card does not show. Check out the branch the team started on, or merge ${lead.branch} yourself.` }
+      }
+      // the card was made for the branch that was checked out then. Into another one the same work can bring in more.
+      // ponytail: by file. More in a file that the card does show is not noticed; for that, compare the two patches
+      const range = await cardRange(s, lead, at)
+      if (s.ready.range && range !== s.ready.range) {
+        const now = await git(s.projectPath, ['diff', '--name-only', '-z', '--ignore-submodules=none', range])
+        if (!now.ok) return { ok: false, error: `The team's changes could not be checked before merging: ${now.err.slice(0, 300)}` }
+        const card = new Set(s.ready.files)
+        const unseen = now.out.split('\0').filter((f) => f && !card.has(f))
+        if (unseen.length) return { ok: false, error: `Not merged: on ${current.out} it would also change ${unseen.slice(0, 5).join(', ')}${andMore(unseen)}, which the card does not show. Have the team finish again, and merge from its new card. The work stays on ${lead.branch}.` }
       }
       // git would refuse anyway, and the abort below would then throw away the user's own conflict resolution
       const busy = await unfinishedOperation(s.projectPath)

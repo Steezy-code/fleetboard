@@ -5,7 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -148,7 +148,7 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
   const [into, log, diff, push] = await Promise.all([
     git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD']),
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
-    shownDiff(projectPath, `${mine}...${head}`),
+    comesIn(projectPath, mine, head).then((range) => shownDiff(projectPath, range)),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
     beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])

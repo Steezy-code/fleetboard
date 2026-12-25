@@ -87,6 +87,8 @@ export interface FleetReady {
   files: string[]
   /** the commit the card describes, and the one Merge merges: the Lead stays on and may commit again */
   head?: string
+  /** what the card shows, as git names it: `from..to`. The user's own commits that the team has merged are not in it */
+  range?: string
   /** lines added / removed per file */
   stat?: { path: string; add: number; del: number }[]
   /** what in the diff deserves a second look (mergeReview.riskFlags), worked out once, when the card is made */

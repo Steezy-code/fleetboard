@@ -128,7 +128,7 @@ test('the rules of a Lead go before a message to a Lead that is not Claude, and 
 test('a team’s merge over uncommitted work is refused, also where git is set to stash that work first', async () => {
   const r = await mergeReady('m')
   assert.equal(r.ok, false)
-  assert.match(r.error!, /overwritten by merge/)
+  assert.match(r.error!, /^Not merged: you have work in a\.txt that is not committed/)
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'being written')
   assert.equal(g('stash', 'list'), '')
   assert.ok(fleetState('m')!.ready, 'the work is still offered')

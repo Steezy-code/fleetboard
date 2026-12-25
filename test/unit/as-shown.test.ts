@@ -197,6 +197,7 @@ const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
 await team('stray', anew)
+for (const id of ['undoes', 'elsewhere']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 await team('names', (top) => commit(top, 'work', { ' first.md': 'a\n', 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
 await team('old', work)
 await team('reports', work)
@@ -779,6 +780,67 @@ test('nor do Pull and Checkout in the Git card write to another folder', async (
   assert.ok(fs.existsSync(path.join(d, 'other', 'new.txt')))
 })
 
+/** The agent has the user's commits in its branch too, but `infra/prod.tf` as it was before the last of them. */
+function undoes(top: string, theirs: string) {
+  g(top, 'merge', '-q', '--no-ff', '--no-commit', theirs)
+  put(top, { 'infra/prod.tf': 'one\n' })
+  commit(top, 'with yours')
+}
+const fixed = (d: string) => commit(d, 'a fix', { 'infra/prod.tf': 'fixed\n' })
+
+test('a change of the user’s that the branch has undone is shown, also where the two were merged into each other', async (t) => {
+  const at = await solo((top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
+  fixed(at.d)
+  const fix = head(at.d)
+  assert.equal(await at.merge(await at.look()), '')
+  // two commits in common now, none of them in the other. Git takes the first, which either can be
+  undoes(at.top, fix)
+  const shown = async () => ((await at.look()).diff.match(/^[-+]\w.*/gm) ?? []).join(' ')
+  assert.equal(g(at.d, 'merge-base', '--all', 'HEAD', at.branch).split('\n').length, 2)
+  assert.equal(await shown(), '-fixed +one')
+  // with a git that cannot say what the merge makes, or where it ends in a conflict, that and the user's newer work
+  const now = childProcess.execFile as any
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, done: any) => (args.includes('merge-tree') ? setImmediate(done, Object.assign(new Error('usage'), { code: 129 }), '', 'usage: git merge-tree\n') : now(file, args, opts, done)))
+  syncBuiltinESMExports()
+  t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()))
+  commit(at.d, 'newer', { 'app/a.ts': 'mine\n' })
+  assert.equal(await shown(), '-mine +a -fixed +one')
+})
+
+test('and on a team’s card: a file that it does not show is not merged, whatever branch the user is on by then', async () => {
+  const at = teams.get('undoes')!
+  const files = () => [at.ready().files, at.ready().stat!.map((f) => f.path)]
+  // the user is on another branch as the card is made, without the fix
+  g(at.d, 'checkout', '-q', '-b', 'side')
+  g(at.d, 'checkout', '-q', 'main')
+  fixed(at.d)
+  g(at.d, 'checkout', '-q', 'side')
+  undoes(at.top, 'main')
+  await teamOf('undoes')
+  assert.deepEqual(files(), [['app/b.ts'], ['app/b.ts']])
+  g(at.d, 'checkout', '-q', 'main')
+  assert.equal(await at.merge(), `Not merged: on main it would also change infra/prod.tf, which the card does not show. Have the team finish again, and merge from its new card. The work stays on ${at.branch}.`)
+  await at.finish()
+  assert.deepEqual(files(), [['app/b.ts', 'infra/prod.tf'], ['app/b.ts', 'infra/prod.tf']])
+  assert.match(await at.diff(), /^-fixed\n\+one$/m)
+  // the fix is not in what is shown, and goes up with a push
+  assert.equal((await at.ask()).own, 1)
+  assert.equal(await at.merge(), '')
+})
+
+test('a team that has the user’s newer commits in its branch is merged as ever, also on another branch than its card was made on', async () => {
+  const at = teams.get('elsewhere')!
+  g(at.d, 'branch', 'side')
+  fixed(at.d)
+  g(at.top, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+  g(at.d, 'checkout', '-q', 'side')
+  await teamOf('elsewhere')
+  g(at.d, 'checkout', '-q', 'main')
+  commit(at.d, 'newer', { 'app/a.ts': 'mine\n' })
+  assert.equal(await at.merge(), '')
+  assert.deepEqual(['app/a.ts', 'app/b.ts', 'infra/prod.tf'].map((f) => fs.readFileSync(path.join(at.d, f), 'utf8')), ['mine\n', 'b\n', 'fixed\n'])
+})
+
 test('a repository whose files are elsewhere than its .git, or that is reached another way, is merged into as ever', async () => {
   const { d } = repo()
   submodule(d)
@@ -948,13 +1010,11 @@ test('where git cannot say what a push would take along, nothing is pushed, and 
 
   // a commit that is not there is not the same as one that has nothing in common with the team's
   const crew = await teamOf('old')
-  const lead = fleet.fleetState('old')!.members.old!
-  const { base } = lead
-  lead.base = '1'.repeat(40)
+  const from = (base: string) => (crew.ready().range = `${base}..${crew.ready().head}`)
+  from('1'.repeat(40))
   await assert.rejects(crew.ask(), /^Error: What would be pushed could not be read: fatal: /)
-  lead.base = g(crew.d, 'commit-tree', '-m', 'of its own', 'HEAD^{tree}')
+  from(g(crew.d, 'commit-tree', '-m', 'of its own', 'HEAD^{tree}'))
   assert.equal((await crew.ask()).own, 0)
-  lead.base = base
 })
 
 test('a card that names no commit is not pushed: that would send whatever the Lead is at now', async () => {
