@@ -5,7 +5,7 @@ import { maySpendOn, spendable } from './guards'
 import { agentLabel, consoleTail, isLive, onConsoleData, runsCommands, sendToConsole } from './consoles'
 import type { ConsoleStatus } from '@shared/types'
 import { stripAnsi } from '@shared/ansi'
-import { readOnlyAgent } from '@shared/agents'
+import { agentById, readOnlyAgent } from '@shared/agents'
 import { withheldLine } from '@shared/live'
 
 // Loops: recurring instructions typed into consoles on a schedule, when an agent goes idle, or when
@@ -125,11 +125,15 @@ export function nextRunAt(l: Loop): number | null {
   return (l.lastRunAt ?? l.startedAt) + l.trigger.everyMin * 60_000
 }
 
-/** Target console ids right now (not filtered by liveness). A shell would run the instruction: it has to be picked. */
+/**
+ * Target console ids right now (not filtered by liveness). A shell would run the instruction: it has to be picked, and
+ * a console whose agent is no longer known was not picked as one, but starts as one the next time.
+ */
 export function loopTargets(l: Pick<Loop, 'target'>): string[] {
   const all = allConsoles()
   if (l.target.kind === 'all') return all.filter((c) => !runsCommands(c.data)).map((c) => c.id)
-  const set = new Set(all.map((c) => c.id))
+  const custom = useApp.getState().settings.customAgents
+  const set = new Set(all.filter((c) => c.data.command || agentById(c.data.agentId, custom)).map((c) => c.id))
   return l.target.ids.filter((id) => set.has(id))
 }
 
