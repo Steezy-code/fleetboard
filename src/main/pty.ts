@@ -113,6 +113,12 @@ export async function folderGone(dir: string): Promise<boolean> {
   }
 }
 
+/**
+ * Windows: the longest the end of one console holds up the next (PtyManager.kill). Ending one takes about 0.3 s,
+ * 0.5 s on a busy machine and now and then more: then two run at once, but still begun this far apart.
+ */
+const END_APART_MS = 500
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 
@@ -127,6 +133,8 @@ export class PtyManager {
   private spawnListeners = new Set<SpawnListener>()
   /** the app is quitting: consoles exit because of that, not on their own */
   private disposing = false
+  /** Windows: until the last console asked to end has been, or has had its time (kill) */
+  private ending = Promise.resolve()
   private tick: NodeJS.Timeout
   /** the consoles running, on disk: the next launch ends what a crash of this one leaves running */
   private record = new RunRecord()
@@ -372,15 +380,14 @@ export class PtyManager {
   stop(id: string): Promise<void> {
     const s = this.sessions.get(id)
     if (!s) return Promise.resolve()
-    const gone = new Promise<void>((resolve) => {
+    return new Promise<void>((resolve) => {
       const off = this.onExit((exited) => {
         if (exited === id && this.sessions.get(id) !== s) (off(), resolve())
       })
-      // whatever happens, not for ever
-      setTimeout(() => (off(), resolve()), 4000).unref?.()
+      this.kill(id)
+      // whatever happens, not for ever: from when it was ended, which others closed before it can hold up
+      void this.ending.then(() => setTimeout(() => (off(), resolve()), 4000).unref?.())
     })
-    this.kill(id)
-    return gone
   }
 
   kill(id: string) {
@@ -389,7 +396,18 @@ export class PtyManager {
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
       // a paused console needs no thaw first
-      killGroup(s.proc.pid)
+      //
+      // One after another. node-pty (read in 1.1.0) forgets each console on a thread of its own, from one list
+      // without a lock, and two that end within some millionths of a second can crash the app, with every agent
+      // on every board. The tile is gone at once either way; the last of ten ends after 2 s instead of
+      // 0.5, on a busy machine 5 instead of 1.
+      // ponytail: consoles that end by themselves at the same moment are still exposed. Only a node-pty with a
+      // lock closes that (1.2.0, in beta), and then this can go.
+      this.ending = this.ending.then(() => {
+        // the app is quitting, which ends them all, or it ended by itself while it waited
+        if (this.disposing || this.sessions.get(id) !== s) return
+        return new Promise((next) => (killTree(s.proc.pid, 'SIGKILL', next), setTimeout(next, END_APART_MS)))
+      })
       return
     }
     // a stopped process cannot act on a hangup until it runs again
