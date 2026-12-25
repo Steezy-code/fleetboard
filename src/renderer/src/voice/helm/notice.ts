@@ -2,7 +2,6 @@
 // the fixed rules below and without asking a model. What it finds goes up on a card of its own (NoticeCard):
 // quiet, one at a time, and answered there or nowhere. Nothing runs until the user picks.
 import { create } from 'zustand'
-import { stripAnsi } from '@shared/ansi'
 import type { TokenLimit } from '@shared/limit'
 import type { ConsoleStatus } from '@shared/types'
 import { fmtTokens } from '../../continuity/format'
@@ -15,8 +14,9 @@ import { journal } from '../../lib/journal'
 import { allConsoles, useApp } from '../../state/store'
 import { useBar } from '../bar'
 import { useVoice } from '../thread'
-import { mayRunIn, useHelm } from './helm'
-import { type ErrorSeen, read, type Watched } from './noticeScreen'
+import { dismissHelm, mayRunIn, useHelm } from './helm'
+import { type ErrorSeen, plain, read, type Watched } from './noticeScreen'
+import { summarise } from './tried'
 
 // ponytail: fixed thresholds; make them settings only when someone asks.
 const MIN = 60_000
@@ -50,12 +50,6 @@ export interface NoticeSnapshot {
   consoles: (Pick<Watched, 'since' | 'held'> & { id: string; name: string; status: ConsoleStatus | undefined; errors: ErrorSeen[]; limit?: TokenLimit })[]
   /** the team at work: `todo` is the tasks nobody has started, `changed` the files each worker at work has changed in its worktree */
   team: { lead: string; members: string[]; todo: number; changed: { id: string; paths: string[] }[] } | null
-}
-
-/** Other people's words on a card: one line, cut short, with nothing in it that is not seen. */
-function plain(s: string, max = 140): string {
-  const t = [...stripAnsi(s).replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/g, ' ').trim()]
-  return t.length > max ? `${t.slice(0, max - 1).join('')}…` : t.join('')
 }
 
 const minutes = (ms: number) => Math.floor(ms / MIN)
@@ -202,7 +196,7 @@ function show(s: Signal) {
   useNotice.setState({ up: { signal: s, routes, at } })
   if (at - (written[s.key] ?? -Infinity) < AGAIN_MS) return
   written[s.key] = at
-  journal('notice.shown', `Oracle noticed: ${s.detail} It offered ${routes.map((r) => `“${r.label}”`).join(' and ')}.`, { key: s.key, consoles: s.consoleIds })
+  journal('notice.shown', `Oracle noticed: ${s.detail} It offered ${new Intl.ListFormat('en-GB').format(routes.map((r) => `“${r.label}”`))}.`, { key: s.key, consoles: s.consoleIds })
 }
 
 /** What came of a notice. The half hour counts from here, however long it was up. */
@@ -230,6 +224,8 @@ interface Route {
   run: () => unknown
   /** the console it types into, and the words */
   says?: { to: string; text: string }
+  /** it only asks Oracle, and `run` is false when no answer came of it */
+  asks?: true
 }
 
 // The words a route sends are these and no others: nothing a console, a file or an agent said is in them.
@@ -242,14 +238,15 @@ const ASK_IDLE = 'Everyone on the team is ready, and the plan still has a task t
  * Main types nothing into one that has ended, is paused or asks something itself, where the words and Enter
  * would answer it. That last one is shown instead.
  */
-async function askNow(id: string, name: string, text: string) {
+async function askNow(id: string, name: string, text: string, done = `Asked ${name}`) {
   const typed = await request('pty:say', id, text)
   const { statuses, toast } = useApp.getState()
   if (!typed && (statuses[id] === 'needs-you' || (await request('pty:prompt', id)))) {
     showConsole(id)
     return toast(`${name} is asking you something, so nothing was typed. Answer that first.`, 'warn')
   }
-  if (delivered(typed, name)) toast(`Asked ${name}`, 'ok')
+  if (!typed && statuses[id] === 'paused') return toast(`${name} is paused, so nothing was sent.`, 'warn')
+  if (delivered(typed, name)) toast(done, 'ok')
 }
 
 function routesOf(s: Signal): Route[] {
@@ -259,6 +256,7 @@ function routesOf(s: Signal): Route[] {
   const lead = activeLead()
   const showIt: Route = { label: 'Show it', detail: `Go to ${name}`, run: () => showConsole(id) }
   const pauseIt: Route = { label: 'Pause it', detail: `Pause ${name}`, run: () => pauseConsoles([id]) }
+  const summary: Route = { label: 'Summarise what it tried', detail: `Oracle reads the end of its terminal. Nothing is sent to ${name}.`, asks: true, run: () => summarise(id, name) }
   const says = (label: string, to: string, who: string, text: string, run: () => unknown): Route => ({ label, detail: `Send to ${who}: “${text}”`, run, says: { to, text } })
   // as a message of the team's, which also ends a Lead's wait for reports
   const askLead = (text: string): Route[] =>
@@ -268,7 +266,7 @@ function routesOf(s: Signal): Route[] {
   switch (s.kind) {
     case 'stuck':
       // a shell runs what is typed into it
-      return [c?.data.agentId === 'shell' || c?.data.command ? pauseIt : says('Ask it what is blocking', id, name, ASK_BLOCKED, () => askNow(id, name, ASK_BLOCKED)), showIt]
+      return [c?.data.agentId === 'shell' || c?.data.command ? pauseIt : says('Ask it what is blocking', id, name, ASK_BLOCKED, () => askNow(id, name, ASK_BLOCKED)), summary, showIt]
     case 'conflict':
       return [{ label: 'Pause both', detail: `Pause ${s.consoleIds.map((x) => allConsoles().find((n) => n.id === x)?.data.name ?? x).join(' and ')}`, run: () => pauseConsoles(s.consoleIds) }, ...askLead(ASK_CONFLICT)]
     case 'idle-with-plan':
@@ -291,8 +289,28 @@ export async function pick(i: number) {
   // An agent that approves by itself is asked about first, as for Oracle's own words. That question is in
   // front of the notice, which makes way; declined, nothing was picked and the notice may be back.
   if (r.says && !(await mayRunIn([{ type: 'send', targets: [r.says.to], text: r.says.text, submit: true }]))) return
-  settle(up.signal, `You picked “${r.label}” on Oracle's notice`)
+  const picked = `You picked “${r.label}” on Oracle's notice`
+  if (r.asks) {
+    // It makes way while Oracle reads. Nothing came of that: it is back with its other buttons, unless the hands went on to something else.
+    const click = hands
+    if (await r.run()) return settle(up.signal, picked)
+    if (hands === click) hands = 0
+    return look()
+  }
+  settle(up.signal, picked)
   await r.run()
+}
+
+/** The click on the step that Oracle's card suggests (tried.ts), and the only way it goes out. */
+export async function sendStep() {
+  const { card } = useHelm.getState()
+  const { to, next, at } = card?.tried ?? {}
+  if (!to || !next || Date.now() - at! < SETTLE_MS) return
+  if (!(await mayRunIn([{ type: 'send', targets: [to.id], text: next, submit: true }]))) return
+  // a second click, or another card while that was asked
+  if (useHelm.getState().card !== card) return
+  dismissHelm()
+  await askNow(to.id, to.name, next, `Sent to ${to.name}`)
 }
 
 export function notNow() {
@@ -320,8 +338,9 @@ export function watchNotices() {
         w.since = now
         w.print = undefined
         if (was.statuses[id] === 'paused') w.held = now
-        // it may be over, and its buttons would not be true until the next look
-        if (useNotice.getState().up?.signal.consoleIds.includes(id)) void look()
+        // It may be over, and its buttons would not be true until the next look. Ready for a moment is not
+        // over: a CLI without hooks is after two quiet seconds, and a look for each would make one burst of errors three.
+        if (s.statuses[id] !== 'idle' && s.statuses[id] !== 'working' && useNotice.getState().up?.signal.consoleIds.includes(id)) void look()
       }
     check()
   })

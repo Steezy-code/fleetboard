@@ -16,6 +16,7 @@ import { ciItems, fixCi, useCi } from '../../workbench/ciStore'
 import { autoApproves, routeFeedback, trustedAuthor, unsent, useFeedback } from '../../workbench/prFeedback'
 import type { PrFeedback } from '../../../../main/ci'
 import { startBrainstorm } from './brainstorm'
+import type { Tried } from './tried'
 import { CHARTER_FIELDS } from '../../fleet/charter'
 import { readOnlyAgent } from '@shared/agents'
 
@@ -56,6 +57,8 @@ export interface HelmCardData {
   options: HelmOption[]
   /** index of the option that already ran (auto) */
   ran: number | null
+  /** what a stuck console tried, in place of the reply: its step is no option, so that nothing but its button sends it */
+  tried?: Tried
 }
 
 interface HelmState {
@@ -236,6 +239,12 @@ export function coerceResult(json: any): HelmResult {
 
 /** Ask Helm about a request. Null when cancelled (stop button / "stop"); throws when it can't plan. */
 export async function askHelm(text: string): Promise<HelmResult | null> {
+  const json = await askOracle(async (cancelled) => helmPrompt(text, await boardContext(cancelled)))
+  return json && coerceResult(json)
+}
+
+/** One read-only run of the planner's CLI: the JSON of its reply, or null when cancelled. Throws when there is none. */
+export async function askOracle(prompt: (cancelled: () => boolean) => Promise<string>): Promise<any> {
   const app = useApp.getState()
   const project = app.project
   if (!project) return null
@@ -255,17 +264,17 @@ export async function askHelm(text: string): Promise<HelmResult | null> {
     }
   })
   try {
-    const board = await boardContext(() => cancelled)
+    const text = await prompt(() => cancelled)
     if (cancelled) return null
-    run = runCli({ prompt: helmPrompt(text, board), cwd: project.path, agentId: readOnlyAgent(app.settings.plannerAgent) })
+    run = runCli({ prompt: text, cwd: project.path, agentId: readOnlyAgent(app.settings.plannerAgent) })
     const res = await run.promise
     if (cancelled) return null
     const json = extractJson<any>(res.text)
     if (!json) {
       if (res.code !== 0) throw new Error(res.text.trim().split('\n').pop() || `planner exited with ${res.code}`)
-      throw new Error('no JSON in the reply')
+      throw new Error('its reply could not be read')
     }
-    return coerceResult(json)
+    return json
   } catch (e) {
     if (cancelled) return null
     throw e

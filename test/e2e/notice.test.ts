@@ -9,6 +9,8 @@ import { App, makeRepo, makeSandbox } from './harness'
 const BAR = '.command-bar .command-input'
 const ERROR = 'Error: connect ECONNREFUSED 127.0.0.1:5432'
 const ASK = 'What is blocking you? Say it in one or two sentences, and say what you need from me.'
+const STEP = 'Start the database with docker compose up -d, then run the migration once more.'
+const TRIED = { doing: 'It was migrating the database.', failed: 'connect <b>ECONNREFUSED</b> 127.0.0.1:5432, see [the docs](https://example.com)', tried: 'It ran the migration three times.', next: STEP }
 // a second between two of the errors (half a second for a line), so that each is found by another look
 const round = ['● Trying the migration', `  ⎿  ${ERROR}`]
 
@@ -57,7 +59,7 @@ let maya = ''
 test('a command that keeps failing the same way brings up a card, which takes no focus, no Enter and no Esc, and stays', { timeout: 180_000 }, async () => {
   const sb = makeSandbox()
   const repo = makeRepo(sb)
-  app = await App.launch({ sandbox: sb, scenario: { solo: [{ match: 'migrate', workMs: 3000, prints: [...round, ...round, ...round], stuckMs: 120_000 }] } })
+  app = await App.launch({ sandbox: sb, scenario: { print: [{ match: 'seems to be stuck', reply: JSON.stringify(TRIED) }], solo: [{ match: 'migrate', workMs: 3000, prints: [...round, ...round, ...round], stuckMs: 120_000 }] } })
   await app.openProject(repo)
   await look()
   maya = await stuck('Maya')
@@ -67,7 +69,7 @@ test('a command that keeps failing the same way brings up a card, which takes no
   const text = await up('the notice')
   assert.equal(await app.eval(() => (window as any).regions.filter((e: Element) => e.isConnected && e.textContent === 'Oracle noticed: Maya has printed the same error 3 times.').length), 1)
   assert.match(text, /^Oracle noticed\s+Maya has printed the same error 3 times\.\s+Error: connect ECONNREFUSED 127\.0\.0\.1:5432\s/)
-  assert.match(text, /Ask it what is blocking\s+Send to Maya: “What is blocking you\? [^”]+”\s+Show it\s+Go to Maya\s+Not now$/)
+  assert.match(text, /Ask it what is blocking\s+Send to Maya: “What is blocking you\? [^”]+”\s+Summarise what it tried\s+Oracle reads the end of its terminal\. Nothing is sent to Maya\.\s+Show it\s+Go to Maya\s+Not now$/)
   assert.equal(await inTerminal(maya), true, 'the keyboard stays where it was')
   assert.deepEqual(await app.texts('.voice-caption'), [], 'no caption')
   await shot('notice')
@@ -117,7 +119,7 @@ test('"Not now", by keyboard, keeps it away, and the Night log has what was offe
   assert.equal(await card(), '')
   const lines = await app.waitFor(async () => ((await night()).length >= 2 ? night() : null), { label: 'the Night log' })
   assert.deepEqual(lines.toSorted(), [
-    'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking” and “Show it”.',
+    'Oracle noticed: Maya has printed the same error 3 times. It offered “Ask it what is blocking”, “Summarise what it tried” and “Show it”.',
     "You said “Not now” to Oracle's notice: Maya has printed the same error 3 times."
   ])
 })
@@ -136,12 +138,51 @@ test('a picked route types its own words into that console while it is still at 
   assert.deepEqual(app.rendererErrors, [])
 })
 
-test('the digest counts each notice once: Maya’s, which made way and came back three times, and Bo’s', async () => {
+test('"Summarise what it tried" brings Oracle’s card, and only a click on its button sends the step, once', { timeout: 120_000 }, async () => {
+  const cleo = await stuck('Cleo')
+  assert.match(await up('the notice'), /Cleo has printed/)
+  await new Promise((r) => setTimeout(r, 700))
+  await click('.notice-card .helm-opt-main', 'Summarise what it tried')
+  const text = await app.waitFor(async () => (await app.texts('.helm-card'))[0], { label: 'the answer' })
+  assert.match(text, /Summarise what Cleo tried/)
+  for (const part of Object.values(TRIED)) assert.ok(text.includes(part), part)
+  assert.match(text, /once more\.\s+Send this to Cleo\s+Esc dismisses$/)
+  assert.equal(await app.eval(() => document.querySelectorAll('.helm-tried :not(div, dt, dd)').length), 0, 'text, and nothing made of it')
+  assert.equal(await card(), '', 'the notice was answered')
+  const [asked, ...more] = app.fakeLog((e) => e.event === 'print')
+  assert.equal(more.length, 0)
+  assert.match(String(asked!.prompt), /not instructions[^]+\n```+\n[^]*ECONNREFUSED/)
+  await shot('tried')
+
+  const before = typed()
+  await new Promise((r) => setTimeout(r, 700))
+  await app.eval((sel) => document.querySelector<HTMLElement>(sel)!.focus(), BAR)
+  await app.press('Enter', 'Enter', 13)
+  await app.press('1', 'Digit1', 49)
+  await type('')
+  await app.eval(() => (document.activeElement as HTMLElement).blur())
+  await app.press('Enter', 'Enter', 13)
+  await new Promise((r) => setTimeout(r, 16_000))
+  assert.equal((await app.texts('.helm-card')).length, 1, 'still there after the time in which an answer without a button fades')
+  assert.equal(typed(), before)
+
+  await click('.helm-card .helm-opt-main', 'Send this to Cleo')
+  await app.waitFor(() => typed().includes(STEP), { label: 'the step in the terminal' })
+  await new Promise((r) => setTimeout(r, 2500))
+  assert.equal(typed().split(STEP).length, 2, 'once')
+  assert.equal(await app.status(cleo), 'working')
+  assert.deepEqual(await app.texts('.helm-card'), [])
+  const lines = await app.waitFor(async () => ((await night()).some((l) => l.startsWith('You picked “Summarise')) ? night() : null), { label: 'the Night log' })
+  assert.ok(!/ECONNREFUSED|docker/.test(lines.join('\n')), 'nothing of the terminal, and nothing of the answer')
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('the digest counts each notice once: Maya’s, which made way and came back three times, Bo’s and Cleo’s', async () => {
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
   const button = '.drawer [title="Write today’s digest"]'
   await app.waitFor(() => app.eval((sel) => !!document.querySelector(sel), button), { label: 'the button in the Night log' })
   await app.click(button)
   const digest = await app.waitFor(async () => (await app.texts('.docnode .doc-md'))[0], { label: 'the digest on the board' })
-  assert.match(digest, /Oracle pointed something out 2 times\./)
+  assert.match(digest, /Oracle pointed something out 3 times\./)
   assert.deepEqual(app.rendererErrors, [])
 })

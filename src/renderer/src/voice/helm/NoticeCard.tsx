@@ -34,7 +34,7 @@ function Card({ signal, routes }: NonNullable<ReturnType<typeof useNotice.getSta
       {signal.said && <code className="notice-said">{signal.said}</code>}
       <div className="helm-options">
         {routes.map((r, i) => {
-          const Icon = r.says ? Send : r.label.startsWith('Pause') ? Pause : AppWindow
+          const Icon = r.says ? Send : r.label.startsWith('Pause') ? Pause : r.asks ? Sparkles : AppWindow
           return (
             <div key={r.label} className="helm-opt">
               <button className="helm-opt-main" onClick={() => void pick(i)}>

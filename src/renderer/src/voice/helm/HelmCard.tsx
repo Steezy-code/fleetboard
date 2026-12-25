@@ -6,6 +6,8 @@ import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useVoice } from '../thread'
 import { describe } from '../actions'
+import { sendStep } from './notice'
+import type { Tried } from './tried'
 import { dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryIndex, runHelmOption, useHelm } from './helm'
 
 /** Helm's card above the command bar: the reply and 1-3 one-click routes. */
@@ -71,10 +73,10 @@ export function HelmCard() {
     return () => window.removeEventListener('keydown', onKey)
   }, [card])
 
-  // nothing left to click (an answer, or the only route already ran): fade out after a while
+  // nothing left to click (an answer, or the only route already ran): fade out after a while. Four parts take their time to read
   const primary = primaryIndex(card)
   useEffect(() => {
-    if (!card || primary != null || hover) return
+    if (!card || card.tried || primary != null || hover) return
     const t = window.setTimeout(() => {
       if (useHelm.getState().card?.id === card.id) dismissHelm()
     }, 15000)
@@ -106,7 +108,7 @@ export function HelmCard() {
           <X size={13} />
         </button>
       </div>
-      <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>
+      {card.tried ? <TriedParts {...card.tried} /> : <div className="helm-reply">{card.reply || 'Here are the routes I see.'}</div>}
       {card.options.length > 0 && (
         <div className="helm-options">
           {card.options.map((o, i) => (
@@ -131,6 +133,38 @@ export function HelmCard() {
         </span>
       </div>
     </div>
+  )
+}
+
+/** What a stuck console tried. Its button is for a click alone, so it looks like no first route that Enter runs. */
+function TriedParts({ doing, failed, tried, next, to }: Tried) {
+  const part = (name: string, text: string) =>
+    text && (
+      <div>
+        <dt>{name}</dt>
+        <dd>{text}</dd>
+      </div>
+    )
+  return (
+    <>
+      <dl className="helm-tried">
+        {part('Doing', doing)}
+        {part('Failed', failed)}
+        {part('Tried', tried)}
+      </dl>
+      {/* never scrolled away: what the button sends is what is seen above it */}
+      {next && <dl className="helm-tried step">{part('Suggested next step', next)}</dl>}
+      {to && (
+        <div className="helm-opt">
+          <button className="helm-opt-main" onClick={() => void sendStep()}>
+            <span className="helm-opt-icon">
+              <Send size={14} />
+            </span>
+            <span className="helm-opt-label">Send this to {to.name}</span>
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 

@@ -74,6 +74,35 @@
   color: var(--text);
 }
 
+/* what a stuck console tried (tried.ts): the name of each part beside it */
+.helm-tried {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.helm-tried.step {
+  max-height: none;
+}
+.helm-tried > div {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 10px;
+}
+.helm-tried dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.helm-tried dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 .helm-options {
   display: flex;
   flex-direction: column;
