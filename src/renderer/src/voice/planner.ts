@@ -381,9 +381,10 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!who || !body) return null
   const targets = /^(everyone|everybody|all agents|all consoles|all of them|all of you|the team|all)$/.test(who) ? ['all'] : splitList(who.replace(/^the\s+/, '').replace(/\s+(group|team)$/, ''))
   if (!refsOrNull(targets)) return null
-  // keep the user's own casing for the message
-  const idx = original.toLowerCase().lastIndexOf(body.slice(0, 12))
-  const text = idx >= 0 ? original.slice(idx).replace(/[.]+$/, '') : body
+  // the message is the user's own words: their capitals, and the full stops a command does without ("cd .. && ls")
+  const start = body.slice(0, 12).split(/[\s.]+/).map((w) => w.replace(/[*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s.]+')
+  const at = [...original.matchAll(new RegExp(start, 'gi'))].at(-1)?.index
+  const text = at === undefined ? body : original.slice(at).replace(/\b\.+$/, '')
   return { actions: [{ type: 'send', targets, text, submit: true }], say: '' }
 }
 

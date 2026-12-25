@@ -66,6 +66,8 @@ test('deleting a team with live members waits for confirm', () => {
 test('messaging more than six consoles waits for confirm; a few go straight through', () => {
   assert.deepEqual(confirmFor('tell everyone to run the tests'), ['messages more than 6 consoles'])
   assert.deepEqual(confirmFor('tell maya and rafa to run the tests'), [])
+  // what an agent is told is not a command to the board: its full stops are part of it
+  for (const said of ['cd .. && npm test', 'cd . && ls', 'git add .', 'cd src/..', 'fix the login. Run the tests']) assert.equal((plan(`tell Maya ${said}`)?.actions[0] as any)?.text, said)
   const p = plan('tell maya and rafa to run the tests')
   assert.deepEqual(p?.actions[0], { type: 'send', targets: ['maya', 'rafa'], text: 'run the tests', submit: true })
 })
