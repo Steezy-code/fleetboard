@@ -183,6 +183,14 @@ test('awaySummary: a merge that was undone meanwhile is not one of the things th
   assert.equal(say(merge('a', { commit: 'c1' }), merge('b'), merge('c', { commit: '' }), undo(), undo({ commit: '' })).length, 3)
 })
 
+test('awaySummary: a console that was closed did not end with an error, whatever its exit code', () => {
+  const exit = (detail: object) => ({ at: SINCE + 1, kind: 'console.exit', text: '…', detail: { id: 'c', ...detail } })
+  const say = (...entries: ReturnType<typeof exit>[]) => awaySummary({ since: SINCE, entries, fleet: null })
+  assert.deepEqual(say(exit({ code: 1, closed: true }), exit({ code: 0, closed: true }), exit({ code: 0, closed: false })), [])
+  // the second is from before the log said who ended it
+  assert.deepEqual(say(exit({ code: 1, closed: false }), exit({ code: 1 }), exit({ code: 1, closed: true })), ['2 consoles ended with an error'])
+})
+
 test('awaySummary: says so when part of the log of that time could not be read', () => {
   const cut = (at: number) => ({ at, kind: 'journal.cut', text: 'part is missing' })
   assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE + 1)], fleet: null }), ['part is missing'])

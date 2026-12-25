@@ -150,7 +150,8 @@ const END_APART_MS = 500
 /** Windows: how long after its turn to be ended a console must still be there for the user to hear of it (notEnded, outlived). */
 const STILL_RUNS_MS = 2000
 
-type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
+/** `closed`: it was ended from here (kill), by the user or by the app, so its exit code says nothing about how it went */
+type ExitListener = (id: string, code: number | undefined, appClosing: boolean, closed: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 /** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
 type Starting = { cwd: string; cancelled: boolean; done: Promise<PtyInfo | null> }
@@ -374,7 +375,7 @@ export class PtyManager {
       this.emit('pty:status', req.id, 'exited')
       for (const l of this.exitListeners) {
         try {
-          l(req.id, exitCode, this.disposing)
+          l(req.id, exitCode, this.disposing, !!s.ending)
         } catch (e) {
           console.error('exit listener failed', e)
         }

@@ -49,7 +49,8 @@ export function awaySummary({ since, entries, fleet }: { since: number; entries:
   const fires = of('loop.fire').length
   const ends = of('loop.end').length
   if (fires || ends) lines.push([fires ? `Loops sent ${plural(fires, 'instruction')}` : '', ends ? `${plural(ends, 'loop')} finished` : ''].filter(Boolean).join('; '))
-  const crashed = of('console.exit').filter((e) => typeof e.detail?.code === 'number' && e.detail.code !== 0).length
+  // one that was closed is no error, though its exit code on Windows is that of a crash
+  const crashed = of('console.exit').filter((e) => typeof e.detail?.code === 'number' && e.detail.code !== 0 && !e.detail.closed).length
   if (crashed) lines.push(`${plural(crashed, 'console')} ended with an error`)
   for (const e of of(LOG_CUT)) lines.push(e.text)
 

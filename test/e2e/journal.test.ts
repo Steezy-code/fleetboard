@@ -134,8 +134,19 @@ test('the day as one document: what was merged and checked, on one tile that is 
     await app.click('.it-card[data-kind="ready"] .it-actions button', 'Merge')
     await app.waitFor(async () => (await app.texts('.it-card')).some((t) => t.includes('merged the team')), { label: 'the card to undo it with' })
 
+    // the merge closed the Lead, which is no error (on Windows its exit code is 1, like a crash)
+    const exits = () => app.invoke('journal:read', { days: 1 }).then((l: any[]) => l.filter((e) => e.kind === 'console.exit'))
+    await app.waitFor(async () => (await exits()).length || null, { label: 'the console of the Lead has ended' })
+    assert.deepEqual((await exits()).map((e: any) => e.detail.closed), [true])
+
     // back after a while: the digest is one click on the card that says so
-    await app.eval(() => (window as any).__fleetboard.useAway.setState({ summary: { since: Date.now() - 3_600_000, back: Date.now(), lines: ['The team was merged'] } }))
+    await app.eval(() => {
+      ;(window as any).__fleetboard.useAway.setState({ since: Date.now() - 3_600_000 })
+      window.dispatchEvent(new Event('focus'))
+    })
+    const away = await app.waitFor(async () => (await app.texts('.it-card')).find((t) => t.startsWith('While you were away')), { label: 'the away card' })
+    assert.match(away, /was merged into main/)
+    assert.doesNotMatch(away, /ended with an error/)
     await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
     const page = () => app.eval(() => [...document.querySelectorAll('.docnode .doc-md')].map((e) => e.textContent ?? '').join('\n'))
     await app.click('.it-card .it-actions button', 'Write digest')

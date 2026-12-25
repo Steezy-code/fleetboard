@@ -206,10 +206,10 @@ export function register(ctx: MainContext) {
 
   // a console starting and ending is the frame everything else sits in
   ctx.ptys.onSpawn((req) => append({ kind: 'console.start', text: `${req.agentId} started in ${req.cwd}`, detail: { id: req.id, agentId: req.agentId, resume: !!req.resume } }))
-  ctx.ptys.onExit((id, code, appClosing) => {
+  ctx.ptys.onExit((id, code, appClosing, closed) => {
     // quitting ends every console at once: that is not news, and it would bury the night
     if (appClosing) return
-    append({ kind: 'console.exit', text: code === 0 ? `a console ended normally` : `a console ended with exit ${code ?? 'unknown'}`, detail: { id, code } })
+    append({ kind: 'console.exit', text: code === 0 ? `a console ended normally` : `a console ended with exit ${code ?? 'unknown'}`, detail: { id, code, closed } })
   })
 }
 
