@@ -12,6 +12,16 @@ export const dayKey = (t: number) => {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
+/** "Today", "Yesterday", or the weekday and date: a heading over what happened on a day */
+export const dayName = (at: number, now = Date.now()) => {
+  const day = dayKey(at)
+  const today = new Date(now)
+  if (day === dayKey(now)) return 'Today'
+  // not 24 hours ago: a day on which the clocks change has 23 or 25
+  if (day === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1).getTime())) return 'Yesterday'
+  return new Date(at).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })
+}
+
 /** "<1 s", "41 s", "2 min 5 s": how long something took, where the seconds matter */
 export const duration = (ms: number) => {
   const s = Math.round(ms / 1000)
