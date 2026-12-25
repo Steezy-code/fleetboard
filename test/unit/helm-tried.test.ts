@@ -99,20 +99,42 @@ test('Enter, a yes, a number and an option of its own do not reach the step', as
   assert.ok(tried())
 })
 
-test('no word can answer it, so to the bar, to speech and to the Inbox it is not there: they do what they do without it, and it stays', async (t) => {
+const HELD = "Nothing was answered. Close Oracle's summary first, or click its button."
+
+test('no word can answer it, so to the bar and to speech it is not there, and it stays', async (t) => {
   await answered(t)
   assert.equal(useHelm.getState().card, null)
-  let allowed = 0
-  const item = { key: 'q', kind: 'approval', title: 'Bo asks', at: 0, actions: [{ label: 'Allow', primary: true, run: () => void allowed++ }] }
-  useInbox.setState({ items: [item], front: 'q' } as never)
-  useVoice.setState({ heardFront: 'q' })
-  await runCommand('yes', 'voice')
-  assert.equal(allowed, 1, 'the Inbox was asked, as without the card')
-  useInbox.setState({ items: [], front: null })
   await runCommand('@Maya use the postgres that runs already', 'typed')
   await runCommand('never mind', 'voice')
   assert.equal(tried().next, REPLY.next)
   assert.ok(!sent().some(([, text]) => text === REPLY.next))
+})
+
+test('while its button is in view a spoken pick answers nothing in the Inbox, which is said, and goes to nobody else', async (t) => {
+  await answered(t)
+  let allowed = 0
+  const item = (key: string) => ({ key, kind: 'approval', actions: [{ label: 'Allow', primary: true, run: () => void allowed++ }] })
+  const asks = () => {
+    useInbox.setState({ items: [item('q'), item('r')], front: 'q' } as never)
+    useVoice.setState({ heardFront: 'q', reply: '' })
+  }
+  for (const word of ['yes', 'allow', 'option one']) {
+    asks()
+    await runCommand(word, 'voice')
+    assert.deepEqual([allowed, useVoice.getState().reply], [0, HELD], word)
+  }
+  assert.equal(ipc.callsTo('cli:run').length, 1, 'Oracle was asked for the summary only')
+  assert.equal(tried().next, REPLY.next)
+  await runCommand('next', 'voice')
+  assert.equal(useInbox.getState().front, 'r')
+
+  // one without a button is only to be read, and in nobody's way
+  useHelm.setState({ tried: { ...tried(), to: null } })
+  asks()
+  await runCommand('yes', 'voice')
+  assert.deepEqual([allowed, useVoice.getState().reply], [1, 'Allow.'])
+  assert.ok(tried())
+  useInbox.setState({ items: [], front: null })
 })
 
 test('it and an answer of Oracle’s with routes are in one place: the later one is up', async (t) => {

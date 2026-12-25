@@ -63,7 +63,8 @@ interface HelmState {
   card: HelmCardData | null
   /**
    * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
-   * answer: this only a click can, so to the bar, to speech, to the Inbox and to a notice it is not there.
+   * answer: this only a click can, so to words in the bar, to speech and to a notice it is not there. While its
+   * button is in view a bare answer goes nowhere (summaryInView in planner.ts).
    */
   tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */

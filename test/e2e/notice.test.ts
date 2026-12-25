@@ -10,6 +10,7 @@ const BAR = '.command-bar .command-input'
 const ERROR = 'Error: connect ECONNREFUSED 127.0.0.1:5432'
 const ASK = 'What is blocking you? Say it in one or two sentences, and say what you need from me.'
 const STEP = 'Start the database with docker compose up -d, then run the migration once more.'
+const HELD = "Nothing was answered. Close Oracle's summary first, or click its button."
 const TRIED = { doing: 'It was migrating the database.', failed: 'connect <b>ECONNREFUSED</b> 127.0.0.1:5432, see [the docs](https://example.com)', tried: 'It ran the migration three times.', next: STEP }
 // a second between two of the errors (half a second for a line), so that each is found by another look
 const round = ['● Trying the migration', `  ⎿  ${ERROR}`]
@@ -44,22 +45,38 @@ async function click(selector: string, text: string) {
 }
 
 /** A console named so whose command fails the same way three times, and which goes on working. */
-async function stuck(name: string) {
+async function stuck(name: string, goal = 'migrate the database') {
   const id = await app.eval((name) => (window as any).__fleetboard.spawnConsoles({ agentId: 'claude', names: [name] })[0] as string, name)
   await app.waitStatus(id, 'idle', 40_000)
-  await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'migrate the database', true), id)
+  await app.eval(({ id, goal }) => (window as any).__fleetboard.sendToConsole(id, goal, true), { id, goal })
   await app.waitStatus(id, 'working')
   await look()
   assert.equal(await card(), '', 'nothing to say yet')
   return id
 }
 
+/** Dot asks whether it may run a command, and its question is in front in the Inbox, long enough for a key to answer it. */
+async function asks() {
+  dot ||= await app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'claude', names: ['Dot'] })[0] as string)
+  await app.waitStatus(dot, 'idle', 40_000)
+  await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'list the files', true), dot)
+  await app.waitFor(() => app.eval(() => (window as any).__fleetboard.useInbox.getState().items[0]?.kind === 'approval'), { label: 'the question in the Inbox' })
+  await new Promise((r) => setTimeout(r, 700))
+}
+const answers = () => app.fakeLog((e) => e.event === 'dialog-answer').length
+const inBar = async (k: string, code: string, n: number) => {
+  await app.eval((sel) => document.querySelector<HTMLElement>(sel)!.focus(), BAR)
+  await app.press(k, code, n)
+}
+const caption = async () => (await app.texts('.voice-caption'))[0] ?? ''
+
 let maya = ''
+let dot = ''
 
 test('a command that keeps failing the same way brings up a card, which takes no focus, no Enter and no Esc, and stays', { timeout: 180_000 }, async () => {
   const sb = makeSandbox()
   const repo = makeRepo(sb)
-  app = await App.launch({ sandbox: sb, scenario: { print: [{ match: 'seems to be stuck', reply: JSON.stringify(TRIED) }], solo: [{ match: 'migrate', workMs: 3000, prints: [...round, ...round, ...round], stuckMs: 120_000 }] } })
+  app = await App.launch({ sandbox: sb, scenario: { print: [{ match: 'seems to be stuck[^]*deploy the shop', reply: JSON.stringify({ ...TRIED, next: '' }) }, { match: 'seems to be stuck', reply: JSON.stringify(TRIED) }], solo: [{ match: 'list the files', bash: 'ls -la' }, { match: 'deploy', workMs: 3000, prints: [...round, ...round, ...round], stuckMs: 120_000 }, { match: 'migrate', workMs: 3000, prints: [...round, ...round, ...round], stuckMs: 120_000 }] } })
   await app.openProject(repo)
   await look()
   maya = await stuck('Maya')
@@ -175,23 +192,56 @@ test('"Summarise what it tried" brings Oracle’s card, and only a click on its 
   assert.equal((await app.texts('.helm-card')).length, 1)
   assert.equal(app.fakeLog((e) => e.event === 'print').length, 1, 'Oracle was not asked')
 
+  // a bare answer may be meant for the button in view, so it allows nothing in the Inbox
+  await asks()
+  for (const [k, code, n] of [['Enter', 'Enter', 13], ['1', 'Digit1', 49]] as const) {
+    await app.eval(() => (window as any).__fleetboard.voice.useVoice.setState({ reply: '', captionUntil: 0 }))
+    await inBar(k, code, n)
+    await app.waitFor(async () => (await caption()) === HELD, { label: `the line after ${k}` })
+    await new Promise((r) => setTimeout(r, 1500))
+    assert.equal(await app.status(dot), 'needs-you')
+  }
+  assert.equal(answers(), 0)
+  assert.equal(await app.eval((sel) => document.querySelector<HTMLInputElement>(sel)!.value, BAR), '')
+  assert.equal((await app.texts('.helm-card')).length, 1)
+  await shot('held')
+
   await click('.helm-card .helm-opt-main', 'Send this to Cleo')
   await app.waitFor(() => typed().includes(STEP), { label: 'the step in the terminal' })
   await new Promise((r) => setTimeout(r, 2500))
   assert.equal(typed().split(STEP).length, 2, 'once')
   assert.equal(await app.status(cleo), 'working')
   assert.deepEqual(await app.texts('.helm-card'), [])
+  await inBar('Enter', 'Enter', 13)
+  await app.waitFor(() => answers() === 1, { label: 'the Enter that allows it, now that the summary is gone' })
   const lines = await app.waitFor(async () => ((await night()).some((l) => l.startsWith('You picked “Summarise')) ? night() : null), { label: 'the Night log' })
   assert.ok(!/ECONNREFUSED|docker/.test(lines.join('\n')), 'nothing of the terminal, and nothing of the answer')
   assert.deepEqual(app.rendererErrors, [])
 })
 
-test('the digest counts each notice once: Maya’s, which made way and came back three times, Bo’s and Cleo’s', async () => {
+test('a summary without a button is in the way of no key', { timeout: 120_000 }, async () => {
+  await app.waitStatus(dot, 'idle', 40_000)
+  await stuck('Eva', 'deploy the shop')
+  assert.match(await up('the notice'), /Eva has printed/)
+  await new Promise((r) => setTimeout(r, 700))
+  await click('.notice-card .helm-opt-main', 'Summarise what it tried')
+  assert.match(await app.waitFor(async () => (await app.texts('.helm-card'))[0], { label: 'the answer' }), /It ran the migration three times\.\s+Esc dismisses$/)
+  for (const [k, code, n] of [['Enter', 'Enter', 13], ['1', 'Digit1', 49]] as const) {
+    const before = answers()
+    await asks()
+    await inBar(k, code, n)
+    await app.waitFor(() => answers() === before + 1, { label: `${k} allows it` })
+  }
+  assert.equal((await app.texts('.helm-card')).length, 1)
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('the digest counts each notice once: Maya’s, which made way and came back three times, Bo’s, Cleo’s and Eva’s', async () => {
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
   const button = '.drawer [title="Write today’s digest"]'
   await app.waitFor(() => app.eval((sel) => !!document.querySelector(sel), button), { label: 'the button in the Night log' })
   await app.click(button)
   const digest = await app.waitFor(async () => (await app.texts('.docnode .doc-md'))[0], { label: 'the digest on the board' })
-  assert.match(digest, /Oracle pointed something out 3 times\./)
+  assert.match(digest, /Oracle pointed something out 4 times\./)
   assert.deepEqual(app.rendererErrors, [])
 })

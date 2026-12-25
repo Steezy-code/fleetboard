@@ -66,7 +66,8 @@ export async function summarise(id: string, name: string): Promise<boolean> {
     const c = allConsoles().find((x) => x.id === id)
     const usable = /^[\p{L}\p{N}"'“‘(`]\S* \S/u.test(said.next) && !/(?<![\p{L}\p{N}])@/u.test(said.next) && part('next', Infinity).length <= STEP
     const listens = c && useApp.getState().live[id] && c.data.agentId !== 'shell' && !c.data.command
-    setVoice({ captionUntil: 0 })
+    // (the card's head has the request from here on)
+    setVoice({ captionUntil: 0, transcript: '' })
     useHelm.setState({ card: null, tried: { ...said, request, to: usable && listens ? { id, name } : null, at: Date.now() } })
     return true
   } catch (e) {
