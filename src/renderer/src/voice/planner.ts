@@ -362,7 +362,8 @@ const targetsOf = (who: string) => (/^(everyone|everybody|all agents|all console
  * "rafa is waiting for you". Only knowing the verbs would tell the two apart. Two names are left to the planner.
  */
 function splitAddress(rest: string, verb: string): { who: string; body: string } | null {
-  const known = addressees()
+  // the longest first: "maya 2" is not Maya
+  const known = addressees().toSorted((a, b) => b.length - a.length)
   const seen = new Map<string, string>()
   /** 'exact' for what is somebody's name, 'near' for what is understood as one, '' for anything else */
   const read = (n: string): string => {
@@ -393,31 +394,36 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     if (/\D (,|and|&|plus) \d+(?= (,|and|&|plus) |$)/.test(who) || !list.every(read)) {
       // unless that is a list of names all the same, with one that nobody has: "maya, rafa and zoe to …", "maya 2 to …"
       const added = list.slice(got ? targetsOf(got.who).length : 0)
-      if (list.every((n) => /^\S+( \d+)?$/.test(n) || read(n)) && added.some((n) => read(n.replace(/ \d+$/, '')) && !(/\d$/.test(n) && /^\d/.test(end.body)))) return null
+      if (list.every((n) => /^\S+( \d+)?$/.test(n) || read(n)) && added.some((n) => read(n.replace(/ \d+$/, '')))) return null
       continue
     }
     // "maya, this, that and the other": one more name, or the message
     if (/ , (this|these|those|they|it|all|everything)(?= (,|and|&|plus) |$)/.test(who)) return null
     // "the team 1 to 3 tests fail": for team 1, or one to three of them
     if (m[0] === ' to ') return /\d$/.test(who) && /^\d/.test(end.body) ? null : end
-    // one letter off is a name before a "to"; before a comma it may be a word: "maya, fine, …" with a Finn on the board.
-    // In "maya, to be clear, stop" the comma was the end and the "to" stays: as good as none in "maia, to run the tests"
-    if (!list.every((n) => read(n) === 'exact') && (who.includes(',') || !end.body.startsWith('to '))) unsure = true
+    // one letter off is a name before a "to"; before a comma it may be a word: "maya, fine, …" with a Finn on the board
+    if (!list.every((n) => read(n) === 'exact')) unsure = true
     else if (m[0] === ' , ') got = end
     else return end
   }
   // "maya, rafa and dax run the tests": for all three, or for Maya about the other two
   const [, first, second = ''] = /^(.*?) (?:, )?(?:,|and|&|plus) (.*)$/.exec(got?.body ?? '') ?? []
   if (unsure || (first && startsWithName(second) && read(first))) return null
+  const nameAt = (s: string) => known.find((k) => s.startsWith(`${k} `))
+  let after = got?.body ?? ''
   if (!got) {
     // no end but the name's own: "maya the build broke", "maya that …"
-    const who = known.toSorted((a, b) => b.length - a.length).find((k) => rest.startsWith(`${k} `))
-    if (!who) return null
-    const after = rest.slice(who.length + 1)
+    const who = nameAt(rest)
     // "ask Maya what she's doing" is a question for the planner; "tell Maya the build broke" is a message
-    if (verb !== 'tell' && !/^(to|,) /.test(after)) return null
-    got = { who, body: after.replace(/^(to|that|,|:) /, '') }
+    if (!who || verb !== 'tell') return null
+    after = rest.slice(who.length + 1)
+    got = { who, body: after.replace(/^that /, '') }
   }
+  // names with nothing between them, and an end: "maya rafa and dax to run the tests". But "rafa has to stop" is a message
+  const names = after.replace(/ ?: ?/, ' : ')
+  let left = names
+  for (let k; (k = nameAt(left)); ) left = left.slice(k.length + 1).replace(/^(and|&|plus) /, '')
+  if (left !== names && /^(to|,|:) /.test(left)) return null
   // the names go on with no end, or not for these: "maya and rafa the build broke", "everyone, not maya, to stop". But
   // "not this week" is a message
   const more = /^(?:(?:\d+ )?(?:and|&|plus)|but|except|not)(?: for| not)? (.*)$/.exec(got.body)?.[1] ?? ''

@@ -113,9 +113,9 @@ test('an agent is told the whole message, in the user’s own words', () => {
     for (const message of messages) {
       const said = form + message
       const got = plan(said)
-      // not understood here: the planner gets it, whole
+      // not understood here: the planner gets it, whole. "maya 1 to 3 tests fail" always is, for agent 1 or 1 to 3 tests
       if (!got) {
-        left.push(said)
+        if (!message.startsWith('1 to 3')) left.push(said)
         continue
       }
       assert.equal(got.actions.length, 1, said)
@@ -125,7 +125,7 @@ test('an agent is told the whole message, in the user’s own words', () => {
       assert.equal(text, want, JSON.stringify(said))
       assert.equal(names(targets), who, JSON.stringify(said))
     }
-  assert.ok(left.length < 0.002 * forms.length * messages.length, `${left.length} of ${forms.length * messages.length} not understood: ${JSON.stringify(left.slice(0, 5))}`)
+  assert.ok(left.length < 0.001 * forms.length * messages.length, `${left.length} of ${forms.length * messages.length} not understood: ${JSON.stringify(left.slice(0, 5))}`)
   // the stop that ends a sentence is not needed to send it
   assert.equal(told('tell Maya to please fix it. In CI.'), 'please fix it. In CI')
   assert.equal(told('tell Maya to wait...'), 'wait')
@@ -135,18 +135,21 @@ test('the address ends where the names do, and one that is not certain is left t
   const goes = (text: string, who: string, message: string) => assert.deepEqual([names((plan(text)?.actions[0] as { targets?: string[] } | undefined)?.targets), told(text)], [who, message], text)
   goes('tell Maya, Rafa is waiting for you', 'Maya', 'Rafa is waiting for you')
   goes('tell Maya that Rafa and Dax are waiting for you', 'Maya', 'Rafa and Dax are waiting for you')
+  goes('tell Maya Rafa wants to push', 'Maya', 'Rafa wants to push')
+  goes('tell Maya Rafa has to stop', 'Maya', 'Rafa has to stop')
+  goes('tell Maya that Rafa, the new one, is stuck', 'Maya', 'Rafa, the new one, is stuck')
   goes('tell Maya, Rafa and the build are both slow', 'Maya', 'Rafa and the build are both slow')
   goes('tell Maya and Rafa, Dax is waiting for you', 'Maya Rafa', 'Dax is waiting for you')
   goes('tell Maya: Rafa, Dax and Nova are waiting', 'Maya', 'Rafa, Dax and Nova are waiting')
   goes('tell Maya:run the tests', 'Maya', 'run the tests')
   goes('tell Maya 3:30 is the meeting', 'Maya', '3:30 is the meeting')
   goes('tell the first group to run the tests', 'Maya Rafa', 'run the tests')
-  goes('tell Maia, to run the tests', 'Maya', 'to run the tests')
+  goes('tell @Maya, run the tests', 'Maya', 'run the tests')
   // the comma ended the address, so this "to" is the message's
   goes('tell Maya, to be clear, stop', 'Maya', 'to be clear, stop')
   // words that are names only in an address
   goes('tell Maya, all that matters is speed', 'Maya', 'all that matters is speed')
-  goes('tell Maya, 1 to 3 tests fail', 'Maya', '1 to 3 tests fail')
+  goes('tell Maya and 1 test fails', 'Maya', 'and 1 test fails')
   goes('tell Maya and Rafa, these tests fail', 'Maya Rafa', 'these tests fail')
   goes('tell Maya, Rafa, this is broken', 'Maya Rafa', 'this is broken')
   goes('ask Maya, it fails, why?', 'Maya', 'it fails, why?')
@@ -164,8 +167,13 @@ test('the address ends where the names do, and one that is not certain is left t
     'tell Maya, Rafa and Dax run the tests', 'tell Maya, Rafa and Dax are waiting for you', 'tell Maya, Rafa & Dax run the tests', 'tell Maya and Rafa, Dax plus Nova are waiting',
     // one letter off, with nothing but a comma to say that it is a name
     'tell Maya, Raffa, run the tests', 'tell Maya and Raffa: run the tests',
+    'tell Maia, to run the tests',
+    // names with nothing between them, as dictation leaves them
+    'tell Maya Rafa and Dax to run the tests', 'tell Maya Rafa to stop', 'tell Maya Rafa Dax, run the tests', 'tell Maya Rafa: run the tests', 'tell everyone Maya to stop', 'tell Maya, Rafa Dax to stop',
+    // a number: which one of them, or how many tests
+    'tell Maya, 1 to 3 tests fail', 'tell Maya 1 to 3 tests fail', 'tell claude 1 and Rafa stop', 'tell codex 1 and Rafa stop',
     // names that nothing ends, or that nobody has
-    'tell Maya and Rafa the build broke', 'tell Maya and Zoe, run the tests', 'tell Maya and Zoe to run the tests', 'tell Maya 2 to run the tests', 'tell Maya 2, run the tests', 'tell Maya 2 and Rafa to run the tests',
+    'tell Maya and this stop', 'tell Maya and Rafa the build broke', 'tell Maya and Zoe, run the tests', 'tell Maya and Zoe to run the tests', 'tell Maya 2 to run the tests', 'tell Maya 2, run the tests', 'tell Maya 2 and Rafa to run the tests',
     'tell Maya, Rafa and Zoe to stop', 'tell Maya, Zoe and Rafa to stop', 'tell Maya, 1 to run the tests',
     // more names, or what the message starts with
     'tell Maya, these, and Rafa to stop', 'tell Maya, this, that and the other', 'tell Maya, Rafa, who is on CI, is stuck', 'tell Maya, Rafa, not Dax, to stop',
