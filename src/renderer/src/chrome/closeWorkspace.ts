@@ -23,7 +23,8 @@ export async function closeWorkspaceAsking(id: string): Promise<void> {
     }))
   )
     return
-  for (const c of consoles) request('pty:kill', c.id)
+  // the ones still starting too: closing keeps them from it
+  for (const n of ws.nodes) if (n.type === 'console') void request('pty:kill', n.id)
   app.closeWorkspace(id)
   if (!ws.nodes.length && !ws.ink.length && !ws.groups.length) return
   const projectId = project.id
