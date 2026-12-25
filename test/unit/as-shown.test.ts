@@ -192,7 +192,7 @@ const pointer = (top: string) => {
 await team('relative', template)
 await team('renamed', intoOld)
 await team('pointer', pointer, { mine: submodule, project: '' })
-for (const id of ['one', 'two']) await team(id, work)
+for (const id of ['one', 'two', 'waits']) await team(id, work)
 const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
@@ -386,6 +386,10 @@ async function onlyHere(top: string, does: () => Promise<string>, not: string, .
   g(top, 'config', ...where, '--unset', 'core.worktree')
 }
 
+// git takes a junction for a folder, on Windows alone
+const windows = { skip: process.platform !== 'win32' && 'Windows only' }
+const LINK = ' is a link to another folder, and git could change or delete files there. Move the link aside, then try again.'
+const notCommitted = (what: string) => `you have work in ${what} that is not committed, and git does not merge over it. Commit it or move it aside, then try again.`
 /** `other` in the folder is a link to elsewhere, with the same files in it, so git sees no change. `does` is refused, and nothing changes there. */
 async function noLink(top: string, does: () => Promise<string>, not: string) {
   const [at, to, aside] = [path.join(top, 'other'), fs.mkdtempSync(path.join(ALL, 'beside-')), path.join(fs.mkdtempSync(path.join(ALL, 'aside-')), 'other')]
@@ -398,7 +402,7 @@ async function noLink(top: string, does: () => Promise<string>, not: string) {
   fs.symlinkSync(to, at, 'junction')
   const said = await does()
   assert.deepEqual(fs.readdirSync(to), files)
-  assert.ok(said.startsWith(`${not}: other is a link to another folder, and git would change other/new.txt there. Move the link aside, then try again.`), said)
+  assert.ok(said.startsWith(`${not}: other${LINK}`), said)
   fs.unlinkSync(at)
   if (there) fs.renameSync(aside, at)
 }
@@ -534,22 +538,228 @@ test('a link that no file is behind stops no merge, nor does one that git takes 
   const p = await at.look()
   // as a worktree has the user's node_modules, and one further down
   for (const link of ['node_modules', 'app/deep']) fs.symlinkSync(ALL, path.join(at.top, link), 'junction')
-  assert.match(await linkInTheWay(at.top, ['app/a.ts', 'app/deep/x/i.js']), /^app\/deep is a link /)
-  assert.equal(await linkInTheWay(at.top, ['app/a.ts', 'node_modules']), '')
-  assert.match(await linkInTheWay(at.top, ['app/a.ts', 'node_modules/x/i.js']), /^node_modules is a link to another folder, and git would change node_modules\/x\/i\.js there\./)
+  const over = (...files: string[]) => linkInTheWay(at.top, files, 'HEAD')
+  assert.equal(await over('app/a.ts', 'node_modulez', 'app/deeper/x'), '')
+  assert.equal(await over('app/a.ts', 'app/deep/x/i.js'), `app/deep${LINK}`)
+  assert.equal(await over('app/a.ts', 'node_modules/x/i.js'), `node_modules${LINK}`)
+  // the same folder to Windows, and git writes there where core.protectNTFS is off
+  if (!windows.skip) for (const file of ['app\\deep\\x', 'app/deep./x', 'app/deep::$INDEX_ALLOCATION/x', 'app/deep:x', 'app/DEEP/x']) assert.equal((await over(file)).toLowerCase(), `app/deep${LINK}`.toLowerCase(), file)
   for (const link of ['node_modules', 'app/deep']) fs.unlinkSync(path.join(at.top, link))
   // where it is not the one that is tracked, git sees that itself
   const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
   fs.rmSync(path.join(at.d, 'other'))
   fs.symlinkSync(to, path.join(at.d, 'other'), 'junction')
   g(at.d, 'update-index', '--assume-unchanged', 'other')
-  assert.match(await at.merge(p), /^Not merged, and your checkout is as it was: error: Your local changes to the following files would be overwritten by merge:\s+other/)
+  assert.equal(await at.merge(p), `Not merged, and your checkout is as it was: ${notCommitted('other')}`)
   assert.deepEqual(fs.readdirSync(to), [])
   fs.unlinkSync(path.join(at.d, 'other'))
   g(at.d, 'update-index', '--no-assume-unchanged', 'other')
   g(at.d, 'checkout', '-q', '--', 'other')
   assert.equal(await at.merge(p), '')
   assert.ok(fs.existsSync(path.join(at.d, 'other', 'new.txt')))
+})
+
+/** The same folder by the id of its volume: lstat does not say that this is a link. */
+const byVolume = (to: string) => {
+  const { root } = path.parse(to)
+  return execFileSync(path.join(process.env.SystemRoot!, 'System32', 'mountvol.exe'), [root, '/L'], { encoding: 'utf8', windowsHide: true }).trim() + path.relative(root, to)
+}
+const join = (to: string, at: string) => fs.symlinkSync(to, at, 'junction')
+const theirs = (files: Record<string, string>) => (top: string) => {
+  for (const name of Object.keys(files)) fs.rmSync(path.join(top, name.split('/')[0]!), { recursive: true, force: true })
+  commit(top, 'work', files)
+}
+const pointsTo = (d: string, name: string, sha: string) => g(d, 'update-index', '--add', '--cacheinfo', `160000,${sha},${name}`)
+// a merge that git does not start put back every file of the last commit, those behind a junction too
+for (const [what, mine, work, make, why = `other${LINK}`] of [
+  ['where git has a file under it, and one of the user’s is in the way', { 'other/own.txt': 'mine' }, theirs({ 'n.txt': 'n' }), (d, to) => {
+    g(d, 'update-index', '--assume-unchanged', 'other/own.txt')
+    fs.rmSync(path.join(d, 'other'), { recursive: true })
+    join(to, path.join(d, 'other'))
+    put(d, { 'n.txt': 'in the way' })
+  }, notCommitted('n.txt')],
+  ['where git has a file under it, and one is announced that is not there', { 'other/own.txt': 'mine' }, theirs({ 'n.txt': 'n' }), (d, to) => {
+    g(d, 'update-index', '--assume-unchanged', 'other/own.txt')
+    fs.rmSync(path.join(d, 'other'), { recursive: true })
+    join(to, path.join(d, 'other'))
+    put(d, { x: '' })
+    g(d, 'add', '-N', 'x')
+    fs.rmSync(path.join(d, 'x'))
+  }, notCommitted('x')],
+  ['where git has a file of its name', { other: 'mine' }, theirs({ 'n.txt': 'n' }), (d, to) => {
+    fs.rmSync(path.join(d, 'other'))
+    join(to, path.join(d, 'other'))
+    put(d, { 'n.txt': 'in the way' })
+  }, notCommitted('n.txt')],
+  ['where the index has a submodule, and the last commit a file', { other: 'mine' }, theirs({ 'n.txt': 'n' }), (d, to) => {
+    g(d, 'rm', '-rq', 'other')
+    pointsTo(d, 'other', head(d))
+    join(to, path.join(d, 'other'))
+  }, notCommitted('other')],
+  ['that is made by the id of a volume', {}, anew, (d, to) => join(byVolume(to), path.join(d, 'other'))],
+  ['where a file was moved to since', {}, theirs({ 'old/f': 'a file with some text\nby an agent\n' }), (d, to) => {
+    join(to, path.join(d, 'other'))
+    g(d, 'mv', 'old/f', 'other/f')
+    g(d, 'commit', '-q', '-m', 'moved')
+  }],
+  ['where the work has a file of its name, and git ignores what is behind it', {}, theirs({ other: 'by an agent' }), (d, to) => {
+    put(d, { '.git/info/exclude': 'other/*\n' })
+    join(to, path.join(d, 'other'))
+  }],
+  ['that stands for a submodule, where the work has a file', {}, (top) => {
+    g(top, 'rm', '-q', '--cached', 'lib')
+    fs.rmSync(path.join(top, 'lib'), { recursive: true, force: true })
+    commit(top, 'work', { lib: 'by an agent' })
+  }, (d, to) => {
+    fs.rmSync(path.join(d, 'lib'), { recursive: true, force: true })
+    join(to, path.join(d, 'lib'))
+  }, `lib${LINK}`],
+  ['with the name that git gives a file whose place a folder takes', { other: 'one\n' }, theirs({ 'other/new.txt': 'by an agent' }), (d, to) => {
+    commit(d, 'changed too', { other: 'two\n' })
+    put(d, { '.git/info/exclude': 'other~HEAD/*\n' })
+    join(to, path.join(d, 'other~HEAD'))
+  }, `other~HEAD${LINK}`]
+] as [string, Record<string, string>, (top: string) => void, (d: string, to: string) => void, string?][])
+  test(`nothing is written or deleted behind a link ${what}`, windows, async () => {
+    const at = await solo(work, (d) => {
+      commit(d, 'mine', mine)
+      if (why.startsWith('lib')) pointsTo(d, 'lib', head(d)), g(d, 'commit', '-q', '-m', 'a submodule')
+    })
+    const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
+    put(to, { 'own.txt': 'the user’s own' })
+    make(at.d, to)
+    const own = () => fs.readdirSync(to).map((f) => [f, fs.readFileSync(path.join(to, f), 'utf8'), fs.statSync(path.join(to, f)).ino])
+    const before = own()
+    const said = await at.merge(await at.look())
+    assert.deepEqual(own(), before)
+    assert.equal(said, `Not merged${why.endsWith(LINK) ? '' : ', and your checkout is as it was'}: ${why}`)
+  })
+
+test('links that the user has made on purpose stop no merge: to a folder kept elsewhere, to a package beside, or to a submodule', windows, async () => {
+  const lib = repo().d
+  const at = await solo(
+    (top) => {
+      pointsTo(top, 'lib', '2'.repeat(40))
+      g(top, 'rm', '-q', '--cached', 'gone')
+      put(top, { 'app/a.ts': 'b\n', 'app/new.ts': 'new\n' })
+      g(top, 'add', 'app')
+      g(top, 'commit', '-q', '-m', 'work')
+    },
+    (d) => {
+      // as npm links a package of the workspace, in a node_modules that is committed
+      put(d, { 'packages/p/i.js': 'p\n', 'node_modules/q/i.js': 'q\n', 'docs/a.md': 'a\n', 'docs/b.md': 'b\n' })
+      join(path.join(d, 'packages', 'p'), path.join(d, 'node_modules', 'p'))
+      for (const name of ['lib', 'gone']) pointsTo(d, name, head(lib))
+      g(d, 'add', '-f', 'packages', 'node_modules', 'docs')
+      g(d, 'commit', '-q', '-m', 'mine')
+      assert.match(g(d, 'ls-files'), /^node_modules\/p\/i\.js$/m)
+    }
+  )
+  const elsewhere = path.join(fs.mkdtempSync(path.join(ALL, 'beside-')), 'docs')
+  fs.renameSync(path.join(at.d, 'docs'), elsewhere)
+  join(elsewhere, path.join(at.d, 'docs'))
+  for (const name of ['lib', 'gone']) {
+    fs.rmSync(path.join(at.d, name), { recursive: true, force: true })
+    join(lib, path.join(at.d, name))
+  }
+  // and something in each that is not committed yet
+  put(elsewhere, { 'a.md': 'being written' })
+  put(at.d, { 'packages/p/i.js': 'being written' })
+  put(lib, { 'app/a.ts': 'being written' })
+  assert.equal(await at.merge(await at.look()), '')
+  assert.equal(fs.readFileSync(path.join(at.d, 'app', 'new.ts'), 'utf8'), 'new\n')
+  for (const f of [path.join(elsewhere, 'a.md'), path.join(at.d, 'node_modules', 'p', 'i.js'), path.join(lib, 'app', 'a.ts')]) assert.equal(fs.readFileSync(f, 'utf8'), 'being written')
+})
+
+test('what the listing of a folder calls a link and is none stops no merge, as a file that only OneDrive has', async (t) => {
+  const at = await solo(work)
+  const { readdir } = fs.promises
+  t.mock.method(fs.promises, 'readdir', async (...args: Parameters<typeof readdir>) => {
+    const all = (await readdir(...args)) as unknown as fs.Dirent[]
+    for (const e of all) e.isSymbolicLink = () => true
+    return all
+  })
+  assert.equal(await at.merge(await at.look()), '')
+})
+
+/** Whether this account may make a link that is no junction: on Windows it takes the developer mode. */
+const links = (() => {
+  try {
+    fs.symlinkSync('nowhere', path.join(ALL, 'link'))
+    return true
+  } catch {
+    return false
+  }
+})()
+test('nor does a link that the repository tracks, for which the work has a folder', { skip: !links && 'no right to make one' }, async () => {
+  const at = await solo(
+    (top) => {
+      fs.unlinkSync(path.join(top, 'other'))
+      anew(top)
+    },
+    (d) => {
+      fs.symlinkSync('app', path.join(d, 'other'))
+      commit(d, 'a link')
+    }
+  )
+  assert.equal(await at.merge(await at.look()), '')
+  assert.deepEqual([fs.existsSync(path.join(at.d, 'other', 'new.txt')), fs.existsSync(path.join(at.d, 'app', 'new.txt'))], [true, false])
+  // and one to a file is not what this is about
+  fs.symlinkSync('a.ts', path.join(at.d, 'app', 'file'))
+  assert.equal(await linkInTheWay(at.d, ['app/file'], 'HEAD'), '')
+})
+
+test('a merge over what is not committed is refused before git starts it, and all of that is named; a file whose time alone is new is none of it', async () => {
+  const more = (top: string) => commit(top, 'work', { 'app/a.ts': 'b\n', 'old/f': 'theirs\n', 'n.txt': 'n\n' })
+  const at = await solo(more)
+  const p = await at.look()
+  let started = 0
+  watching = (args) => void (args.includes('merge') && started++)
+  put(at.d, { 'app/a.ts': 'mine\n', 'old/f': 'mine\n', 'n.txt': 'mine\n', 'infra/prod.tf': 'mine, and not in the way\n' })
+  const said = await at.merge(p)
+  assert.deepEqual([said.replace(/work in .* that/, ''), /work in (.*) that/.exec(said)![1]!.split(', ').sort()], [`Not merged, and your checkout is as it was: ${notCommitted('')}`.replace(/work in .* that/, ''), ['app/a.ts', 'n.txt', 'old/f']])
+  g(at.d, 'checkout', '-q', '--', 'app', 'old')
+  fs.rmSync(path.join(at.d, 'n.txt'))
+  // git merges over nothing that is staged, wherever it is
+  g(at.d, 'add', 'infra')
+  assert.equal(await at.merge(p), `Not merged, and your checkout is as it was: ${notCommitted('infra/prod.tf')}`)
+  assert.equal(started, 0)
+  g(at.d, 'reset', '-q')
+  fs.utimesSync(path.join(at.d, 'app', 'a.ts'), 1, 1)
+  assert.equal(await at.merge(p), '')
+  watching = null
+  assert.deepEqual([started, fs.readFileSync(path.join(at.d, 'infra', 'prod.tf'), 'utf8')], [1, 'mine, and not in the way\n'])
+  // what is in already is merged again as ever, also with something staged
+  g(at.d, 'add', 'infra')
+  assert.equal(await at.merge(p), '')
+})
+
+test('nor is it started for a Lead or from a card', async () => {
+  const crew = teams.get('waits')!
+  g(crew.top, 'branch', 'worker')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  const { members } = fleet.fleetState('waits')!
+  members.w = { ...members.waits!, id: 'w', name: 'Worker', role: 'worker', leadId: 'waits', cwd: ALL, branch: 'worker' }
+  put(crew.top, { 'app/a.ts': 'the Lead’s' })
+  assert.equal(await tool('waits', 'fleet_merge', { worker: 'Worker' }), `Not merged: ${notCommitted('app/a.ts')}`)
+  g(crew.top, 'reset', '-q', '--hard', 'worker')
+  await teamOf('waits')
+  put(crew.d, { 'app/a.ts': 'mine' })
+  assert.equal(await crew.merge(), `Not merged: ${notCommitted('app/a.ts')} The work stays on ${crew.branch}.`)
+})
+
+test('with a git before 2.38, which cannot say what a merge will make, work is merged and refused as before', async (t) => {
+  const at = await solo((top) => commit(top, 'work', { 'app/a.ts': 'b\n', 'other/new.txt': 'n' }))
+  const p = await at.look()
+  const now = childProcess.execFile as any
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, done: any) => (args.includes('merge-tree') ? setImmediate(done, Object.assign(new Error('usage'), { code: 129 }), '', 'usage: git merge-tree\n') : now(file, args, opts, done)))
+  syncBuiltinESMExports()
+  t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()))
+  await noLink(at.d, () => at.merge(p), 'Not merged')
+  put(at.d, { 'app/a.ts': 'mine' })
+  assert.match(await at.merge(p), /^Not merged, and your checkout is as it was: error: Your local changes to the following files would be overwritten by merge:\s+app\/a\.ts/)
+  g(at.d, 'checkout', '-q', '--', 'app')
+  assert.equal(await at.merge(p), '')
 })
 
 test('nor do Pull and Checkout in the Git card write to another folder', async () => {

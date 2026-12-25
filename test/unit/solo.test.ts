@@ -239,7 +239,7 @@ test('a merge over uncommitted work is refused, also where git is set to stash t
   g(repo, 'config', 'merge.autoStash', 'true')
   put(path.join(repo, 'app', 'a.txt'), 'being written')
   try {
-    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was: [\s\S]*overwritten by merge/)
+    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was: you have work in app\/a\.txt that is not committed/)
     assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'being written')
     assert.equal(g(repo, 'stash', 'list'), '')
   } finally {

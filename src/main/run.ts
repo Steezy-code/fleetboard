@@ -321,8 +321,9 @@ const AS_SHOWN = ['-c', 'merge.directoryRenames=false', '-c', 'merge.default=tex
 /**
  * `branch.<name>.mergeOptions`, for every merge into that branch: with `-X theirs` a conflict is settled for the other side,
  * `-s ours` leaves the work out, and `--no-commit` leaves it uncommitted. An empty one resets it. And `pull.twohead`, which
- * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `recursive` is in
- * every git; the newer `ort`, the default since 2.34, is what it means since 2.50. So it is said only where the config has one.
+ * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `ort` is the default
+ * since 2.34, and what `git merge-tree` goes by (mergedTree, fleet.ts). It is in every git that looks at this environment. So
+ * it is said only where the config has one.
  */
 const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
 
@@ -367,7 +368,7 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const at = Number(env.GIT_CONFIG_COUNT)
   const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'recursive' : ''])]
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : ''])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
