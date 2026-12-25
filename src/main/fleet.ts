@@ -175,7 +175,8 @@ async function git(cwd: string, args: string[]): Promise<{ ok: boolean; code: nu
   // the team's commits, merges, worktree adds and removals are the app's, made on files agents wrote:
   // no repository hook runs on them, the user's own checkout included (run.ts git)
   const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
-  return { ok: r.code === 0, code: r.code, out: r.stdout.trim(), err: r.stderr.trim() }
+  // with -z it is names, and one can begin with a space
+  return { ok: r.code === 0, code: r.code, out: args.includes('-z') ? r.stdout : r.stdout.trim(), err: r.stderr.trim() }
 }
 
 export const slugify = (t: string) =>

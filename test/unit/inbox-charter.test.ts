@@ -4,6 +4,8 @@
 import { ipc } from '../support/renderer-env'
 import { test, beforeEach, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { coerceCharter, type Charter } from '@shared/charter'
 
 const { useApp } = await import('@/state/store')
@@ -245,6 +247,17 @@ describe('the Ready card', () => {
     assert.ok(labels(item).includes('Open draft PR'), 'pushing is not merging, and a draft PR is how someone else gets to see the file')
     for (let i = 0; i < item.actions.length; i++) await item.actions[i]!.run()
     assert.equal(ipc.callsTo('fleet:mergeReady').length, 0, 'and nothing on the card merges it')
+  })
+
+  test('a character in a file name that is not seen, or turns the text around, is written out on the card', async () => {
+    const { Body } = await import('@/fleet/InboxTray')
+    const path = '.github/\u202egnp.\u200bяй\u2028.yml'
+    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }] } })
+    const item = await readyItem()
+    assert.equal(item.kind === 'ready' && item.review?.flags[0]?.path, path, 'only the card writes it in another way')
+    const html = renderToStaticMarkup(createElement(Body, { item }))
+    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 2, 'among what is worth a look, and among the changes')
+    assert.doesNotMatch(html, /[\u202e\u200b\u2028]/)
   })
 
   test('a blocked card with nothing to merge still has exactly one primary answer', async () => {

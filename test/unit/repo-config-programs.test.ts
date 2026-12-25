@@ -220,7 +220,7 @@ test('the sweep has nothing to say of the files of a repository that has none', 
     run(d, 'config', 'core.bare', 'true')
     fs.rmSync(path.join(d, 'f'))
   })
-  assert.deepEqual([repo.uncommitted, repo.error], [0, 'fatal: this operation must be run in a work tree'])
+  assert.deepEqual([repo.uncommitted, repo.error], [0, 'this operation must be run in a work tree'])
 })
 
 /** another repository to fetch from, a folder on this disk */

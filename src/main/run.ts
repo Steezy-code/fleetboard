@@ -57,7 +57,9 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
       let se = String(stderr ?? '')
       if (late) se = `${name} timed out`
       else if (err && !se.trim() && !String(stdout ?? '').trim()) {
-        se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? `${name} is not installed` : String(err.message ?? err)
+        // the program was found above: this is what it says of a folder that is gone as well
+        const lost = fs.existsSync(cwd) ? `${name} is not installed` : `The folder ${cwd} is not there`
+        se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? lost : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
     }

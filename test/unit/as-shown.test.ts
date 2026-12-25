@@ -196,7 +196,7 @@ const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
 await team('stray', anew)
-await team('names', (top) => commit(top, 'work', { 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
+await team('names', (top) => commit(top, 'work', { ' first.md': 'a\n', 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
 await team('old', work)
 await team('reports', work)
 /** the worktree of a worker in that team */
@@ -282,9 +282,9 @@ test('neither a replace ref nor a grafts file changes what is shown', async () =
   await shown()
 })
 
-test('a team’s card names a file with an umlaut as it is, and marks it where the user ruled it out', async () => {
+test('a team’s card names a file with an umlaut, or a space at its start, as it is, and marks it where the user ruled it out', async () => {
   const at = await teamOf('names')
-  assert.deepEqual([at.ready().files, at.ready().stat!.map((f) => f.path)], [['Entwürfe/Größe.md', 'app/b.ts'], ['Entwürfe/Größe.md', 'app/b.ts']])
+  assert.deepEqual([at.ready().files, at.ready().stat!.map((f) => f.path)], [[' first.md', 'Entwürfe/Größe.md', 'app/b.ts'], [' first.md', 'Entwürfe/Größe.md', 'app/b.ts']])
   ruledOut('names', 'Entwürfe')
   assert.deepEqual(reviewReady(fleet.fleetState('names')!)!.flags, [{ path: 'Entwürfe/Größe.md', outside: false, excluded: 'Entwürfe' }])
 })

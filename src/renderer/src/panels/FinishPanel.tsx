@@ -21,6 +21,9 @@ export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
         ? `Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`
         : ''
 
+/** Why there can be no pull request, if so. A merge goes on all the same, but only where there is a branch to merge into. */
+export const noPull = (p: SoloPreview) => (p.unread && p.into ? `You can merge this, but not open a pull request. ${p.unread}` : p.unread ?? '')
+
 /** Finish a console's own worktree: look at what it did, then merge it into your branch or open a pull request. */
 export default function FinishPanel({ id }: { id?: string }) {
   const project = useApp((s) => s.project)
@@ -128,7 +131,7 @@ export default function FinishPanel({ id }: { id?: string }) {
     >
       {error && <div className="hint-box" role="alert">{error}</div>}
       {working && <div className="hint-box">{name} is still working. Only what is shown here is taken.</div>}
-      {!nothing && seen?.unread && <div className="hint-box">You can merge this, but not open a pull request. {seen.unread}</div>}
+      {!nothing && seen?.unread && <div className="hint-box">{noPull(seen)}</div>}
       {nothing && <div className="empty">Nothing to finish: no commits and no changes of its own yet.</div>}
       {!nothing && seen && (
         <div className="settings-row">

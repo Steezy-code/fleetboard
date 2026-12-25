@@ -68,6 +68,12 @@ test('a program that is only in that folder is not installed', windows, async ()
   assert.equal(ran(), '')
 })
 
+test('where the folder is gone, it is not the program that is missing', async () => {
+  const cwd = path.join(dir, 'gone')
+  const r = await run('git', ['status'], { cwd, env: await loginEnv() })
+  assert.deepEqual([r.code, r.stderr], [-1, `The folder ${cwd} is not there`])
+})
+
 test('nor what is planted in the folder the app itself is in', windows, async () => {
   process.chdir(planted)
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })

@@ -474,6 +474,20 @@ test('a playbook for another project does not start in this one when the user st
   assert.deepEqual(ipc.calls.map((c) => c.channel).filter((c) => /^(cli|fleet):|setGlobal/.test(c)), [])
 })
 
+test('a playbook for the open project starts in it, also when its folder is written in other letters', async () => {
+  const { runPlaybook } = await import('@/playbooks/run')
+  await reset()
+  useApp.setState({ project: { ...project, path: 'C:\\Work\\Repo' } as any })
+  ipc.handle('cli:run', () => { throw new Error('that far is enough') })
+  ipc.calls.length = 0
+  const running = runPlaybook('get-green', {}, { projectPath: 'c:/work/repo' })
+  await settle()
+  assert.equal(ipc.callsTo('store:projectId').length, 0, 'it is open')
+  assert.equal(ipc.callsTo('cli:run').length, 1)
+  ;(await import('@/fleet/charter')).useCharter.getState().dismiss()
+  assert.equal(await running, null)
+})
+
 test('a last save that hung and then ends does not touch the save of the board opened since', async () => {
   await reset()
   ipc.handle('store:saveProject', locked)
