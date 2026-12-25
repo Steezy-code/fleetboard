@@ -260,6 +260,7 @@ test("a team member's card on the phone is judged by its own team's rules, in it
   const path = await import('node:path')
   const fleet = await import('../../src/main/fleet')
   const { dirs } = await import('../../src/main/paths')
+  const { saveProject } = await import('../../src/main/store')
   const { definitionFingerprint, setTeamRules } = await import('../../src/main/teamrules')
   const { register, remoteState } = await import('../../src/main/remote')
   const { emptyFleet } = await import('../../src/shared/fleet')
@@ -274,6 +275,8 @@ test("a team member's card on the phone is judged by its own team's rules, in it
   const s = emptyFleet('p', cwds.same!)
   const member = (id: string, leadId: string) => ({ id, name: id, role: 'worker' as const, leadId, agentId: 'codex', projectId: 'p', cwd: cwds[id]!, status: 'working' as const, createdAt: 0 })
   s.members = { same: member('same', 'lead'), other: member('other', 'lead'), stranger: member('stranger', 'lead-2') }
+  const moved = 'x/\u202egnp.yml'
+  s.ready = { leadId: 'lead', branch: 'b', summary: '', commits: 1, files: [moved], at: 0, risks: [{ flag: 'large-deletion', file: moved, why: 'removes 201 lines and adds 0' }, { flag: 'ci-config-changed', file: '.github/workflows/ci.yml', why: `moves a workflow to ${moved}, where CI does not run it` }] }
   fs.mkdirSync(path.join(dirs.root, 'fleet'), { recursive: true })
   fs.writeFileSync(path.join(dirs.root, 'fleet', 'p.json'), JSON.stringify(s))
 
@@ -293,4 +296,8 @@ test("a team member's card on the phone is judged by its own team's rules, in it
     other: 'The files that define this command differ from the ones you allowed it with.',
     stranger: 'No team rule covers this command.'
   })
+
+  // and the names on the team's Ready card are written there as on the computer
+  saveProject({ schema: 1, id: 'p', name: 'p', path: cwds.same!, activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] } as any)
+  assert.deepEqual(remoteState().ready?.risks.map((r) => [r.file, r.why]), [['x/\\u{202e}gnp.yml', 'removes 201 lines and adds 0'], ['.github/workflows/ci.yml', 'moves a workflow to x/\\u{202e}gnp.yml, where CI does not run it']])
 })

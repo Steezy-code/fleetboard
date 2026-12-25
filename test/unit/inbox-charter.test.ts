@@ -251,13 +251,18 @@ describe('the Ready card', () => {
 
   test('a character in a file name that is not seen, or turns the text around, is written out on the card', async () => {
     const { Body } = await import('@/fleet/InboxTray')
+    const { FleetDiffPanel } = await import('@/fleet/Inbox')
     const path = '.github/\u202egnp.\u200bяй\u2028.yml'
-    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }] } })
+    const risks = [{ flag: 'ci-config-changed', file: '.github/workflows/ci.yml', why: `moves a workflow to ${path}, where CI does not run it` }, { flag: 'large-deletion', file: path, why: 'removes 201 lines and adds 0' }]
+    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }], risks } })
     const item = await readyItem()
     assert.equal(item.kind === 'ready' && item.review?.flags[0]?.path, path, 'only the card writes it in another way')
     const html = renderToStaticMarkup(createElement(Body, { item }))
-    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 2, 'among what is worth a look, and among the changes')
+    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 5, 'among what is worth a look, where a file went, on its own row and in what that says when pointed at, and among the changes')
     assert.doesNotMatch(html, /[\u202e\u200b\u2028]/)
+    const opened = renderToStaticMarkup(createElement(FleetDiffPanel, { file: path }))
+    assert.ok(opened.includes('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml'), 'and over the changes that its row opens')
+    assert.doesNotMatch(opened, /[\u202e\u200b\u2028]/)
   })
 
   test('a blocked card with nothing to merge still has exactly one primary answer', async () => {

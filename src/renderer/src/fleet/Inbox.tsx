@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { shownName } from '@shared/mergeReview'
 import { Modal } from '../ui/Modal'
 import { errorText, request } from '../lib/api'
 import { useApp } from '../state/store'
@@ -26,7 +27,7 @@ export function FleetDiffPanel({ projectId, file }: { projectId?: string; file?:
     return () => { active = false }
   }, [id, file])
   return (
-    <Modal title={file ?? 'Team changes'} sub={`${file ? 'What the team changed in this file.' : 'Everything the team will merge into your branch.'} Comment on a line to send it back to the Lead.`} width="min(1100px, 94vw)" height="84vh" bare>
+    <Modal title={file ? shownName(file) : 'Team changes'} sub={`${file ? 'What the team changed in this file.' : 'Everything the team will merge into your branch.'} Comment on a line to send it back to the Lead.`} width="min(1100px, 94vw)" height="84vh" bare>
       {diff === null ? (
         <AsciiReveal as="pre" className="fleet-diff scrollable" preset="terminal" loading>
           <AsciiSkeleton variant="terminal" lines={14} animate={false} />

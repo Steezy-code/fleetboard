@@ -7,7 +7,7 @@ import { useApp } from '../state/store'
 import { ASK_COPY } from '@shared/approvals'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
-import { RISKS_PARTIAL, secretsFirst, verificationOf } from '@shared/mergeReview'
+import { RISKS_PARTIAL, secretsFirst, shownName, verificationOf } from '@shared/mergeReview'
 import { ArrowUpRight, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CircleX, ClipboardCheck, Maximize2, MessageCircleQuestion, MessageSquareText, Minus, OctagonAlert, ShieldAlert, ShieldQuestion, TerminalSquare, TriangleAlert, X } from 'lucide-react'
 import { Fragment } from 'react'
 import { removeRule } from './teamRules'
@@ -223,9 +223,6 @@ const tokens = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 
 /** enough to see the shape of it; the rest is a count, and the diff is a click away */
 const MAX_FLAGS = 4
 
-/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
-const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
-
 function Review({ review, spend }: { review: MergeReview | null; spend: Record<string, Spent | null> }) {
   if (!review) return null
   const { claims, flags } = review
@@ -283,10 +280,10 @@ function WorthALook({ risks: all, partial }: { risks: Risk[]; partial?: boolean 
   if (!all.length && !partial) return null
   const risks = secretsFirst(all)
   const row = (r: Risk) => (
-    <button key={`${r.file} ${r.flag}`} className="it-claim risk it-risk" title={`See what changed in ${r.file}`} onClick={() => useApp.getState().openPanel('fleetDiff', { file: r.file })}>
+    <button key={`${r.file} ${r.flag}`} className="it-claim risk it-risk" title={`See what changed in ${shownName(r.file)}`} onClick={() => useApp.getState().openPanel('fleetDiff', { file: r.file })}>
       <ShieldAlert size={12} />
-      <span className="it-claim-what mono">{r.file}</span>
-      <span className="it-claim-ev it-claim-why">{r.why}</span>
+      <span className="it-claim-what mono">{shownName(r.file)}</span>
+      <span className="it-claim-ev it-claim-why">{shownName(r.why)}</span>
     </button>
   )
   const rest = risks.slice(MAX_FLAGS)

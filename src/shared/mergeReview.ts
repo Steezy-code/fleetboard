@@ -8,6 +8,9 @@ import { definesCheck } from './checkFiles'
 import type { FleetMember, FleetReady, FleetState } from './fleet'
 import { succeeded } from './live'
 
+/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
+export const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+
 /** A worker's done_when, and whether its own report backs it up. */
 export interface Claim {
   who: string

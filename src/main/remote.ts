@@ -1,11 +1,10 @@
-import { verificationOf } from '@shared/mergeReview'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import type { MainContext } from './context'
 import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/prompt'
 import { approvalFor, ASK_COPY } from '@shared/approvals'
-import { closeOnly } from '@shared/mergeReview'
+import { closeOnly, shownName, verificationOf } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
 import { pauseNotes } from '@shared/stop'
 import { dirs, readJson, writeJsonAtomic } from './paths'
@@ -235,7 +234,7 @@ export function remoteState() {
     consoles,
     approvals,
     asks: (fleet?.asks ?? []).filter((a) => !a.answer).map((a) => ({ id: a.id, from: memberName(a.from), question: a.question, options: a.options })),
-    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, risks: ready.risks ?? [], risksPartial: !!ready.risksPartial, branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
+    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, risks: (ready.risks ?? []).map((r) => ({ ...r, file: shownName(r.file), why: shownName(r.why) })), risksPartial: !!ready.risksPartial, branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
   }
 }
 

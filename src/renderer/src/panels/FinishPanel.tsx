@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { GitMerge, GitPullRequest } from 'lucide-react'
 import type { SoloPreview } from '@shared/types'
 import { LINKED_DIRS } from '@shared/fleet'
+import { shownName } from '@shared/mergeReview'
 import { errorText, invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { killConsoles } from '../engine/consoles'
@@ -139,7 +140,7 @@ export default function FinishPanel({ id }: { id?: string }) {
             <div>{files.length ? 'Commit message' : 'Pull request title'}</div>
             <div className="muted small">
               {plural(seen.commits.length, 'commit')}
-              {files.length > 0 && `, and ${plural(files.length, 'file')} to commit first: ${files.slice(0, 6).map((f) => f.path).join(', ')}${files.length > 6 ? ` and ${files.length - 6} more` : ''}`}
+              {files.length > 0 && `, and ${plural(files.length, 'file')} to commit first: ${files.slice(0, 6).map((f) => shownName(f.path)).join(', ')}${files.length > 6 ? ` and ${files.length - 6} more` : ''}`}
             </div>
             {seen.to.length > 0 && <div className="muted small">{`Open draft PR pushes ${seen.branch} to ${seen.to.join(' and ')}.${goesAlong(seen.own)}`}</div>}
           </div>
