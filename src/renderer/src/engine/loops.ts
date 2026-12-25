@@ -2,7 +2,7 @@ import { useApp, allConsoles } from '../state/store'
 import { runCli, uid, request } from '../lib/api'
 import { journal } from '../lib/journal'
 import { maySpendOn, spendable } from './guards'
-import { agentLabel, consoleTail, isLive, onConsoleData, sendToConsole } from './consoles'
+import { agentLabel, consoleTail, isLive, onConsoleData, runsCommands, sendToConsole } from './consoles'
 import type { ConsoleStatus } from '@shared/types'
 import { stripAnsi } from '@shared/ansi'
 import { readOnlyAgent } from '@shared/agents'
@@ -125,11 +125,11 @@ export function nextRunAt(l: Loop): number | null {
   return (l.lastRunAt ?? l.startedAt) + l.trigger.everyMin * 60_000
 }
 
-/** Target console ids right now (not filtered by liveness). */
+/** Target console ids right now (not filtered by liveness). A shell would run the instruction: it has to be picked. */
 export function loopTargets(l: Pick<Loop, 'target'>): string[] {
-  const all = allConsoles().map((c) => c.id)
-  if (l.target.kind === 'all') return all
-  const set = new Set(all)
+  const all = allConsoles()
+  if (l.target.kind === 'all') return all.filter((c) => !runsCommands(c.data)).map((c) => c.id)
+  const set = new Set(all.map((c) => c.id))
   return l.target.ids.filter((id) => set.has(id))
 }
 
@@ -146,7 +146,7 @@ export function describeLoop(l: Pick<Loop, 'trigger' | 'target' | 'stop'>): stri
     t.kind !== 'schedule'
       ? 'that console'
       : l.target.kind === 'all'
-        ? 'every console on the board'
+        ? 'every agent on the board'
         : n === 1
           ? '1 picked console'
           : `${n} picked consoles`
@@ -154,7 +154,7 @@ export function describeLoop(l: Pick<Loop, 'trigger' | 'target' | 'stop'>): stri
   const limits: string[] = []
   if (s.afterRuns) limits.push(`${s.runs} run${s.runs === 1 ? '' : 's'}`)
   if (s.afterTime) limits.push(fmtEvery(s.minutes))
-  let sentence = `${when}, the instruction is sent to ${target}`
+  let sentence = `${when}, the instruction is sent to ${target}${l.target.kind === 'all' ? ', never to a terminal' : ''}`
   if (limits.length) sentence += `, for up to ${limits.join(' or ')}`
   if (s.goal) {
     sentence +=
@@ -168,7 +168,7 @@ export function describeLoop(l: Pick<Loop, 'trigger' | 'target' | 'stop'>): stri
 }
 
 export function rateEstimate(l: Pick<Loop, 'trigger' | 'target'>): string {
-  const n = l.target.kind === 'all' ? allConsoles().length : l.target.ids.length
+  const n = l.target.kind === 'all' ? loopTargets(l).length : l.target.ids.length
   const c = `${n} console${n === 1 ? '' : 's'}`
   if (l.trigger.kind === 'schedule') return `≈ ${((60 / l.trigger.everyMin) * n).toFixed(1)} prompts/h across ${c}`
   if (l.trigger.kind === 'idle') return `one prompt each time one of ${c} finishes`

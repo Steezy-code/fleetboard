@@ -7,6 +7,9 @@ mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000
 const { useApp } = await import('@/state/store')
 const loops = await import('@/engine/loops')
 const { wireConsoleEvents } = await import('@/engine/consoles')
+const { createElement } = await import('react')
+const { renderToStaticMarkup } = await import('react-dom/server')
+const { default: LoopsPanel } = await import('@/panels/LoopsPanel')
 wireConsoleEvents()
 loops.startLoops()
 
@@ -50,6 +53,37 @@ test('a loop types only into consoles that can take it: never into one asking a 
   )
   assert.deepEqual(pastes()[0].slice(1), ['keep going', true])
   assert.equal(loop(l.id).runs, 1)
+})
+
+test('a loop on all reaches the agents only: a terminal would run its instruction, and gets it when it is picked', () => {
+  const app = useApp.getState()
+  const plain = (id: string, data: object) => ({ id, type: 'console', x: 0, y: 0, w: 100, h: 100, z: 1, data: { name: id, ...data } })
+  const p = app.project!
+  useApp.setState({
+    project: { ...p, workspaces: p.workspaces.map((w) => ({ ...w, nodes: [...w.nodes, plain('sh', { agentId: 'shell' }), plain('dev', { agentId: 'claude', command: 'npm run dev' })] })) } as any,
+    live: { ...app.live, sh: true, dev: true },
+    statuses: { ...app.statuses, sh: 'idle', dev: 'idle' }
+  })
+  const all = loops.newLoop({ instruction: 'npm run clean' })
+  loops.upsertLoop(all)
+  loops.runLoopNow(all.id)
+  assert.deepEqual(pastes().map((x) => x[0]).sort(), ['idle1', 'working1'])
+  for (const trigger of [{ kind: 'schedule', everyMin: 15 }, { kind: 'idle' }, { kind: 'output', pattern: 'x', regex: false }] as const) {
+    assert.match(loops.describeLoop({ ...all, trigger }), /, never to a terminal/, trigger.kind)
+  }
+  assert.match(loops.describeLoop(all), /is sent to every agent on the board, never/)
+  assert.match(loops.rateEstimate(all), /across 6 consoles$/, 'the two terminals are not counted')
+  Object.assign(useApp.getInitialState(), { project: useApp.getState().project })
+  const editor = renderToStaticMarkup(createElement(LoopsPanel, { edit: all.id }))
+  assert.match(editor, /All agents · 6</)
+  assert.match(editor, /gets it only when you pick it/)
+
+  ipc.sent.length = 0
+  const picked = loops.newLoop({ instruction: 'npm run clean', target: { kind: 'pick', ids: ['sh'] } })
+  loops.upsertLoop(picked)
+  loops.runLoopNow(picked.id)
+  assert.deepEqual(pastes().map((x) => x[0]), ['sh'], 'picked by hand')
+  assert.doesNotMatch(loops.describeLoop(picked), /never to a terminal/)
 })
 
 test('a loop with a run limit retires itself', () => {
