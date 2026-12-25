@@ -75,17 +75,20 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
   const kept = (left: string) => ({ removed: false, left })
   // a team's worktree is in the same folder, under a name made from its goal, which can start the same
   const branch = (await git(dir, ['branch', '--show-current'])).stdout.trim()
-  if (!branch.startsWith('solo/')) return kept(`The worktree is on ${branch || 'no branch'} now, not the one made for it, so it stays.`)
-  if (!(await removable(projectPath, dir))) return kept('The worktree has something else in it, so it stays.')
+  if (!branch.startsWith('solo/')) return kept(`The worktree is on ${branch || 'no branch'} now, not the one made for it, so it stays in ${dir}.`)
+  if (!(await removable(projectPath, dir))) return kept(`The worktree has something else in it, so it stays in ${dir}.`)
   // asked last, for one started since: on Windows git empties a folder in use before it fails on it
-  if (usedBy(inUse(), dir)) return kept('A console is running in the worktree, so it stays.')
+  if (usedBy(inUse(), dir)) return kept(`A console is running in the worktree, so it stays in ${dir}.`)
   // the link to the user's own node_modules goes first, so removing the folder cannot reach through it
-  if (!unlinkHeavyDirs(dir)) return kept('Its link to node_modules could not be removed, so the worktree stays.')
+  if (!unlinkHeavyDirs(dir)) return kept(`Its link to node_modules could not be removed, so the worktree stays in ${dir}.`)
   // never --force: git refuses, and the folder stays, if something changed since the check
   const r = await git(projectPath, ['worktree', 'remove', dir])
-  if (!r.ok && fs.existsSync(path.join(dir, '.git'))) return kept(`Git could not remove the worktree, so it stays: ${r.err}`)
+  // stopped by a program in one of its folders, git has forgotten the worktree all the same, and what it did not get to is
+  // left, at times its .git too. Without a .git, git would answer for a repository further up
+  const known = !r.ok && fs.existsSync(path.join(dir, '.git')) && (await git(dir, ['rev-parse', '--git-dir'])).ok
+  if (known) return kept(`Git could not remove the worktree, so it stays in ${dir}: ${r.err}`)
   await git(projectPath, ['branch', '-d', branch])
-  // its .git is gone, so it is no worktree any more, but some program is in the folder. Only ever an empty one goes here
+  // it is no worktree any more, but some program is in the folder. Only ever an empty one goes here
   let left = ''
   try {
     if (!r.ok && fs.existsSync(dir)) fs.rmdirSync(dir)
@@ -100,9 +103,11 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
 /** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. */
 async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; branch: string }> {
   const dir = madeHere(projectId, path.relative(path.join(treesDir, projectId), cwd).split(path.sep)[0] ?? '')
-  const branch = dir ? (await git(dir, ['branch', '--show-current'])).stdout.trim() : ''
-  // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches
-  if (!dir || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
+  const on = dir ? await git(dir, ['branch', '--show-current']) : null
+  const branch = on?.stdout.trim() ?? ''
+  // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches. Git knows
+  // none in what is left of a removed one
+  if (!dir || !on?.ok || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
   return { dir, branch }
 }

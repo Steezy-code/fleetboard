@@ -83,6 +83,10 @@ test('a team’s worktree is not one of these, whatever its goal was called', as
   assert.equal(await sweep(), 0)
   assert.ok(fs.existsSync(w.cwd))
   assert.equal((await previewSolo(repo, 'proj', w.cwd)).branch, 'feature', 'and can still be finished')
+  // its console is closed by then: the message is the only place that says where it is
+  const { left } = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+  assert.match(left, /is on feature now/)
+  assert.ok(left.includes(path.resolve(w.cwd)), left)
 })
 
 test('a project inside its repository works in the same folder of the copy', async () => {
@@ -236,22 +240,38 @@ test('a console the board does not know of keeps its worktree, by whatever path 
   assert.equal(fs.existsSync(w.cwd), false)
 })
 
-test('a worktree another program is in: what became of it is said as it is', async () => {
-  const w = await make()
-  // not a console: an editor or a terminal of the user's. Windows does not delete the folder a program is in
-  const other = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: w.cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-  try {
-    await new Promise((r) => other.stdout.once('data', r))
-    const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
-    assert.equal(r.removed, true, 'its files are gone and git no longer has it')
-    assert.equal(g(repo, 'branch', '--list', w.branch), '', 'so its branch goes too')
-    assert.doesNotMatch(g(repo, 'worktree', 'list'), new RegExp(path.basename(w.cwd)))
-    if (fs.existsSync(w.cwd)) assert.match(r.left, /folder .* could not be deleted/)
-    else assert.equal(r.left, '')
-  } finally {
-    await new Promise((r) => (other.once('exit', r), other.kill()))
-  }
-})
+// git deletes in the order of the names, and stops at the first it cannot: before .git, or after it
+for (const sub of ['', 'src', '.claude'])
+  test(`a worktree another program is in (${sub || 'its top folder'}): what became of it is said as it is`, async () => {
+    if (!fs.existsSync(path.join(repo, 'src'))) {
+      put(path.join(repo, 'src', 'b.ts'))
+      put(path.join(repo, '.claude', 'c.md'))
+      g(repo, 'add', '.')
+      g(repo, 'commit', '-qm', 'folders on both sides of .git')
+    }
+    const w = await make()
+    // not a console: an editor or a terminal of the user's. Windows does not delete the folder a program is in
+    const other = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: path.join(w.cwd, sub), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    // the worktrees folder may itself be in a repository, as when the user keeps their home folder in one
+    g(tmp, 'init', '-q')
+    try {
+      await new Promise((r) => other.stdout.once('data', r))
+      const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+      assert.equal(r.removed, true, `git no longer has it: ${r.left}`)
+      assert.equal(g(repo, 'branch', '--list', w.branch), '', 'so its branch goes too')
+      assert.doesNotMatch(g(repo, 'worktree', 'list'), new RegExp(path.basename(w.cwd)))
+      if (process.platform === 'win32') assert.ok(fs.existsSync(path.join(w.cwd, sub)), 'and the folder is still there')
+      if (!fs.existsSync(w.cwd)) return void assert.equal(r.left, '')
+      assert.match(r.left, /The worktree is removed, but its folder .* could not be deleted/)
+      assert.ok(r.left.includes(path.resolve(w.cwd)), 'with its path')
+      // what git left is left, and is not taken for a worktree on no branch
+      if (sub === '.claude') assert.ok(fs.existsSync(path.join(w.cwd, 'src', 'b.ts')))
+      await assert.rejects(previewSolo(repo, 'proj', w.cwd), /no worktree of its own/)
+    } finally {
+      fs.rmSync(path.join(tmp, '.git'), { recursive: true, force: true })
+      await new Promise((r) => (other.once('exit', r), other.kill()))
+    }
+  })
 
 test('one git will not remove stays whole, and is not said to have something in it', async () => {
   const w = await make()
