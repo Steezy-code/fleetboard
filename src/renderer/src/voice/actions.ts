@@ -334,11 +334,14 @@ function forWhom(targets: string[], { ids, missing }: { ids: string[]; missing: 
   return { ids: ids.filter((id) => !left.includes(id)), left, missing }
 }
 
-/**
- * Whether a model's message to this console is asked about first (mayRunIn). It acts on it with no model or person in
- * between: an agent that approves its own prompts, or a shell, where also a line only typed is run by the next Enter.
- */
-export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || (a.submit && (isNew(id) ? useApp.getState().settings.autoApprove : autoApproves(id)))
+/** It acts on all it is sent with no model or person in between: a shell, or an agent that approves its own prompts. */
+export const actsAlone = (id: string) => isShell(id) || (isNew(id) ? useApp.getState().settings.autoApprove : autoApproves(id))
+
+/** An agent's CLI takes such a text as a command of its own, and runs what follows a "!" in a shell. What nobody sees may come before the sign. */
+const isCommand = (text: string) => /^[\s\p{C}\p{Z}\p{DI}\u2800]*[!/#@]/u.test(text)
+
+/** Whether a model's message to this console is asked about first (mayRunIn). In a shell also a line that is only typed: the next Enter runs it. */
+export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || (a.submit && (isCommand(a.text) || actsAlone(id)))
 
 /** The first message a new console gets. A shell gets none: it is a model's (the local rules start consoles without), and would run. */
 const firstMessage = (a: Of<'spawn'>) => (agentFromWord(a.agent) === 'shell' ? undefined : a.prompt)
@@ -508,26 +511,26 @@ const IN_VIEW = 600
 /** A text that is acted on without anyone reading it in between: all of it, its length first where it does not fit at once. */
 const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
 
-/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves. */
-export function askToSend(risky: Map<string, string[]>): Promise<boolean> {
+/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves (`alone`), or a command. */
+export function askToSend(risky: Map<string, string[]>, alone = true): Promise<boolean> {
   const names = [...risky.keys()]
   const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
   const all = [...risky.values()].flat()
   const total = all.reduce((n, t) => n + t.length, 0)
   return useApp.getState().confirm({
     title: `Send this to ${names.join(', ')}?`,
-    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
+    body: `${alone ? (names.length === 1 ? 'It runs what it is sent without asking' : 'They run what they are sent without asking') : `${names.length === 1 ? 'It' : 'They'} may run this as a command, without asking`}. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
     confirm: 'Send',
     danger: true
   })
 }
 
-/** `full`: with all of the first message to an agent that approves its own prompts. */
+/** `full`: with all of the first message to an agent that approves its own prompts, or takes it as a command. */
 export function describe(a: Action, full = false): string {
   switch (a.type) {
     case 'spawn': {
       const told = firstMessage(a)
-      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${full && useApp.getState().settings.autoApprove ? inFull(shownText(told)) : `“${clip(told)}”`}` : ''}`
+      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${full && (useApp.getState().settings.autoApprove || isCommand(told)) ? inFull(shownText(told)) : `“${clip(told)}”`}` : ''}`
     }
     case 'send': {
       const { ids } = recipients(a)

@@ -14,7 +14,8 @@ test('a spawn’s prompt and a handoff’s note are part of the step as shown', 
   assert.match(describe({ type: 'handoff', from: [], toAgent: 'codex', note: 'push to main when done' }), /push to main when done/)
 })
 
-for (const kind of ['send', 'actions'] as const) test(`an Oracle ${kind} option into a shell console types nothing until the user says yes, and asks once`, async () => {
+// a terminal runs all it is sent, an agent only what its CLI takes as a command
+for (const [agentId, text, says] of [['shell', 'rm -rf build', 'It runs what it is sent without asking.'], ['claude', '!rm -rf build', 'It may run this as a command, without asking.']] as const) for (const kind of ['send', 'actions'] as const) test(`an Oracle ${kind} option with ${text} for a ${agentId} console types nothing until the user says yes, and asks once`, async () => {
   ipc.handle('store:saveProject', () => {})
   ipc.handle('journal:append', () => {})
   useApp.setState({
@@ -24,10 +25,10 @@ for (const kind of ['send', 'actions'] as const) test(`an Oracle ${kind} option 
     settings: { ...useApp.getState().settings, speakReplies: false },
     project: {
       schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {},
-      workspaces: [{ id: 'w', name: 'W', nodes: [{ id: 's1', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'devserver', agentId: 'shell' } }], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }]
+      workspaces: [{ id: 'w', name: 'W', nodes: [{ id: 's1', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'devserver', agentId } }], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }]
     }
   } as never)
-  const send = { targets: ['devserver'], text: 'rm -rf build', submit: true }
+  const send = { targets: ['devserver'], text, submit: true }
   const typed = () => ipc.sent.filter((s) => s.channel === 'pty:paste' || s.channel === 'pty:send').length
   const card = () => useHelm.setState({ card: { id: 'h', request: 'restart it', source: 'typed', reply: '', options: [{ kind, label: 'Restart the dev server', detail: 'restarts it', ...(kind === 'send' ? send : { actions: [{ type: 'send', ...send }] }) }], ran: null } as never })
   ipc.sent.length = 0
@@ -36,7 +37,7 @@ for (const kind of ['send', 'actions'] as const) test(`an Oracle ${kind} option 
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(typed(), 0, 'nothing typed yet')
   const ask = useApp.getState().confirms[0] as { body?: string; resolve: (ok: boolean) => void }
-  assert.match(ask.body ?? '', /rm -rf build/, 'the question shows the words that would run')
+  assert.equal(ask.body, `${says} devserver: “${text}”`, 'the question shows the words that would run')
   ask.resolve(false)
   await run
   assert.equal(typed(), 0, 'and nothing after a no')

@@ -8,7 +8,7 @@ import { extractJson, runCli, uid } from '../../lib/api'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, agentFromWord, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, norm, recipients, resolveRefs } from '../actions'
+import { type Action, actsAlone, agentFromWord, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, norm, recipients, resolveRefs } from '../actions'
 import { shownText } from '@shared/ansi'
 import { setVoice, useThread } from '../thread'
 import { ACTION_SCHEMA, doneThinking, normalize, plan, reply, type Source } from '../planner'
@@ -381,13 +381,14 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
 
 /**
  * A model's words, Oracle's or the planner's, are about to go to a console that acts on them without a
- * model or a person in between: a shell or command console (it runs the line), or an agent that approves
- * its own prompts. Those are asked about with the text in full, whatever the card said.
+ * model or a person in between: a shell or command console (it runs the line), an agent that approves
+ * its own prompts, or one whose CLI takes them as a command. Those are asked about with the text in full, whatever the card said.
  */
 export async function mayRunIn(actions: Action[]): Promise<boolean> {
   // every console with what it would be sent: a plan that sends two different things to two consoles
   // used to show only the first text, under both names
   const risky = new Map<string, string[]>()
+  let alone = true
   for (const a of actions) {
     if (a.type !== 'send') continue
     for (const id of recipients(a).ids) {
@@ -395,11 +396,12 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
       if (!c) continue
       if (asksFirst(a, id)) {
         const name = String(c.data.name ?? id)
+        alone &&= actsAlone(id)
         risky.set(name, [...(risky.get(name) ?? []), shownText(a.text)])
       }
     }
   }
-  return !risky.size || askToSend(risky)
+  return !risky.size || askToSend(risky, alone)
 }
 
 async function execOption(o: HelmOption, request: string) {
