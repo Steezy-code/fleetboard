@@ -201,3 +201,81 @@ test('a token limit is reached at the same message whether or not old ones were 
   assert.equal(foldedMessages(), 1)
   assert.deepEqual(await next('m4', 1, 100), [1000, true], 'nor late')
 })
+
+// ---- which of two copies counts, when the cache is thrown away and rebuilt ----
+
+/** a conversation, then its fork: a log of its own that repeats the history and is listed before it */
+async function forked() {
+  const history = (session: string) => line('h1', now - 60 * 60_000, 4_000_000, session) + line('h2', now - 40 * 60_000, 1_000_000, session)
+  const original = put('z-original.jsonl', history('original'))
+  await (await start()).claude()
+  const fork = put('a-fork.jsonl', history('fork') + line('f1', now - 20 * 60_000, 200_000, 'fork'))
+  await (await start()).claude()
+  assert.deepEqual(Object.keys(readCache().files), [original, fork])
+  return { original, fork }
+}
+async function historyIsTheOriginals(app: Awaited<ReturnType<typeof start>>, force = false) {
+  const c = await app.claude(force)
+  assert.deepEqual(await app.used('original', 'fork'), { original: 5_000_000, fork: 200_000 })
+  assert.deepEqual([c.lifetime.total, c.sessions, c.files], [5_200_000, 2, 2])
+  assert.equal(c.longestSession.ms, 20 * 60_000)
+}
+
+test('a fork does not take over its original’s history when the time zone changes', async () => {
+  const { original, fork } = await forked()
+  process.env.TZ = 'Europe/Berlin'
+  await historyIsTheOriginals(await start())
+  assert.deepEqual([readCache().zone, Object.keys(readCache().files)], ['Europe/Berlin', [original, fork]])
+  await historyIsTheOriginals(await start())
+  // nor when everything is read afresh: at any time, or as the first thing after another change
+  await historyIsTheOriginals(await start(), true)
+  process.env.TZ = 'America/Chicago'
+  await historyIsTheOriginals(await start(), true)
+})
+
+test('nor at the first start after an update, which takes only the order from the old file', async () => {
+  const { original, fork } = await forked()
+  const wrong = { agent: 'gemini', mtime: 1, size: 1, models: ['x'], sessions: ['fork'], events: [[now, 0, 9e9, 0, 0, 0, 0, 'x:x']], used: { fork: 9e9 } }
+  fs.writeFileSync(cacheFile, JSON.stringify({ v: 4, files: { [original]: wrong, [path.join(projects, '-p', 'gone.jsonl')]: wrong, [fork]: wrong } }))
+  await historyIsTheOriginals(await start())
+  assert.deepEqual(Object.keys(readCache().files), [original, fork])
+})
+
+test('a log found while the cache is rebuilt comes after those it knew, also when some of them are gone', async () => {
+  const { original, fork } = await forked()
+  const gone = (n: number) => path.join(projects, '-p', `gone${n}.jsonl`)
+  fs.writeFileSync(cacheFile, JSON.stringify({ v: 4, files: { [gone(1)]: {}, [gone(2)]: {}, [original]: {}, [fork]: {} } }))
+  // a fork of the fork, listed before both
+  const second = put('a-a-second.jsonl', fs.readFileSync(fork, 'utf8').replaceAll('"fork"', '"second"') + line('s1', now - 60_000, 7, 'second'))
+  assert.deepEqual(await (await start()).used('original', 'fork', 'second'), { original: 5_000_000, fork: 200_000, second: 7 })
+  assert.deepEqual(Object.keys(readCache().files), [original, fork, second])
+})
+
+test('nor when the original cannot be read at first', async () => {
+  const { original } = await forked()
+  process.env.TZ = 'Europe/Berlin'
+  const { stat } = fs.promises
+  const app = await start()
+  try {
+    fs.promises.stat = (async (f: any, ...a: any[]) => {
+      if (f === original) throw new Error('in use')
+      return (stat as any)(f, ...a)
+    }) as typeof stat
+    assert.equal((await app.claude()).files, 1)
+  } finally {
+    fs.promises.stat = stat
+  }
+  ahead = 60_000
+  await historyIsTheOriginals(app)
+})
+
+test('an old cache file of any shape is survived, and nothing in it is shown', async () => {
+  const { original, fork } = await forked()
+  const shapes = [null, 7, 'text', [], {}, { files: null }, { files: 7 }, { files: 'text' }, { files: [null, 7, { events: 7 }] }, { v: 4, files: { [fork]: null, [original]: 7, gone: 'text', 5: { events: null } } }]
+  for (const text of ['', '{"v":4,"files":{', ...shapes.map((s) => JSON.stringify(s))]) {
+    fs.writeFileSync(cacheFile, text)
+    const c = await (await start()).claude()
+    assert.deepEqual([c.lifetime.total, c.files], [5_200_000, 2], text)
+    assert.deepEqual(Object.keys(readCache().files).toSorted(), [fork, original])
+  }
+})

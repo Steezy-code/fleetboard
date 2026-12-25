@@ -122,6 +122,8 @@ const zoneNow = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const ZONE = zoneNow()
 
 let cache = new Map<string, FileEntry>()
+/** the logs of a cache file that was thrown away, in its order; nothing else of that file is used */
+let order: string[] = []
 let cacheLoaded = false
 let cacheDirty = false
 let scanning: Promise<void> | null = null
@@ -135,6 +137,8 @@ function loadCache() {
   cacheLoaded = true
   const raw = readJson<{ v: number; zone?: string; files: Record<string, FileEntry> } | null>(CACHE_FILE, null)
   if (raw?.v === CACHE_VERSION && raw.zone === ZONE && raw.files) cache = new Map(Object.entries(raw.files))
+  // read afresh, but in the order it was: which of two copies counts must not change with it
+  else order = Object.keys(raw?.files ?? {})
   generation++
 }
 
@@ -190,8 +194,9 @@ function joinRuns(runs: Run[]): Run[] {
  * The limit of this: once a message is folded or shortened, what was read of it stands, whatever is
  * appended later with the same id, to its own log or to one that comes before it. If that line has
  * other usage, the all-time total differs from what the logs say; if it has a recent time, the message
- * is missing from the last 30 days and the week and 5-hour windows. It stays so until a forced refresh,
- * which reads every log afresh.
+ * is missing from the last 30 days and the week and 5-hour windows. Its conversation's total, which a
+ * console's token limit is measured by, is short by what that line adds. It stays so until a forced
+ * refresh, which reads every log afresh.
  * No CLI is known to write a message again weeks later. A copied history can come close: a log read and
  * saved half written, between two lines of one old message, keeps the first line's output count.
  */
@@ -570,6 +575,7 @@ async function scan(force = false) {
     const live = new Set(files.map((f) => f.file))
     // eslint-disable-next-line unicorn/no-useless-spread -- a copy, because the loop deletes as it goes
     for (const k of [...cache.keys()]) if (!live.has(k)) (cache.delete(k), touched())
+    order = order.filter((k) => live.has(k))
 
     const todo: { agent: UsageAgent; file: string; mtime: number; size: number }[] = []
     for (const f of files) {
@@ -603,6 +609,12 @@ async function scan(force = false) {
       await new Promise((r) => setImmediate(r))
     }
     if (todo.length) {
+      if (order.length) {
+        // the logs of the old file first, then the others as they were found
+        const found = cache
+        cache = new Map([...order, ...found.keys()].flatMap((k) => (found.has(k) ? [[k, found.get(k)!]] : [])))
+        generation++
+      }
       reportAt = -1
       saveCache()
       emit('usage:progress', { done: totalBytes, total: totalBytes, files: todo.length, finished: true })
