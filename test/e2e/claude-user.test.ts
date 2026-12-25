@@ -33,15 +33,16 @@ const starts = () => app.fakeLog((e) => e.event === 'start')
 const prompts = () => app.fakeLog((e) => e.event === 'prompt').map((e) => e.prompt as string)
 const to = async () => (await app.texts('.cb-to'))[0]?.trim()
 
-test('an empty board starts the way a terminal does: new, continue or resume', async () => {
+test('an empty board starts the way a terminal does: a new conversation in the bar, or the last one here', async () => {
   app = await App.launch({ sandbox: sb })
   await app.openProject(repo)
-  await app.waitFor(async () => (await app.texts('.empty-board .btn')).some((t) => t.includes('Continue “Why is the parser slow?”')), { label: 'the last conversation' })
-  const offers = (await app.texts('.empty-board .btn')).join(' | ')
-  assert.match(offers, /Start Claude Code/)
-  assert.match(offers, /Resume…/)
+  const last = 'Continue “Why is the parser slow?”'
+  await app.waitFor(async () => (await app.texts('.eb-idea-text'))[0] === last, { label: 'the last conversation, before any goal' })
   assert.equal(await to(), 'New Claude Code')
   await shot('empty')
+  await app.click('.eb-idea', last)
+  await app.waitFor(async () => (await app.texts(`[data-session="${OLD}"] .btn`)).includes('Resume'), { label: 'it can be resumed' })
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
 
 test('what is typed in the bar is done by one Claude, and the next message goes to it too', async () => {

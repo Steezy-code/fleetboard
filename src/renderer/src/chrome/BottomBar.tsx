@@ -2,7 +2,7 @@ import { LayoutGrid, Lightbulb, Map as MapIcon, Minus, Plus, Scan } from 'lucide
 import { PAUSE_REACH } from '@shared/stop'
 import { draftInBar } from '../voice/bar'
 import { zoomToSelection } from '../board/Board'
-import { useApp, activeWs } from '../state/store'
+import { useApp, useWs, activeWs } from '../state/store'
 import { consoleNodes, pauseConsoles, resumeAll, spawnConsoles } from '../engine/consoles'
 import { CommandBar } from '../voice/CommandBar'
 import { BranchBadge } from './BranchBadge'
@@ -10,6 +10,7 @@ import { CiBadge } from './CiBadge'
 import { InboxTray } from '../fleet/InboxTray'
 import { clearFinished, finishedConsoles, tidyBoard } from '../board/tidy'
 import { AmbientLine } from '../fleet/AmbientLine'
+import { isEmpty } from './EmptyBoard'
 import { useGoalIdeas } from './goalIdeas'
 import { useInbox } from '../fleet/inboxModel'
 
@@ -40,9 +41,13 @@ export function BottomBar() {
   const picked = useApp((s) => consoleNodes().some((n) => s.selection.includes(n.id)))
   const running = useApp((s) => consoleNodes().some((n) => s.live[n.id] && s.statuses[n.id] !== 'paused'))
   const paused = useApp((s) => consoleNodes().some((n) => s.statuses[n.id] === 'paused'))
+  // an empty board offers these goals and the help itself, and on one that was never used the chips are
+  // eight more things to choose from before the first: they come with the first tile, and then stay
+  const empty = useWs(isEmpty)
+  const unused = useApp((s) => !!s.project?.workspaces.every(isEmpty))
   return (
     <div className={`bottombar ${tray ? 'with-tray' : ''}`}>
-      {!hint && !tray && (
+      {!hint && !tray && !empty && (
         <div className="try-hint">
           Try{' '}
           <button className="try-idea" title="Put it in the bar" onClick={() => draftInBar(idea?.text ?? 'add tests for the parser')}>
@@ -54,7 +59,7 @@ export function BottomBar() {
           </button>
         </div>
       )}
-      <div className="chip-row" style={tray ? { display: 'none' } : undefined}>
+      <div className="chip-row" style={tray || unused ? { display: 'none' } : undefined}>
         <button className="chip" onClick={() => app.openPanel('spawn')}>
           New console
         </button>

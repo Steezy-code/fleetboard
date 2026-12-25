@@ -215,6 +215,8 @@ export interface AgentAvailability {
   path: string | null
   /** what its --version printed; null when it did not say. Absent for a CLI that is not installed */
   version?: string | null
+  /** why its --version failed, in a few words. Absent as well for one that was only too slow to answer: that one may run */
+  problem?: string
 }
 
 export interface PtySpawnRequest {

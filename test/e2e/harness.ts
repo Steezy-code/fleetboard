@@ -511,6 +511,11 @@ export class App {
     return this.eval((selector) => [...document.querySelectorAll<HTMLElement>(selector)].map((e) => e.innerText), selector)
   }
 
+  /** Lay the page out as in a window of this size, whatever the screen is. */
+  resize(width: number, height: number) {
+    return this.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+  }
+
   async screenshot(file: string) {
     const r = await this.cdp.send('Page.captureScreenshot', { format: 'png' })
     fs.mkdirSync(path.dirname(file), { recursive: true })

@@ -37,9 +37,9 @@ export function barConsole(): string | null {
 export const draftInBar = (text: string, team = false) => useHelm.setState((s) => ({ draft: { text, team, n: (s.draft?.n ?? 0) + 1 } }))
 
 /** Start a console, select it (so the next message goes to it) and show it. */
-export function startOne(prompt?: string, keys = false) {
-  const { defaultAgent, newTune } = useApp.getState().settings
-  const [id] = spawnConsoles({ initialPrompt: prompt || undefined, ...(agentById(defaultAgent)?.tune && newTune) })
+export function startOne(prompt?: string, keys = false, agentId = useApp.getState().settings.defaultAgent) {
+  const { newTune } = useApp.getState().settings
+  const [id] = spawnConsoles({ agentId, initialPrompt: prompt || undefined, ...(agentById(agentId)?.tune && newTune) })
   if (!id) return
   setTimeout(() => {
     useApp.getState().focusItem(id)
