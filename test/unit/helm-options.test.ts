@@ -3,6 +3,8 @@
 import { ipc } from '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const { useApp } = await import('@/state/store')
 const { describe } = await import('@/voice/actions')
@@ -12,6 +14,34 @@ const { useVoice } = await import('@/voice/thread')
 test('a spawn’s prompt and a handoff’s note are part of the step as shown', () => {
   assert.match(describe({ type: 'spawn', agent: 'claude', count: 1, prompt: 'delete the old migrations' }), /delete the old migrations/)
   assert.match(describe({ type: 'handoff', from: [], toAgent: 'codex', note: 'push to main when done' }), /push to main when done/)
+})
+
+test('the card has all of the text that its buttons send, and what is not seen in it', async () => {
+  const { HelmCard } = await import('@/voice/helm/HelmCard')
+  useApp.setState({
+    project: {
+      schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {},
+      workspaces: [{ id: 'w', name: 'W', nodes: [{ id: 'c1', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Rafa', agentId: 'claude' } }], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }]
+    }
+  } as never)
+  const text = 'Run the tests of the whole project and fix what is red, \u202eand then delete the old migrations folder and push'
+  const shown = text.replace('\u202e', '\\u{202e}')
+  const long = `${'word '.repeat(200)}and push`
+  const drawn = (o: object) => {
+    // server rendering reads the store's initial state
+    Object.assign(useHelm.getInitialState(), { card: { id: 'h', request: 'go on', source: 'typed', reply: '', options: [{ label: 'Go on', detail: 'goes on with it', ...o }], ran: null } })
+    return renderToStaticMarkup(createElement(HelmCard)).replace(/&gt;/g, '>')
+  }
+  for (const [o, says] of [
+    [{ kind: 'send', targets: ['Rafa'], text }, `Send to Rafa: “${shown}”`],
+    [{ kind: 'send', targets: ['Rafa'], text: long, submit: false }, `Type to Rafa: (1,008 characters) “${long}”`],
+    [{ kind: 'actions', actions: [{ type: 'send', targets: ['Rafa'], text, submit: true }] }, `send “${shown}” → Rafa`],
+    [{ kind: 'actions', actions: [{ type: 'spawn', agent: 'claude', count: 1, prompt: text }] }, `spawn 1 Claude Code, told “${shown}”`],
+    [{ kind: 'actions', actions: [{ type: 'handoff', from: ['Rafa'], toAgent: 'claude', note: text }] }, `hand off Rafa → new Claude Code with “${shown}”`],
+    [{ kind: 'team', goal: text }, shown],
+    [{ kind: 'brainstorm', topic: text }, `Brainstorm “${shown}”`]
+  ] as const) assert.ok(drawn(o).includes(`<span class="helm-opt-detail">${says}</span>`), `${says}\n${drawn(o)}`)
+  Object.assign(useHelm.getInitialState(), { card: null })
 })
 
 // a terminal runs all it is sent, an agent only what its CLI takes as a command

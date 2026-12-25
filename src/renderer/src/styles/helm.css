@@ -193,9 +193,7 @@
   font-size: 11.5px;
   color: var(--muted);
   line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .helm-ran {
   font-size: 9.5px;
@@ -298,9 +296,6 @@
   line-height: 1.45;
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-.notice-card .helm-opt-detail {
-  white-space: normal;
 }
 
 /* the Helm toggle in the command bar */
