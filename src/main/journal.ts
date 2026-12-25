@@ -138,22 +138,30 @@ export function append(entry: Omit<JournalEntry, 'at'> & { at?: number }): void 
   }
 }
 
-/** The most recent entries, newest first; with `kind`, only those of that kind. */
+/**
+ * The most recent entries, newest first; with `kind`, only those of that kind. Of several kinds each has the limit
+ * for itself, so that many of one do not push out another.
+ */
 export function read(opts: JournalQuery = {}): JournalEntry[] {
   const days = Math.max(1, Math.min(KEEP_DAYS, opts.days ?? 3))
   const limit = Math.max(1, Math.min(5000, opts.limit ?? 500))
-  // looked for in the line before it is parsed: a rare kind is read for over many days of others
-  const mark = opts.kind === undefined ? '' : `"kind":${JSON.stringify(String(opts.kind))}`
+  // The kinds still looked for (undefined: any), and how many more of each. Its mark is looked for in the line before
+  // that is parsed: a rare kind is read for over many days of others.
+  const open = new Map([opts.kind].flat().map((kind) => [kind, { left: limit, mark: kind === undefined ? '' : `"kind":${JSON.stringify(kind)}` }]))
+  const count = (kind: string | undefined) => {
+    const o = open.get(kind)
+    if (o && --o.left <= 0) open.delete(kind)
+  }
   const out: JournalEntry[] = []
   const now = new Date()
   // by the calendar: a day on which the clocks change has 23 or 25 hours, and steps of 24 miss a day or read one twice
   const daysBack = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n).getTime()
-  for (let i = 0; i < days && out.length < limit; i++) {
+  for (let i = 0; i < days && open.size; i++) {
     const start = daysBack(i)
     let room = MAX_DAY_BYTES
     let oldest = ''
     for (const file of partsOf(fileFor(start), opts.strict)) {
-      if (out.length >= limit) break
+      if (!open.size) break
       let text = ''
       try {
         room -= fs.statSync(file).size
@@ -168,14 +176,18 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
         // what is missing is from before the first entry of the part read last, of whatever kind that is
         const from = Number(/"at":(\d+)/.exec(oldest)?.[1]) || Math.min(now.getTime(), daysBack(i - 1) - 1)
         out.push({ at: from, kind: LOG_CUT, text: `${said}, so part of that day is missing here.` })
+        for (const kind of open.keys()) count(kind)
         break
       }
       oldest = text
       for (const l of text.split('\n').reverse()) {
-        if (!l.trim() || out.length >= limit || !l.includes(mark)) continue
+        if (!l.trim() || ![...open.values()].some((o) => l.includes(o.mark))) continue
         try {
           const e = JSON.parse(l) as JournalEntry
-          if (typeof e?.at === 'number' && typeof e?.text === 'string' && (!mark || e.kind === opts.kind)) out.push(e)
+          const kind = open.has(undefined) ? undefined : e?.kind
+          if (typeof e?.at !== 'number' || typeof e?.text !== 'string' || !open.has(kind)) continue
+          out.push(e)
+          count(kind)
         } catch {
           /* a line torn by a crash mid-append: the rest of the day is still readable */
         }
@@ -192,7 +204,7 @@ let kept: { key: string; kind: string; until: number; entries: JournalEntry[] } 
  * for a minute, and dropped when another entry of the kind is written. `strict` always reads.
  */
 function readKept(opts: JournalQuery): JournalEntry[] {
-  if (!opts.kind || opts.strict) return read(opts)
+  if (typeof opts.kind !== 'string' || opts.strict) return read(opts)
   const key = JSON.stringify(opts)
   if (kept?.key !== key || Date.now() >= kept.until) kept = { key, kind: opts.kind, until: Date.now() + KEEP_READ_MS, entries: read(opts) }
   return kept.entries

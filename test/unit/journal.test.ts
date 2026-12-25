@@ -101,6 +101,22 @@ test('entries of one kind are found past any number of others', async () => {
   assert.deepEqual(read({ days: 30, limit: 1, kind: 'team' }).map((e) => e.text), ['the one'])
 })
 
+test('several kinds are read in one pass, each up to the limit, in the order they were written', () => {
+  const day = (n: number, h: number) => new Date(new Date().setDate(new Date().getDate() - n)).setHours(h, 0, 0, 0)
+  const put = (at: number, kind: string, text: string) => append({ at, kind, text })
+  put(day(2, 1), 'test.rare', 'rare, two days back')
+  for (let i = 0; i < 4; i++) put(day(1, 2), 'test.often', `often ${i}`)
+  put(day(1, 3), 'test.other', 'not asked for')
+  put(day(1, 4), 'test.rare', 'rare')
+  put(day(1, 5), 'test.often', 'often 4')
+  const texts = (opts: object) => read({ days: 3, ...opts }).map((e) => e.text)
+  // one kind is full on the first day it is on, and the other is still looked for on the day before
+  assert.deepEqual(texts({ limit: 2, kind: ['test.often', 'test.rare'] }), ['often 4', 'rare', 'often 3', 'rare, two days back'])
+  assert.deepEqual(texts({ limit: 1, kind: ['test.often', 'test.rare'] }), ['often 4', 'rare'])
+  assert.deepEqual(texts({ kind: ['test.rare'] }), texts({ kind: 'test.rare' }))
+  assert.deepEqual(texts({ kind: [] }), [])
+})
+
 /** `now` as a local time, for as long as `run` takes */
 const atTime = (now: Date, run: () => void) => {
   mock.timers.enable({ apis: ['Date'], now })
@@ -142,6 +158,9 @@ test('of a day that is too large the newest part is read, and it is said that th
     // it stands at the time before which entries are missing
     assert.deepEqual(all.filter((e) => e.kind === 'journal.cut').map((e) => e.at), [oldestRead, new Date(2026, 5, 10).getTime() - 1])
     assert.deepEqual(read({ days: 3, kind: 'team' }), all.filter((e) => e.kind === 'journal.cut'), 'and the same is said to who reads one kind')
+    // once for each day, and at the same time: neither kind has an entry in the part read last, or only one of them has
+    assert.deepEqual(read({ days: 3, kind: ['team', 'loop.fire'] }), all.filter((e) => e.kind === 'journal.cut'))
+    assert.deepEqual(read({ days: 3, kind: ['team', 'test.large'] }), all)
     assert.throws(() => read({ days: 1, strict: true }), { message: 'The Night log of 2026-06-10 is too large to read in full.' })
   })
 })

@@ -195,10 +195,12 @@ test('awaySummary: says so when part of the log of that time could not be read',
   const cut = (at: number) => ({ at, kind: 'journal.cut', text: 'part is missing' })
   assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE + 1)], fleet: null }), ['part is missing'])
   assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE - 1)], fleet: null }), [], 'what is missing is from before you left')
-  // each kind is read for itself, and each reading can miss the same part
   const many = Array.from({ length: 8 }, (_, i) => ({ at: SINCE + i, kind: 'guard.ceiling', text: `ceiling ${i}` }))
-  const busy = awaySummary({ since: SINCE, entries: [...many, cut(SINCE + 1), cut(SINCE + 1)], fleet: null })
-  assert.deepEqual([busy[0], busy.at(-1)], ['part is missing', 'and 4 more things in the Night log'], 'once, and also on a busy night')
+  const busy = awaySummary({ since: SINCE, entries: [...many, cut(SINCE + 1)], fleet: null })
+  assert.deepEqual([busy[0], busy.at(-1)], ['part is missing', 'and 4 more things in the Night log'], 'also on a busy night')
+  // one line for all such days, or a week of them leaves no room for the news
+  const week = awaySummary({ since: SINCE, entries: [many[0]!, ...[0, 1, 2, 3, 4, 5].map((i) => cut(SINCE + i))], fleet: null })
+  assert.deepEqual(week, ['The Night log of 6 days is too large to read in full, so part of them is missing here.', 'ceiling 0'])
 })
 
 test('awaySummary: nothing recorded, nothing to say; too much, and the rest is in the Night log', () => {

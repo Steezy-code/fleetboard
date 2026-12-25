@@ -45,9 +45,21 @@ test('what was merged, what went wrong and what waits is said, however many prom
   ])
 })
 
-test('the day on which you left is read too when the clocks went forward meanwhile', async () => {
+test('the log is read once, from the day on which you left, also when the clocks have changed meanwhile', async () => {
+  const daysRead = async (left: Date, now: Date) => {
+    ipc.calls.length = 0
+    await card(left, now)
+    const asked = ipc.callsTo('journal:read') as [{ days: number }][]
+    assert.equal(asked.length, 1)
+    return asked[0]![0].days
+  }
+  assert.equal(await daysRead(new Date(2026, 5, 10, 12), new Date(2026, 5, 10, 12, 12)), 1, 'twelve minutes')
+  assert.equal(await daysRead(new Date(2026, 5, 10, 23, 55), new Date(2026, 5, 11, 0, 10)), 2, 'over midnight')
+  assert.equal(await daysRead(new Date(2026, 5, 10, 12), new Date(2026, 5, 17, 12)), 8, 'a week')
+  assert.equal(await daysRead(new Date(2026, 10, 1, 0, 5), new Date(2026, 10, 1, 23, 55)), 1, 'more than 24 hours of one day')
+  // three days of the calendar in less than 24 hours
   const [left, now] = [new Date(2026, 2, 7, 23, 50), new Date(2026, 2, 9, 0, 10)]
-  assert.ok(now.getTime() - left.getTime() < 86_400_000, 'three days of the calendar in less than 24 hours')
+  assert.equal(await daysRead(left, now), 3)
   log('', merge(new Date(2026, 2, 7, 23, 55).getTime()))
   assert.deepEqual(await card(left, now), ['The branch a was merged into main'])
 })

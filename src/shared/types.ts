@@ -440,11 +440,11 @@ export interface JournalEntry {
   detail?: Record<string, unknown>
 }
 
-/** journal:read: how far back, how many at most, and only entries of one kind */
+/** journal:read: how far back, how many at most, and only entries of one kind, or of several with that many of each */
 export interface JournalQuery {
   days?: number
   limit?: number
-  kind?: string
+  kind?: string | readonly string[]
   /** fail when a day is there and cannot be read, rather than leave it out */
   strict?: boolean
 }

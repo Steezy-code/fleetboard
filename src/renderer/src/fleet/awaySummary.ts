@@ -38,8 +38,9 @@ export function awaySummary({ since, entries, fleet }: { since: number; entries:
   const of = (kind: (typeof AWAY_KINDS)[number] | typeof LOG_CUT) => after.filter((e) => e.kind === kind)
   const name = (id: string) => fleet?.members[id]?.name ?? 'The Lead'
 
-  // first, because it is about all the others; and once, though each kind that was read can say it
-  for (const text of new Set(of(LOG_CUT).map((e) => e.text))) lines.push(text)
+  // first, because it is about all the others; and one line, or several such days leave no room for them
+  const cut = of(LOG_CUT)
+  if (cut[0]) lines.push(cut.length === 1 ? cut[0].text : `The Night log of ${cut.length} days is too large to read in full, so part of them is missing here.`)
   if (fleet?.ready && fleet.ready.at >= since) lines.push(`${name(fleet.ready.leadId)} finished the goal; it is ready to merge`)
   const undone = new Set(of('fleet.undo').map((e) => e.detail?.commit))
   for (const e of of('fleet.merge')) if (!e.detail?.commit || !undone.has(e.detail.commit)) lines.push(e.text.replace(/^the /, 'The '))

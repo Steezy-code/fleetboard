@@ -43,12 +43,11 @@ export async function back() {
   const now = Date.now()
   if (now - since < AWAY_MS) return
   const project = useApp.getState().project?.path.slice(0, MAX_PROJECT)
-  // one more than 24 hours each make: when the clocks go forward, a day has 23
-  const days = Math.ceil((now - since) / 86_400_000) + 2
-  // Each kind for itself, so that a night of answered prompts does not push out the merge before them.
-  // ponytail: main reads the days once for each kind (some 15 ms for a megabyte), and of one kind the last 5000
-  // entries at most, so more answers or loops than that count as 5000
-  const entries = (await Promise.all(AWAY_KINDS.map((kind) => request('journal:read', { days, limit: 5000, kind }).catch(() => [])))).flat()
+  // from the day you left, by the calendar; rounded, because a day on which the clocks change has 23 or 25 hours
+  const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0)
+  const days = Math.round((midnight(now) - midnight(since)) / 86_400_000) + 1
+  // ponytail: the last 5000 of each kind at most, so more answers or loops than that count as 5000
+  const entries = await request('journal:read', { days, limit: 5000, kind: AWAY_KINDS }).catch(() => [])
   // the journal is app-wide: another project's loops and merges are not news about this board
   const here = entries.filter((e) => !e.project || e.project === project)
   const lines = awaySummary({ since, entries: here, fleet: useFleet.getState().state })
