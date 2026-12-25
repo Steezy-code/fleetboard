@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
 const { wireQuit } = await import('@/lib/quit')
+const { setUnsaved } = await import('@/lib/unsaved')
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
 const asked = () => useApp.getState().confirms.map((c) => c.title)
@@ -36,6 +37,30 @@ test('closing the window twice asks to quit once, and again after a no', async (
   off()
   await close()
   assert.deepEqual(asked(), [])
+})
+
+test('unsaved edits in an editor are asked about first, and a no quits nothing', async () => {
+  ipc.reset()
+  ipc.handle('app:quit', () => {})
+  const off = wireQuit()
+  setUnsaved('code', 'parser.ts')
+  for (const [ok, next] of [[false, []], [true, ['Quit with 1 console running?']]] as const) {
+    ipc.emit('app:confirmQuit', 1)
+    await settle()
+    assert.deepEqual(asked(), ['Quit without saving parser.ts?'])
+    await answer(ok)
+    assert.deepEqual(asked(), next)
+    assert.equal(quits(), 0)
+  }
+  await answer(false)
+  // with nothing running it is the only question
+  ipc.emit('app:saveAndQuit')
+  await settle()
+  assert.deepEqual(asked(), ['Quit without saving parser.ts?'])
+  await answer(true)
+  assert.equal(quits(), 1)
+  setUnsaved('code', null)
+  off()
 })
 
 test('with nothing running it asks nothing, but for a board that cannot be saved: that once too', async (t) => {
