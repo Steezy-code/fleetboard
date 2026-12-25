@@ -132,8 +132,11 @@ const OPENED: Answer = [0, 'https://example.invalid/pull/1\n', '']
 let gh = OPENED
 /** as if git ended before it had written the whole diff */
 let short = false
+/** what an agent that watches does right before git is started with these arguments, in that folder */
+let watching: ((args: string[], cwd: string) => void) | null = null
 const real = childProcess.execFile as any
-childProcess.execFile = ((file: string, args: string[], opts: object, done: (...a: any[]) => void) => {
+childProcess.execFile = ((file: string, args: string[], opts: { cwd: string }, done: (...a: any[]) => void) => {
+  watching?.(args, opts.cwd)
   if (short && args.includes('-p')) return real(file, args, opts, (_e: unknown, out: string, err: string) => done(Object.assign(new Error('failed'), { code: 128 }), out, err))
   if (!/^gh(\.exe)?$/.test(path.basename(file))) return real(file, args, opts, done)
   asked.push(args)
@@ -194,6 +197,15 @@ const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agen
 await team('stray', anew)
 await team('names', (top) => commit(top, 'work', { 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
 await team('old', work)
+await team('reports', work)
+/** the worktree of a worker in that team */
+const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
+{
+  const file = fleet.stateFileFor('reports')
+  const s = JSON.parse(fs.readFileSync(file, 'utf8'))
+  s.members.ada = { ...s.members.reports, id: 'ada', name: 'Ada', role: 'worker', leadId: 'reports', cwd: ada, branch: 'fleet/reports-ada' }
+  fs.writeFileSync(file, JSON.stringify(s))
+}
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
 /** how long it takes to end a console */
@@ -367,11 +379,59 @@ async function onlyHere(top: string, does: () => Promise<string>, not: string, .
   g(top, 'config', ...where, '--unset', 'core.worktree')
 }
 
+/** `does` with `core.worktree` set only right before git's `call`, after every question. Nothing gets into the folder it names. */
+async function tooLate<T>(call: string, does: () => Promise<T>, ...where: string[]): Promise<T> {
+  const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  let top = ''
+  watching = (args, cwd) => {
+    if (top || !args.includes(call)) return
+    top = cwd
+    g(top, 'config', ...where, 'core.worktree', to)
+  }
+  const said = await does()
+  watching = null
+  assert.ok(top, `no ${call} was started`)
+  g(top, 'config', ...where, '--unset', 'core.worktree')
+  assert.deepEqual(fs.readdirSync(to), [])
+  return said
+}
+
+test('a new worktree gets its files where core.worktree is set as soon as it is there, for a console and for a worker', async () => {
+  const { d } = repo()
+  g(d, 'config', 'extensions.worktreeConfig', 'true')
+  const { cwd } = await tooLate('reset', () => createSolo(d, 'proj', 'Maya'), '--worktree')
+  const worker = await tooLate('reset', () => fleet.createWorktree(cwd, d, 'proj', 'x-ada', 'fleet/x-ada'), '--worktree')
+  for (const top of [cwd, worker]) assert.deepEqual([g(top, 'status', '--porcelain'), fs.existsSync(path.join(top, 'app', 'a.ts'))], ['', true])
+})
+
+test('what the app commits is in the worktree, and nothing from a folder that core.worktree names', async () => {
+  g(ada, 'config', 'extensions.worktreeConfig', 'true')
+  const beside = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  put(beside, { 'secret.txt': 'SECRET' })
+  put(ada, { 'app/a.ts': 'by Ada\n' })
+  g(ada, 'config', '--worktree', 'core.worktree', beside)
+  const said = await tool('ada', 'fleet_report', { status: 'done', summary: 'done it' })
+  g(ada, 'config', '--worktree', '--unset', 'core.worktree')
+  assert.match(said, / Committed on fleet\/reports-ada\. /)
+  assert.equal(g(ada, 'show', '--name-only', '--format=', 'HEAD'), 'app/a.ts')
+
+  // and in a console's Finish
+  const at = await solo(work)
+  g(at.top, 'config', 'extensions.worktreeConfig', 'true')
+  put(at.top, { 'app/b.ts': 'b\n' })
+  const finish = async () => (await ipcMain.invoke('git:commit', at.top, 'mine', null, undefined, true)).error ?? ''
+  g(at.top, 'config', '--worktree', 'core.worktree', beside)
+  assert.match(await finish(), /^Not committed: git would write to /)
+  g(at.top, 'config', '--worktree', '--unset', 'core.worktree')
+  assert.equal(await tooLate('add', finish, '--worktree'), '')
+  assert.equal(g(at.top, 'show', '--name-only', '--format=', 'HEAD'), 'app/b.ts')
+})
+
 test('a merge writes to the folder of its repository or not at all, whatever core.worktree says, and so does its Undo', async () => {
   const at = await solo(anew)
   const p = await at.look()
   await onlyHere(at.d, () => at.merge(p), 'Not merged')
-  assert.equal(await at.merge(p), '')
+  assert.equal(await tooLate('merge', () => at.merge(p)), '')
 
   // a worker's branch into the Lead's: a worktree can have settings of its own
   const crew = teams.get('stray')!
@@ -382,13 +442,15 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
   members.w = { ...members.stray!, id: 'w', name: 'Worker', role: 'worker', leadId: 'stray', cwd: ALL, branch: 'strays' }
   const lead = () => tool('stray', 'fleet_merge', { worker: 'Worker' })
   await onlyHere(crew.top, lead, 'Not merged', '--worktree')
-  assert.match(await lead(), /^Merged /)
+  assert.match(await tooLate('merge', lead, '--worktree'), /^Merged /)
+  assert.ok(fs.existsSync(path.join(crew.top, 'other', 'new.txt')))
   await teamOf('stray')
   await onlyHere(crew.d, crew.merge, 'Not merged')
-  assert.equal(await crew.merge(), '')
+  assert.equal(await tooLate('merge', crew.merge), '')
+  assert.ok(fs.existsSync(path.join(crew.d, 'other', 'new.txt')))
   const undo = async () => (await fleet.revertMerge('stray', head(crew.d))).error ?? ''
   await onlyHere(crew.d, undo, 'Not undone')
-  assert.equal(await undo(), '')
+  assert.equal(await tooLate('revert', undo), '')
   for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
 })
 
@@ -403,6 +465,8 @@ test('nor do Pull and Checkout in the Git card write to another folder', async (
   const says = (channel: string, ...args: string[]) => async () => (await ipcMain.invoke(channel, d, ...args)).error ?? ''
   await onlyHere(d, says('git:checkout', 'theirs'), 'Not checked out')
   await onlyHere(d, says('git:pull'), 'Not pulled')
+  // the fetch takes the longest, so it asks after that
+  assert.match(await tooLate('fetch', says('git:pull')), /^Not pulled: git would write to /)
   assert.equal(await says('git:pull')(), '')
   assert.ok(fs.existsSync(path.join(d, 'other', 'new.txt')))
 })
@@ -433,6 +497,37 @@ test('a repository whose files are elsewhere than its .git, or that is reached a
   const p: SoloPreview = await ipcMain.invoke('solo:preview', root, 'proj', cwd)
   await ipcMain.invoke('solo:merge', root, 'proj', cwd, branch, p.head, p.into)
   assert.equal(fs.readFileSync(path.join(sub, 'other', 'new.txt'), 'utf8'), 'by an agent')
+})
+
+test('a repository without a folder of files has worktrees as ever, and no files of its own; nor does the Git card see others than git does', async () => {
+  const { d, remote } = repo()
+  // as many who work in worktrees have it: a bare repository in a folder, and a .git that names it
+  const holder = `${d}-holder`
+  fs.cpSync(remote, path.join(holder, '.bare'), { recursive: true })
+  put(holder, { '.git': 'gitdir: ./.bare\n' })
+  // in the folder of another repository
+  const inside = path.join(d, 'inside.git')
+  fs.cpSync(remote, inside, { recursive: true })
+  const status = (cwd: string) => (declareProject(cwd), ipcMain.invoke('git:status', cwd))
+  for (const cwd of [remote, holder, inside]) {
+    assert.deepEqual(await status(cwd), { ok: false, error: 'Not a git repository' }, cwd)
+    const at = await createSolo(cwd, 'proj', 'Maya')
+    assert.deepEqual([g(at.cwd, 'status', '--porcelain'), fs.existsSync(path.join(at.cwd, 'app', 'a.ts'))], ['', true], cwd)
+    // nothing that needs files runs there
+    if (cwd !== holder) for (const args of [['add', '-A'], ['rev-parse', '--show-toplevel']]) assert.match((await git(cwd, args)).stderr, /must be run in a work tree/, cwd)
+  }
+  // a folder that is no repository, though it has a .git
+  fs.mkdirSync(path.join(d, 'app', '.git'))
+  assert.equal((await git(path.join(d, 'app'), ['rev-parse', '--show-prefix'])).stdout, 'app/\n')
+  // a link into a repository, with none of it above the link
+  const into = `${d}-into`
+  fs.symlinkSync(path.join(d, 'infra'), into, 'junction')
+  put(d, { 'infra/new.tf': 'new\n' })
+  assert.equal((await git(into, ['status', '--porcelain', '.'])).stdout, '?? infra/new.tf\n')
+  // someone who has their files elsewhere on purpose
+  const files = fs.mkdtempSync(path.join(ALL, 'files-'))
+  g(d, 'config', 'core.worktree', files)
+  assert.equal((await status(d)).status.root, files.replaceAll('\\', '/'))
 })
 
 test('the Git card’s Pull goes by git’s own rules for a merge, or the user’s', async () => {

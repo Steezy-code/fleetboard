@@ -222,6 +222,7 @@ export async function createWorktree(repoCwd: string, projectPath: string, proje
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   // the files in a second step, which git otherwise takes in a process of its own: that one reads the config as it is for
   // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call.
+  // Where they go is said to git, as in every call (run.ts workTree): an agent that watches can write a config in between.
   // ponytail: an app that ends between the two leaves a folder without its files, and the branch. sweepSolo keeps it, as
   // to git every file in it is deleted, and that could be work. The user can remove it with `git worktree remove --force`
   const r = await git(repoCwd, ['worktree', 'add', '--no-checkout', '-b', branch, dir, 'HEAD'])

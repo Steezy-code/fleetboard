@@ -214,6 +214,15 @@ async function sweepOf(make: (d: string) => void, fetch = false) {
   assert.equal(repos.length, 1)
   return { d, ran: fs.existsSync(path.join(root, 'mark')), repo: repos[0]! }
 }
+test('the sweep has nothing to say of the files of a repository that has none', async () => {
+  const { repo } = await sweepOf((d) => {
+    dirty(d)
+    run(d, 'config', 'core.bare', 'true')
+    fs.rmSync(path.join(d, 'f'))
+  })
+  assert.deepEqual([repo.uncommitted, repo.error], [0, 'fatal: this operation must be run in a work tree'])
+})
+
 /** another repository to fetch from, a folder on this disk */
 function origin(d: string, url?: string) {
   if (!url) dirty((url = plain()))

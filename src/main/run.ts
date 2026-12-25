@@ -295,7 +295,7 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  *   it, and remote.<name>.uploadpack. Not only on a fetch: a merge fetches too, for an object that a partial clone lacks;
  * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper, and
  *   remote.<name>.uploadpack, as it asks origin for its branches;
- * - a config that changes between the question and the call;
+ * - a config that changes between the question and the call. Where git writes the files is not asked but said (workTree);
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
  *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own.
  */
@@ -369,6 +369,41 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
+/** What is no folder, and so none that git can go into: a call that needs files then fails, as it does in any bare repository. */
+const NO_FILES = process.execPath
+
+/**
+ * The folder with the files of the repository that git finds from `cwd`: the nearest one with a `.git` in it. Git is given it
+ * (GIT_WORK_TREE) and does not look at `core.worktree` then. An agent can set that at any moment, also after the app has asked
+ * (strayFolder), and git wrote a merge or a whole new worktree into the folder it named, over what was there, or took files
+ * for a commit from it. A bare repository has no files, and that is said too.
+ *
+ * Which repository it is, is left to git. To name that as well (GIT_DIR) would skip its check of who owns it (safe.directory),
+ * and keep nobody out: who can write the config can also have the entry of a worktree in .git lead to another repository.
+ *
+ * What git starts gets the variable too, as it gets GIT_DIR: a filter, git-lfs, a credential helper. In a submodule or for
+ * a remote on this disk git takes it away again.
+ *
+ * ponytail: git looks for `.git` again by itself. Who takes it away for just this moment, in a project that lies in another
+ * repository (a submodule does), has the folder of that one named. To know, git would have to say what it found in the
+ * same call that writes.
+ */
+function workTree(cwd: string): string {
+  const isRepo = (dir: string) => ['HEAD', 'objects', 'refs'].every((f) => fs.existsSync(path.join(dir, f)))
+  try {
+    // the real path, as git has it: a folder behind a link would be beside its own repository
+    for (let dir = fs.realpathSync.native(cwd); ; dir = path.dirname(dir)) {
+      const git = path.join(dir, '.git')
+      const at = fs.lstatSync(git, { throwIfNoEntry: false })
+      // git goes on past a folder of that name with no repository in it
+      if (at && (!at.isDirectory() || isRepo(git))) return dir
+      if (isRepo(dir) || path.dirname(dir) === dir) return NO_FILES
+    }
+  } catch {
+    return NO_FILES
+  }
+}
+
 /** Options for a git call. `gitOpts` go before the subcommand, where git wants them. */
 export interface GitOpts {
   timeout?: number
@@ -377,6 +412,11 @@ export interface GitOpts {
   gitOpts?: string[]
   /** let the hooks run: for what the user does by hand, as it would be in their own shell */
   hooks?: boolean
+  /**
+   * let `core.worktree` say where the files are, as in the user's own shell: for what the Git card shows and does, which have
+   * to agree, and for the sweep, which only looks. Everything else goes by workTree
+   */
+  byConfig?: boolean
   /** on top of gitEnv */
   env?: Record<string, string>
 }
@@ -394,16 +434,20 @@ const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff
 
 /** The only way this app runs git. */
 export async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
-  const { gitOpts = [], env: more, hooks, ...rest } = opts
+  const { gitOpts = [], env: more, hooks, byConfig, ...rest } = opts
   // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
   const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? ONE_COMMIT : [...STAY, ...AS_SHOWN])]
   const first = [...GIT_OPTS, ...own, ...gitOpts]
-  const env = { ...(await gitEnv()), ...more }
+  const env: Record<string, string> = { ...(await gitEnv()), ...more }
+  const looks = !hooks && LOOKS.test(args.slice(at).join(' '))
+  const files = byConfig ? '' : workTree(cwd)
+  // asked which folder it is (--show-toplevel), git has to say that there is none, and not to name this one
+  if (files && !(looks && files === NO_FILES)) env.GIT_WORK_TREE = files
   if (!hooks) {
-    if (LOOKS.test(args.slice(at).join(' '))) env.GIT_NO_LAZY_FETCH = '1'
+    if (looks) env.GIT_NO_LAZY_FETCH = '1'
     else
       try {
         Object.assign(env, await hooksOff(cwd, env, first))
@@ -417,16 +461,19 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
 /**
  * Why files that git writes for a merge in `cwd` would land elsewhere, or ''. `core.worktree` in .git/config names the folder
  * they go to. An agent can point it above the project, or at another repository, and git writes there and reports success.
+ * The app's own merge does not go by it (workTree). But who has their files elsewhere on purpose would get these in the
+ * wrong folder, so it is refused; and the Git card's Pull and Checkout do go by it.
  * That there is such a key says nothing: git sets one in each submodule. So git itself is asked, twice. `cwd` must be inside
  * the folder it would write to, which a folder beside is not, or one in the project. And from there it must find the same
  * repository again, which it does not in a folder above, or in another repository. Git answers with real paths, whatever
  * link or casing the folder was opened by.
  *
- * ponytail: a `.git` file in the folder above that names this repository would pass. Who can write that can write there.
+ * ponytail: a `.git` file in the folder above that names this repository would pass, and the Git card then writes there. Who
+ * can write that file can write there.
  */
 export async function strayFolder(cwd: string): Promise<string> {
   const unknown = (r: RunOut) => `git did not say which folder it would write to (${r.stderr.trim().split('\n')[0]}).`
-  const here = await git(cwd, ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'])
+  const here = await git(cwd, ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'], { byConfig: true })
   const [inside, repo, top = ''] = here.stdout.trim().split('\n')
   if (here.code !== 0) return unknown(here)
   const there = await git(top, ['rev-parse', '--absolute-git-dir'])
@@ -522,7 +569,8 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
 }
 
 async function upload(cwd: string, commit: string, say: (message: string) => void, again: string, stop: AbortSignal): Promise<string> {
-  const env = await gitEnv()
+  // git-lfs reads .lfsconfig in the folder that git tells it: the one that is looked at below
+  const env = { ...(await gitEnv()), GIT_WORK_TREE: workTree(cwd) }
   if (!findExecutable('git-lfs', env)) return ''
   const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
   // in a partial clone it would fetch each .gitattributes that is not here, one by one. Those are of folders that were

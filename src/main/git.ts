@@ -12,7 +12,7 @@ import { ghEnv, run, git as runGit, strayFolder, type GitOpts, type RunOut } fro
 /** What the user clicks: their hooks run, as in their own shell. What the card only shows it asks for by itself, and none run. */
 const CLICKED = new Set(['add', 'commit', 'push', 'fetch', 'merge', 'checkout', 'init'])
 // a diff of a large working tree is the reason for the generous buffer
-const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, hooks: CLICKED.has(args.find((a) => !a.startsWith('-')) ?? ''), ...opts })
+const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, byConfig: true, hooks: CLICKED.has(args.find((a) => !a.startsWith('-')) ?? ''), ...opts })
 
 /** The useful part of git's stderr (drops hints and blank lines). */
 function cleanErr(r: RunOut, fallback = 'git failed') {
@@ -98,8 +98,8 @@ export function parseStatus(out: string, root: string): GitStatus {
   return st
 }
 
-async function repoRoot(cwd: string): Promise<string | null> {
-  const r = await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 })
+async function repoRoot(cwd: string, byConfig = true): Promise<string | null> {
+  const r = await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000, byConfig })
   return r.code === 0 ? r.stdout.trim() : null
 }
 
@@ -218,22 +218,25 @@ async function show(cwd: string, hash: string): Promise<GitResult<{ diff: string
  * list that was on screen then: an agent may have written more files since (a new .env.local), and
  * "everything" must not grow past what the user looked at, so the commit is refused if it would.
  *
- * `finishing`: for a console's Finish, where no hook runs on the merge or the push that follows, and so none on this.
+ * `finishing`: for a console's Finish, where no hook runs on the merge or the push that follows, and so none on this. Nor
+ * does it take files from another folder (core.worktree), and the list that was on screen may be of that one, so it asks.
  */
 async function commit(cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[], finishing = false): Promise<GitResult<{ hash: string; count: number }>> {
   if (!validCwd(cwd)) return fail('Folder not found')
   const msg = (message ?? '').trim()
   if (!msg) return fail('Write a commit message first')
-  const root = (await repoRoot(cwd)) ?? cwd
-  const hooks = !finishing
+  const stray = finishing && (await strayFolder(cwd))
+  if (stray) return fail(`Not committed: ${stray}`)
+  const own = { hooks: !finishing, byConfig: !finishing }
+  const root = (await repoRoot(cwd, own.byConfig)) ?? cwd
   let count = 0
   if (files && files.length) {
     const addPaths = files.map((f) => f.path)
     // literal: a path like app/[id]/page.tsx is a file name, not a glob that could stage app/i/page.tsx
-    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths], { hooks })
+    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths], own)
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
     const spec = [...new Set(files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path])))]
-    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000, hooks })
+    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000, ...own })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
     count = files.length
   } else {
@@ -244,9 +247,9 @@ async function commit(cwd: string, message: string, files?: { path: string; from
       const added = now.status.files.map((f) => f.path).filter((p) => !seen.has(p))
       if (added.length) return fail(`${added.length === 1 ? `${added[0]} changed` : `${added.length} more files changed`} since you looked. Check the list and commit again.`)
     }
-    const add = await git(root, ['add', '-A'], { hooks })
+    const add = await git(root, ['add', '-A'], own)
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
-    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000, hooks })
+    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000, ...own })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
   }
   const h = await git(root, ['rev-parse', '--short', 'HEAD'])
@@ -272,13 +275,14 @@ async function push(cwd: string): Promise<GitResult<{ output: string; setUpstrea
 async function pull(cwd: string): Promise<GitResult<{ output: string }>> {
   if (!validCwd(cwd)) return fail('Folder not found')
   if (!(await hasUpstream(cwd))) return fail('This branch has no upstream to pull from')
-  const stray = await strayFolder(cwd)
-  if (stray) return fail(`Not pulled: ${stray}`)
   // fetch + fast-forward rather than `git pull`: a user's pull.rebase=true would turn the pull into a
   // rebase, which refuses to run with any uncommitted change. A fast-forward keeps unrelated local
   // edits and still refuses (safely) when the branches have diverged.
   const f = await git(cwd, ['fetch', '--prune'], { timeout: 120000 })
   if (f.code !== 0) return fail(cleanErr(f, 'git fetch failed'))
+  // after the fetch, which can take long enough for that to change
+  const stray = await strayFolder(cwd)
+  if (stray) return fail(`Not pulled: ${stray}`)
   const r = await git(cwd, ['merge', '--ff-only', '@{u}'], { timeout: 60000 })
   if (r.code !== 0) {
     const msg = cleanErr(r, 'git pull failed')

@@ -310,6 +310,16 @@ test('the git that git-lfs runs has its hooks off as well', { skip }, async (t) 
   }
 })
 
+test('git-lfs reads its settings in the folder that was looked at, whatever core.worktree says', { skip }, async (t) => {
+  const { d } = repo()
+  const beside = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  fs.writeFileSync(path.join(beside, '.lfsconfig'), '[lfs]\n\turl = https://other.invalid/\n')
+  g(d, 'config', 'core.worktree', beside)
+  started(t, uploaded)
+  assert.equal(await uploadLfs(d, lfs, say), '')
+  for (const what of ['git-lfs look', 'git-lfs push']) assert.equal(calls.find((c) => c.what === what)!.env!.GIT_WORK_TREE, d, what)
+})
+
 test('a repository without LFS costs only the look, and one that git cannot look into is not pushed', { skip }, async (t) => {
   started(t, uploaded)
   for (const cwd of [made, inside]) {

@@ -448,7 +448,7 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   // for a status: only the fetch the user asked for uses the network, and that one may need such an object. A git from
   // before GIT_NO_LAZY_FETCH (2.45) tries, but no kind of address is allowed.
   const g = (args: string[], timeout?: number, input?: string) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, input, gitOpts: LFS_OFF, env: args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: userEnv().GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' } })
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, input, gitOpts: LFS_OFF, byConfig: true, env: args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: userEnv().GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),
