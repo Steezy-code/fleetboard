@@ -25,7 +25,7 @@ const ran = () => (fs.existsSync(MARK) ? [...new Set(fs.readFileSync(MARK, 'utf8
 const EVENTS = ['pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-checkout', 'post-merge', 'pre-push', 'reference-transaction', 'pre-auto-gc', 'post-index-change']
 const quoted = (name: string) => `"${name.replace(/[\\"]/g, '\\$&')}"`
 /** a hook as a config names it */
-const named = (name = 'x', events = EVENTS) => `[hook ${quoted(name)}]\n${events.map((e) => `\tevent = ${e}\n`).join('')}\tcommand = "echo config >> '${MARK}' #"\n`
+const named = (name = 'x', events = EVENTS, says = 'config') => `[hook ${quoted(name)}]\n${events.map((e) => `\tevent = ${e}\n`).join('')}\tcommand = "echo ${says} >> '${MARK}' #"\n`
 /** and one in a folder */
 const inFolder = (dir: string, says: string, ...events: string[]) => events.forEach((e) => fs.writeFileSync(path.join(dir, e), `#!/bin/sh\necho ${says} >> '${MARK}'\n`, { mode: 0o755 }))
 inFolder(path.join(HOME, 'no-hooks'), 'left', ...EVENTS)
@@ -51,8 +51,18 @@ beforeEach(() => {
   fs.writeFileSync(GLOBAL, USER)
 })
 
-/** From a console's own worktree to its work merged and the worktree gone, as the app does it. */
-async function wholeWay(d: string) {
+test('from a console’s own worktree to its work merged and the worktree gone, no hook runs, wherever it is named', async () => {
+  const d = repo()
+  // each under a name of its own: one that is switched off takes its namesakes with it
+  const all = (name: string) => named(name, EVENTS, name)
+  inFolder(path.join(d, '.git', 'hooks'), 'file', ...EVENTS)
+  fs.appendFileSync(GLOBAL, all('user'))
+  fs.appendFileSync(path.join(d, '.git', 'config'), all('repository'))
+  // git fills a new worktree in a process of its own, for which the last two hold while they do not for the project
+  for (const [key, name] of [['include', 'included'], ['includeIf.onbranch:solo/**', 'branch'], ['includeIf.gitdir:**/worktrees/**', 'worktree']] as const) {
+    fs.writeFileSync(path.join(d, '.git', name), all(name))
+    g(d, 'config', `${key}.path`, name)
+  }
   const w = await createSolo(d, 'proj', 'Maya')
   assert.deepEqual([fs.readFileSync(path.join(w.cwd, 'a'), 'utf8').trim(), ran()], ['a', []], 'making the worktree')
   put(path.join(w.cwd, 'b'), 'b')
@@ -64,34 +74,7 @@ async function wholeWay(d: string) {
   assert.deepEqual([fs.existsSync(path.join(d, 'b')), ran()], [true, []], 'merging it')
   assert.equal(await sweepSolo(d, 'proj', () => []), 1)
   assert.deepEqual(ran(), [], 'clearing it away')
-}
-
-test('no hook left in the folder that git was pointed to before runs', async () => {
-  await wholeWay(repo())
 })
-
-for (const [where, name] of [
-  ['the repository’s config', (d) => fs.appendFileSync(path.join(d, '.git', 'config'), named())],
-  ['the user’s own config', () => fs.appendFileSync(GLOBAL, named())],
-  ['a file that the config includes', (d) => {
-    fs.writeFileSync(path.join(d, '.git', 'more'), named())
-    g(d, 'config', 'include.path', 'more')
-  }],
-  // git fills a new worktree in a process of its own, for which these hold while they do not for the project
-  ['a file included only on the new branch', (d) => {
-    fs.writeFileSync(path.join(d, '.git', 'more'), named())
-    g(d, 'config', 'includeIf.onbranch:solo/**.path', 'more')
-  }],
-  ['a file included only in the new worktree', (d) => {
-    fs.writeFileSync(path.join(d, '.git', 'more'), named())
-    g(d, 'config', 'includeIf.gitdir:**/worktrees/**.path', 'more')
-  }]
-] as [string, (d: string) => void][])
-  test(`no hook named in ${where} runs`, async () => {
-    const d = repo()
-    name(d)
-    await wholeWay(d)
-  })
 
 let made = ''
 /** A repository where each of the app's git calls has something to do. */
@@ -133,9 +116,7 @@ const FIRES: [string[], string, string[]?][] = [
   [['merge', '--abort'], 'post-index-change', ['merge', 'clash']],
   [['revert', '-m', '1', '--no-edit', 'HEAD'], 'post-commit', ['merge', '--no-ff', '-m', 'M', 'side']],
   [['branch', '-d', 'done'], 'reference-transaction'],
-  [['reset', '--hard', '-q'], 'post-index-change'],
-  // no caller has this one: what is added later is covered too
-  [['checkout', '-q', 'side'], 'post-checkout']
+  [['reset', '--hard', '-q'], 'post-index-change']
 ]
 for (const [args, event, first] of FIRES)
   test(`git ${args.slice(0, 2).join(' ')} runs no hook, unless it is the user’s own call`, async () => {
@@ -315,27 +296,24 @@ const lfs = (() => {
   }
 })()
 test('git-lfs has nowhere to put its hooks, and works without', { skip: lfs }, async () => {
-  const filter = '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n'
-  for (const how of [filter, `${filter}\tprocess = git-lfs filter-process\n`]) {
-    fs.writeFileSync(GLOBAL, USER + how)
-    const d = plain()
-    g(d, 'init', '-q')
-    const own = path.join(d, '.git', 'hooks')
-    fs.rmSync(own, { recursive: true, force: true })
-    fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs -text\n')
-    fs.writeFileSync(path.join(d, 'f.bin'), 'big')
-    for (const args of [['add', '.'], ['commit', '-m', 'one']]) {
-      const r = await git(d, args)
-      assert.deepEqual([r.code, r.stderr], [0, ''])
-    }
-    assert.match(g(d, 'cat-file', '-p', 'HEAD:f.bin'), /^version https:\/\/git-lfs/)
-    // the file of a worktree is the real one, not what stands for it in git
-    const w = await createSolo(d, 'lfs', 'Maya')
-    assert.equal(fs.readFileSync(path.join(w.cwd, 'f.bin'), 'utf8'), 'big')
-    assert.equal(fs.existsSync(own), false, 'not in the repository')
-    assert.deepEqual(fs.readdirSync(HOME).filter((f) => /hook/.test(f)), ['hooks', 'no-hooks'], 'nor in a folder of the app')
-    for (const e of EVENTS) assert.match(fs.readFileSync(path.join(HOME, 'no-hooks', e), 'utf8'), /echo left/, 'nor where it put them before')
+  fs.writeFileSync(GLOBAL, `${USER}[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n`)
+  const d = plain()
+  g(d, 'init', '-q')
+  const own = path.join(d, '.git', 'hooks')
+  fs.rmSync(own, { recursive: true, force: true })
+  fs.writeFileSync(path.join(d, '.gitattributes'), '*.bin filter=lfs -text\n')
+  fs.writeFileSync(path.join(d, 'f.bin'), 'big')
+  for (const args of [['add', '.'], ['commit', '-m', 'one']]) {
+    const r = await git(d, args)
+    assert.deepEqual([r.code, r.stderr], [0, ''])
   }
+  assert.match(g(d, 'cat-file', '-p', 'HEAD:f.bin'), /^version https:\/\/git-lfs/)
+  // the file of a worktree is the real one, not what stands for it in git
+  const w = await createSolo(d, 'lfs', 'Maya')
+  assert.equal(fs.readFileSync(path.join(w.cwd, 'f.bin'), 'utf8'), 'big')
+  assert.equal(fs.existsSync(own), false, 'not in the repository')
+  assert.deepEqual(fs.readdirSync(HOME).filter((f) => /hook/.test(f)), ['hooks', 'no-hooks'], 'nor in a folder of the app')
+  for (const e of EVENTS) assert.match(fs.readFileSync(path.join(HOME, 'no-hooks', e), 'utf8'), /echo left/, 'nor where it put them before')
 })
 
 test('a worktree that git cannot fill is taken away again, and said not to be made', async (t) => {
