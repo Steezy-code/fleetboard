@@ -1,4 +1,4 @@
-import { request } from '../lib/api'
+import { killConsoles } from '../engine/consoles'
 import { useApp } from '../state/store'
 
 // Closing a workspace tab. It used to delete the workspace at once whenever none of its consoles was
@@ -8,26 +8,33 @@ import { useApp } from '../state/store'
 
 export async function closeWorkspaceAsking(id: string): Promise<void> {
   const app = useApp.getState()
-  const project = app.project
-  const index = project?.workspaces.findIndex((w) => w.id === id) ?? -1
-  const ws = project?.workspaces[index]
-  if (!project || !ws) return
-  const consoles = ws.nodes.filter((n) => n.type === 'console' && app.live[n.id])
+  const projectId = app.project?.id
+  const find = () => {
+    const p = useApp.getState().project
+    const index = p?.id === projectId ? (p?.workspaces.findIndex((w) => w.id === id) ?? -1) : -1
+    return { index, ws: p?.workspaces[index] }
+  }
+  const asked = find().ws
+  if (!asked) return
+  const consoles = asked.nodes.filter((n) => n.type === 'console' && app.live[n.id])
   if (
     consoles.length &&
     !(await app.confirm({
-      title: `Close ${ws.name}?`,
+      title: `Close ${asked.name}?`,
       body: consoles.length === 1 ? 'Its running console is closed with it.' : `Its ${consoles.length} running consoles are closed with it.`,
       confirm: 'Close workspace',
       danger: true
     }))
   )
     return
+  // Read again: while the question was up a worker can have joined, which would run on without a tile, and
+  // the workspace can have gone, or another board have been opened.
+  const { index, ws } = find()
+  if (!ws) return
   // the ones still starting too: closing keeps them from it
-  for (const n of ws.nodes) if (n.type === 'console') void request('pty:kill', n.id)
+  void killConsoles(ws.nodes.filter((n) => n.type === 'console').map((n) => n.id), { confirm: false, remove: false })
   app.closeWorkspace(id)
   if (!ws.nodes.length && !ws.ink.length && !ws.groups.length) return
-  const projectId = project.id
   app.toast(`Closed ${ws.name}.`, 'info', {
     label: 'Undo',
     run: () => {

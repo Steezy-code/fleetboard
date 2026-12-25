@@ -13,7 +13,7 @@ import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
-const { wireConsoleEvents, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
+const { wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
@@ -38,6 +38,8 @@ let refuses: string[] = []
 let doubts: Record<string, 'partial' | 'unconfirmed'> = {}
 let paused: string[] = []
 let resumed: string[] = []
+/** closed by the user, and waiting for their turn to be ended: on Windows one goes after another */
+const waits = new Set<string>()
 let gate: Promise<void> | null = null
 const setStatus = (id: string, s: string) => {
   running.set(id, s)
@@ -46,7 +48,7 @@ const setStatus = (id: string, s: string) => {
 const ctx = {
   emit: (ch: string, ...a: unknown[]) => ipc.emit(ch, ...a),
   ptys: {
-    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id] })),
+    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id], ending: waits.has(id) })),
     status: (id: string) => running.get(id) ?? null,
     startingIds: () => [],
     pauseMany: async (ids: string[]) => {
@@ -73,10 +75,12 @@ const handlers = () => {
   ipc.handle('stop:state', (id: string) => main.stopState(id))
   ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false }))
   ipc.handle('pty:resume', (id: string) => main.resumeOne(ctx, id))
+  ipc.handle('pty:kill', (id: string) => waits.add(id))
 }
 /** what main sends when a console ends */
 const ends = (id: string) => {
   running.delete(id)
+  waits.delete(id)
   ipc.emit('pty:exit', id)
   main.release(ctx, id)
 }
@@ -93,6 +97,7 @@ beforeEach(async () => {
   gate = null
   handlers()
   useVoice.setState({ pending: null } as any)
+  for (const id of waits) ends(id)
   running.clear()
   useApp.setState({ project: null, live: {}, statuses: {}, doubts: {}, toasts: [] } as any)
   useApp.setState({ project: boardA() })
@@ -190,6 +195,40 @@ test('"stop everything" says it in the same words', async () => {
   doubts = { member: 'partial' }
   await runCommand('stop everything', 'voice')
   assert.match(useVoice.getState().reply, /member only in part: something it started is still running/)
+})
+
+test('consoles the user closed that still wait to be ended are stopped like the rest, from the window and from the phone', async () => {
+  await killConsoles(['a', 'member'], { confirm: false })
+  assert.ok(!nodesOf().some((n) => n.id === 'a'), 'its tile is gone')
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b'])
+  assert.equal(label(), 'All paused')
+  await resumeAfterPanic()
+  // the phone's stop goes by the board as saved, which has no such tile either
+  await main.stopBoard(ctx, 'p')
+  assert.equal(running.get('a'), 'paused')
+})
+
+test('nor does the bar say "All paused" over a closed one that could not be paused, or not wholly', async () => {
+  await killConsoles(['a'], { confirm: false })
+  refuses = ['a']
+  await panicStop()
+  assert.equal(label(), '2 of 3 paused · A console could not be paused')
+  refuses = []
+  doubts = { a: 'partial' }
+  await panicStop()
+  assert.equal(label(), '3 paused · A console only in part: something it started is still running')
+  ends('a')
+  assert.equal(label(), 'All paused')
+})
+
+test('nor over one that is closed after the stop, until it has ended', async () => {
+  await panicStop()
+  await resumeAll(['a'])
+  await killConsoles(['a'], { confirm: false })
+  assert.equal(label(), '2 paused · 1 still running')
+  ends('a')
+  assert.equal(label(), 'All paused')
 })
 
 test('a console started after the stop is counted as running, and a second press pauses it', async () => {

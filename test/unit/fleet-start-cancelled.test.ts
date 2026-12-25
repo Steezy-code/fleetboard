@@ -62,6 +62,8 @@ async function call(id: string, name: string, args: object): Promise<{ isError?:
   const { result } = (await r.json()) as any
   return { isError: result.isError, text: result.content[0].text }
 }
+/** The one task of the plan is as it was before it was given to anyone. */
+const free = () => assert.deepEqual({ ...s().tasks[0], id: '' }, { id: '', title: 'write it', status: 'todo' })
 const troubles = () => emitted.filter(([ch]) => ch === 'fleet:trouble')
 
 test('a Lead that starts is given its goal', async () => {
@@ -88,16 +90,27 @@ test('a worker closed before it had started: its Lead is told, the user is not, 
   const w = s().members[spawned.at(-1)!]!
   assert.equal(w.status, 'closed')
   assert.deepEqual(s().messages.filter((x) => x.to === w.id), [])
-  assert.equal(s().tasks[0]!.owner, undefined)
+  free()
   assert.deepEqual(troubles(), [])
 })
 
 test('one dismissed while the board makes its tile is not started at all', async () => {
   const m = await lead()
+  await call(m.id, 'fleet_plan', { tasks: ['write it'] })
   onBoard = (w) => (s().members[w.id]!.status = 'closed')
-  const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done' })
+  const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', task_ref: '1' })
   assert.match(r.text, /was closed before it had started/)
   assert.deepEqual(spawned, [m.id])
+  free()
+})
+
+test('the task of a worker that could not start is free again too', async () => {
+  const m = await lead()
+  await call(m.id, 'fleet_plan', { tasks: ['write it'] })
+  spawn = () => { throw new Error('not installed') }
+  const r = await call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: ['a'], done_when: 'done', task_ref: '1' })
+  assert.match(r.text, /Ada could not start: not installed/)
+  free()
 })
 
 test('members the quit kept from starting stay in their team with their tasks, for the next launch', async () => {

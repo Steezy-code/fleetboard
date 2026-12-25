@@ -6,7 +6,7 @@ import { on, request } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { clearGate, draftCharter, gateCharter } from '../fleet/charter'
-import { CONSOLE_H, CONSOLE_W } from './consoles'
+import { CONSOLE_H, CONSOLE_W, closing } from './consoles'
 
 // Board side of lead/worker teams: mirrors the fleet state from the main process, places team
 // consoles on the board, and routes the user's goals to the lead.
@@ -196,7 +196,10 @@ export function wireFleet() {
     request('fleet:ack', reqId, { name })
   })
 
-  on('fleet:removeConsoles', (ids: string[]) => removeEverywhere(ids))
+  on('fleet:removeConsoles', (ids: string[]) => {
+    for (const id of ids) closing.add(id)
+    removeEverywhere(ids)
+  })
 
   // Show the lead's plan next to it the first time it makes one.
   on('fleet:plan', ({ leadId }: { leadId: string }) => {

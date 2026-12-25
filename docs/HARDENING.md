@@ -132,7 +132,7 @@ Runs of the real `PtyManager` in plain Node, each in a process of its own, with 
 | Quit with 10 | 0 of 13 | 0 of 10 | 2.2 s | 2.5 s |
 | 6 that end by themselves together | 10 of 66 | not run again: nothing changed for them | | |
 
-- The times are medians. Busy is a load above 60%, mostly 90% and more, from other programs. A tile is gone at once either way, but its agent works on until its turn comes.
+- The times are medians. Busy is a load above 60%, mostly 90% and more, from other programs. A tile is gone at once either way, but its agent works on until its turn comes. A panic stop meanwhile freezes it like the rest, and it ends all the same. The bar counts what was closed until it has ended, so it says "All paused" only when that is so.
 - One crash in 25 is too few to show by counting that it is gone. The distance between two ends is what shows it: down to 1 µs before, never under 187 ms after, in 950 pairs.
 - Still exposed: consoles that end by themselves at the same moment, and in theory one that ends while another starts or is resized (0 of 20 runs each). Only a lock in node-pty closes that. It is in the 1.2.0 betas.
 

@@ -1015,18 +1015,25 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         ref.owner = id
         stampTask(ref, 'doing', Date.now())
       }
+      // it never ran, so nobody has begun its task: that is anyone's to take up, unless it has been given on meanwhile
+      const free = () => {
+        if (ref?.owner !== id) return
+        ref.status = 'todo'
+        delete ref.owner
+        delete ref.startedAt
+      }
       const unlinked = !reviewer && !ref && s.tasks.some((t) => !t.owner && t.status === 'todo')
       changed(s)
       try {
         if (!(await startConsole(s, w))) {
-          if (ref && w.status === 'closed') delete ref.owner
+          if (w.status === 'closed') free()
           changed(s)
           return fail(`${w.name} was closed before it had started.`)
         }
       } catch (e: any) {
         // its CLI could not start (not installed, a bad path): a member left "working" with no console
         // held a worker slot and its worktree for good, and nothing would ever report for it
-        if (ref) delete ref.owner
+        free()
         await dismiss(s, w, 'merged')
         changed(s)
         const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`

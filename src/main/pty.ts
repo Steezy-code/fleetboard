@@ -59,6 +59,8 @@ interface Session {
   frozen?: Promise<Freeze>
   /** set once that is known and it is less than a whole freeze */
   doubt?: Doubt
+  /** asked to end (kill), and perhaps waiting for its turn */
+  ending?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
 }
@@ -358,7 +360,7 @@ export class PtyManager {
   }
 
   private info(s: Session): PtyInfo {
-    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt }
+    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt, ending: s.ending }
   }
 
   write(id: string, data: string) {
@@ -407,6 +409,7 @@ export class PtyManager {
       if (own) (own.cancelled = true), this.starting.delete(id)
       return
     }
+    s.ending = true
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
       // a paused console needs no thaw first

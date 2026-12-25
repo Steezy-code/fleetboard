@@ -109,7 +109,7 @@ test('whoever waits for a console to end is not told so while it still waits for
   assert.equal(gone, true, 'but not for ever')
 })
 
-test('real consoles closed together have all ended, and what they ran with them', windows, async () => {
+test('real consoles closed together have all ended, and what they ran with them, also when a panic stop froze them while they waited', windows, async () => {
   const ids = ['one', 'two', 'three']
   const child = path.join(dir, 'child.cjs')
   fs.writeFileSync(child, `require('node:fs').writeFileSync(require('node:path').join(__dirname, 'pid ' + process.env.FB_CONSOLE_ID), '' + process.pid); setTimeout(() => {}, 60000)`)
@@ -125,7 +125,14 @@ test('real consoles closed together have all ended, and what they ran with them'
   const pidOf = (id: string) => Number(fs.existsSync(path.join(dir, `pid ${id}`)) && fs.readFileSync(path.join(dir, `pid ${id}`), 'utf8'))
   await until(() => ids.every(pidOf), 'each runs its child')
   pids.push(...ids.map(pidOf))
+  assert.deepEqual(ptys.list().filter((i) => i.ending), [])
+  let turn = () => {}
+  ;(ptys as any).ending = new Promise<void>((r) => (turn = r))
   for (const id of ids) ptys.kill(id)
+  // what a panic stop goes by (main/stop.ts): no tile shows them any more
+  assert.deepEqual(ptys.list().filter((i) => i.ending).map((i) => i.id), ids)
+  assert.deepEqual(await ptys.pauseMany(['one', 'two']), ['ok', 'ok'])
+  turn()
   await until(() => exits.length === ids.length, 'all have ended')
   assert.deepEqual(exits.sort(), [...ids].sort())
   for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${pid} has ended`)

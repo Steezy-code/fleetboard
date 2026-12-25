@@ -38,6 +38,7 @@ export function wireConsoleEvents() {
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
+    closing.delete(id)
     app().setLive(id, false)
     app().setStatus(id, 'exited')
   })
@@ -264,6 +265,9 @@ export function dropFiles(id: string, files: File[]) {
   if (paths.length) window.fb.send('pty:paste', id, `${paths.join(' ')} `, false)
 }
 
+/** Closed, and perhaps still running: main ends them one after another. For the panic stop's bar (panic.ts). */
+export const closing = new Set<string>()
+
 export const isLive = (id: string) => !!useApp.getState().live[id]
 
 export async function killConsoles(ids: string[], { confirm = true, remove = true } = {}) {
@@ -279,6 +283,7 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
     })
     if (!ok) return false
   }
+  for (const id of ids) closing.add(id)
   // all of them: one still starting is not live yet, and closing it keeps it from starting
   await Promise.all(ids.map((id) => request('pty:kill', id)))
   if (remove) app.removeNodes(ids)
