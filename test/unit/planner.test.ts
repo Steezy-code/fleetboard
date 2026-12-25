@@ -43,6 +43,8 @@ function seed() {
 before(seed)
 
 const plan = (text: string) => parseLocal(text)
+/** what an agent is sent by it */
+const told = (text: string) => (plan(text)?.actions[0] as { text?: string } | undefined)?.text
 const confirmFor = (text: string) => {
   const p = plan(text)
   assert.ok(p, `"${text}" is understood locally`)
@@ -68,6 +70,55 @@ test('messaging more than six consoles waits for confirm; a few go straight thro
   assert.deepEqual(confirmFor('tell maya and rafa to run the tests'), [])
   const p = plan('tell maya and rafa to run the tests')
   assert.deepEqual(p?.actions[0], { type: 'send', targets: ['maya', 'rafa'], text: 'run the tests', submit: true })
+})
+
+test('an agent is told the whole message, in the user’s own words', () => {
+  const messages = [
+    'run the tests', 'cd .. && npm test', 'cd . && ls', 'git add .', 'cd src/..', 'fix the login. Run the tests',
+    // said twice: the message starts at the first
+    'fix the bug. In api. Fix the bug. In web', 'run the tests in api and run the tests in web', 'go go go go go go go',
+    'cd ..; npm test', 'npm test; npm run lint;', '../run.sh', './run.sh --all', '. ./env.sh && make', '.gitignore is missing dist',
+    '"fix the bug" is the title', 'rename it to “Fix the Bug”', 'say "hi"', 'why does it fail? Look at CI!', 'what?! again?', '!important is overused',
+    'Two tests fail, one of them in CI', '2 tests fail', 'twenty one', 'so, um, try again', 'well: try again',
+    'tell Rafa to tell Maya to stop it', 'Maya is your name', 'that one, not this one', 'use a * b (c) [d] {e} \\ $f ^g | h + i',
+    'fix these:\n- the login\n- the login page\n\nRun the tests.  Twice', 'Größe, naïve, İstanbul and ΟΔΟΣ', 'schließe das Fenster 🤖 und 你好',
+    // politeness is dropped from a command to the board, not from what an agent is told
+    ...['OK', 'okay', 'Hey', 'so', 'umm', 'uh', 'well', 'alright', 'right', 'Please', 'now', 'and', 'also', 'yeah', 'yes', 'cool', 'great', 'can you', 'could you', 'would you', 'will you', 'I want you to', "I'd like you to", "let's", 'lets', 'go ahead and', 'just'].flatMap((w) => [`${w} fix it. In CI`, `${w}, fix it. In CI`]),
+    ...['please', 'for me', 'thanks', 'thank you', 'now', 'right now'].flatMap((w) => [`Fix it. In CI ${w}`, `Fix it. In CI, ${w}`, `Please fix it. In CI, now, ${w}`, `Fix it${` ${w}`.repeat(6)}`])
+  ]
+  const one = ['Maya', 'maya', 'everyone', 'Everybody', 'all agents', 'all consoles', 'all of them', 'the team', 'the Backend group', 'the backend team', 'Backend']
+  const forms = [
+    ...one.flatMap((who) => [' ', ' to ', ' that ', ', ', ' , ', ' : ', '. ', '; ', '! ', '\n', ' to\n'].map((then) => `tell ${who}${then}`)),
+    ...['ask', 'have', 'get', 'make', 'instruct', 'order', 'remind', 'let'].flatMap((verb) => [`${verb} Maya to `, `${verb} Maya and Rafa to `]),
+    'tell Maya, Rafa and Dax to ', 'tell "Maya" ', 'tell “Maya” to ', 'Tell  Maya   to   ', 'Hey, tell Maya to ', 'Okay. Um... please tell Maya ', 'can you tell Maya that '
+  ]
+  const left: string[] = []
+  for (const form of forms)
+    for (const message of messages) {
+      const said = form + message
+      const got = plan(said)
+      // not understood here: the planner gets it, whole
+      if (!got) {
+        left.push(said)
+        continue
+      }
+      assert.equal(got.actions.length, 1, said)
+      // after a bare name this "that" is the one of "tell Maya that …"
+      const want = message.startsWith('that ') && !/(to|that|[,:])\s+$/.test(form) ? message.slice(5) : message
+      assert.equal(told(said), want, JSON.stringify(said))
+    }
+  assert.ok(left.length < 0.05 * forms.length * messages.length, `${left.length} of ${forms.length * messages.length} not understood: ${JSON.stringify(left.slice(0, 5))}`)
+  // the stop that ends a sentence is not needed to send it
+  assert.equal(told('tell Maya to please fix it. In CI.'), 'please fix it. In CI')
+})
+
+test('a long dictated message is told whole, and without a wait', (t) => {
+  const message = 'Fix the bug in the login page. '.repeat(150).trim().slice(0, -1)
+  assert.ok(message.length > 4000)
+  const from = performance.now()
+  assert.equal(told(`Okay. Please tell Maya and Rafa to ${message}`), message)
+  t.diagnostic(`${message.length} characters took ${Math.round(performance.now() - from)} ms`)
+  assert.ok(performance.now() - from < 2000)
 })
 
 test('harmless board commands run at once', () => {

@@ -4,6 +4,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,6 +14,10 @@ import type { Tree } from '../../src/main/suspend'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-suspend-'))
 process.env.FLEETBOARD_HOME = home
 const { freezeTrees, thawTrees, freezePosix, thawPosix, parsePs, treeOf, wake, limits, PS_ARGS, letAllGo } = await import('../../src/main/suspend')
+
+// how long a run takes is the machine's: on a busy one longer than the app waits before it says "not
+// confirmed". That it says so is tested with runs that are cut off, not by hoping that one is quick enough
+limits.runMs = limits.quitMs = 120_000
 
 const tree = (root: number): Tree => ({ root, held: [] })
 const pids = (t: Tree) => t.held.map((h) => h.pid)
@@ -98,15 +103,16 @@ test('a process older than the one holding its parent’s pid is not its child',
 
 const scriptFile = path.join(home, 'hooks', 'fb-suspend.ps1')
 const windows = { skip: process.platform !== 'win32' }
-const ps = (command: string) => execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
-/** What each thread of a process is waiting for ('' for one that is not waiting). */
-const waits = (pid: number) =>
-  ps(`Get-Process -Id ${pid} | % Threads | % { "[$($_.WaitReason)]" }`)
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => /^\[(.*)\]$/.exec(l)![1]) // throws for a process that is gone: it is neither frozen nor running
-const frozen = (pid: number) => waits(pid).every((w) => w === 'Suspended')
-const running = (pid: number) => waits(pid).every((w) => w !== 'Suspended')
+const ps = (command: string) => execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true, timeout: 120_000 })
+/**
+ * Whether every thread of a process is (-eq), or none is (-ne), suspended: now, or within the next seconds. A thread
+ * that is frozen or thawed runs no code of its own in between, but Windows shows it only once it has had its
+ * turn, and on a busy machine that takes a while. Throws for a process that is gone: it is neither.
+ */
+const threads = (pid: number, are: '-eq' | '-ne') =>
+  ps(`$ErrorActionPreference = 'Stop'; foreach ($i in 1..200) { if (-not (Get-Process -Id ${pid} | % Threads | ? { -not ("$($_.WaitReason)" ${are} 'Suspended') })) { 'yes'; break }; Start-Sleep -Milliseconds 50 }`).trim() === 'yes'
+const frozen = (pid: number) => threads(pid, '-eq')
+const running = (pid: number) => threads(pid, '-ne')
 
 const quiet = { stdio: 'ignore', windowsHide: true } as const
 const idle = () => {
@@ -142,16 +148,16 @@ test('suspend then resume in quick succession leaves the tree running', windows,
   const t = tree(idle())
   // a suspend that did nothing would leave it running as well
   assert.equal(await freeze(t), 'ok')
-  assert.ok(frozen(t.root), `suspend froze it: ${waits(t.root)}`)
+  assert.ok(frozen(t.root), 'suspend froze it')
   assert.equal(await thaw(t), true)
-  assert.ok(running(t.root), `resume thawed it: ${waits(t.root)}`)
+  assert.ok(running(t.root), 'resume thawed it')
 
   // side by side, the two land in the wrong order only some of the time: a suspend slower than a whole
   // resume makes it every time
   await withScript("$ErrorActionPreference = 'Stop'", "$ErrorActionPreference = 'Stop'\nif ($Action -eq 'suspend') { Start-Sleep -Seconds 3 }", async () => {
     await Promise.all([freeze(t), thaw(t)])
   })
-  assert.ok(running(t.root), `it runs again: ${waits(t.root)}`)
+  assert.ok(running(t.root), 'it runs again')
 })
 
 test('a process older than its recorded parent is not suspended', windows, async () => {
@@ -197,7 +203,7 @@ test('one process that will not freeze leaves the rest frozen, and Resume brings
     assert.equal(await freeze(t), 'partial')
   })
   assert.equal(await thaw(t), true, 'the one that never froze is no failure')
-  assert.ok(running(pid), `${waits(pid)}`)
+  assert.ok(running(pid))
   assert.ok(running(child))
 })
 
@@ -230,7 +236,7 @@ test('a child whose parent ended after it was frozen is thawed with the rest', w
 test('a process started after the first listing is frozen too', windows, async () => {
   const flag = path.join(home, 'listed')
   const born = path.join(home, 'born')
-  const { pid } = await said(`const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(flag)})) { clearInterval(t); fs.writeFileSync(${JSON.stringify(born)}, String(node(idle).pid)) } }, 20); console.log(1)`)
+  const { pid } = await said(`const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(flag)})) { clearInterval(t); fs.writeFileSync(${JSON.stringify(born + '.new')}, String(node(idle).pid)); fs.renameSync(${JSON.stringify(born + '.new')}, ${JSON.stringify(born)}) } }, 20); console.log(1)`)
   const t = tree(pid)
   await withScript('foreach ($t in $left) {', `if ($pass -eq 1) { [IO.File]::WriteAllText('${flag}', ''); while (-not (Test-Path '${born}')) { Start-Sleep -Milliseconds 50 }; Start-Sleep -Milliseconds 200 }\n  foreach ($t in $left) {`, async () => {
     assert.equal(await freeze(t), 'ok')
@@ -239,6 +245,14 @@ test('a process started after the first listing is frozen too', windows, async (
   assert.ok(frozen(late))
   assert.equal(await thaw(t), true)
   assert.ok(running(late))
+})
+
+test('a freeze goes ahead of the programs it is to stop, which may be what keeps the machine busy', windows, async () => {
+  const t = tree(idle())
+  const file = path.join(home, 'priority')
+  await withScript(EACH_PASS, `[IO.File]::WriteAllText('${file}', (Get-Process -Id $PID).PriorityClass)\n  ${EACH_PASS}`, async () => assert.equal(await freeze(t), 'ok'))
+  assert.equal(fs.readFileSync(file, 'utf8'), 'High')
+  assert.equal(await thaw(t), true)
 })
 
 test('a tree not seen to be complete within the passes is reported as partial', windows, async () => {
@@ -292,17 +306,16 @@ test('what a run said is not lost when the time runs out while this thread is bu
     const own = limits.runMs
     limits.runMs = 1000
     const from = Date.now()
-    const did = freeze(t)
+    const did = freeze(t).finally(() => (limits.runMs = own))
     // in an I/O callback, where the timers come round before the pipe is read
     await new Promise<void>((resolve) =>
       fs.readFile(scriptFile, () => {
-        while ((!fs.existsSync(flag) || Date.now() - from < 1500) && Date.now() - from < 30_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+        while ((!fs.existsSync(flag) || Date.now() - from < 1500) && Date.now() - from < 120_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
         resolve()
       })
     )
     assert.ok(fs.existsSync(flag), 'it was frozen while this thread was busy')
     assert.equal(await did, 'unconfirmed')
-    limits.runMs = own
   })
   // the console host Windows gives them is a child as well
   assert.ok(pids(t).includes(pid) && pids(t).includes(child))
@@ -376,21 +389,13 @@ test('a pid that was given to another process between the listing and the freeze
   assert.equal(await thaw(t), true)
 })
 
-test('a listing that hangs keeps only the console that needs it from being resumed', windows, async () => {
+test('a listing that never comes keeps only the console that needs it from being resumed', windows, async () => {
   const lost = tree(idle())
   const held = tree(idle())
   assert.deepEqual(await Promise.all(freezeTrees([lost, held])), ['ok', 'ok'])
   lost.held = []
   lost.lost = 1
-  const own = limits.runMs
-  await withScript('  $kids = List-Kids\n  foreach ($t in $walks)', '  Start-Sleep -Seconds 60\n  foreach ($t in $walks)', async () => {
-    limits.runMs = 6000
-    try {
-      assert.deepEqual(await Promise.all(thawTrees([lost, held])), [false, true])
-    } finally {
-      limits.runMs = own
-    }
-  })
+  await withScript('  $kids = List-Kids\n  foreach ($t in $walks)', `  ${CUT}\n  foreach ($t in $walks)`, async () => assert.deepEqual(await Promise.all(thawTrees([lost, held])), [false, true]))
   assert.ok(frozen(lost.root) && running(held.root))
   assert.equal(await thaw(lost), true)
   assert.ok(running(lost.root))
@@ -402,7 +407,8 @@ test('quitting ends what is held, but not a process whose birth is not known', w
   assert.deepEqual(await Promise.all(freezeTrees([known, unknown])), ['ok', 'ok'])
   for (const h of unknown.held) h.born = '0'
   await letAllGo()
-  assert.throws(() => process.kill(known.root, 0), /ESRCH/)
+  const gone = started.find((p) => p.pid === known.root)!
+  if (gone.exitCode === null && gone.signalCode === null) await once(gone, 'exit', { signal: AbortSignal.timeout(30_000) })
   assert.ok(frozen(unknown.root))
 })
 

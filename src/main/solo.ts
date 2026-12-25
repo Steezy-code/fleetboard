@@ -87,18 +87,23 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
   const r = await git(projectPath, ['worktree', 'remove', dir])
   // stopped by a program in one of its folders, git has forgotten the worktree all the same, and what it did not get to is
   // left, at times its .git too. Without a .git, git would answer for a repository further up
-  const known = !r.ok && fs.existsSync(path.join(dir, '.git')) && (await git(dir, ['rev-parse', '--git-dir'])).ok
-  if (known) return kept(`Git could not remove the worktree, so it stays in ${dir}: ${r.err}`)
-  await git(projectPath, ['branch', '-d', branch])
+  const gone = r.ok || !fs.existsSync(path.join(dir, '.git')) || forgotten((await git(dir, ['rev-parse', '--git-dir'])).err)
+  if (!gone) return kept(`Git could not remove the worktree, so it stays in ${dir}: ${r.err}`)
+  // -d, not -D: a branch with a commit made since the check stays
+  const merged = (await git(projectPath, ['branch', '-d', branch])).ok
   // it is no worktree any more, but some program is in the folder. Only ever an empty one goes here
-  let left = ''
+  let stuck = ''
   try {
     if (!r.ok && fs.existsSync(dir)) fs.rmdirSync(dir)
   } catch {
-    left = `The worktree is removed, but its folder ${dir} could not be deleted. Another program may be using it. Everything that was in it is merged.`
+    stuck = `, but its folder ${dir} could not be deleted. Another program may be using it`
   }
-  return { removed: true, left }
+  if (merged && !stuck) return { removed: true, left: '' }
+  return { removed: true, left: `The worktree is removed${stuck}. ${merged ? 'Everything that was in it is merged.' : `Its branch ${branch} is kept: git did not delete it, so it may have work that is not merged.`}` }
 }
+
+/** Git's answer in a folder that is no worktree, or is one no more. Any other failure says nothing about that (run.ts has git speak English). */
+const forgotten = (err: string) => /^fatal: not a git repository/m.test(err)
 
 // ---------------------------------------------------------------- finishing one: merge it here, or open a pull request
 
@@ -109,6 +114,7 @@ async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; br
   const branch = on?.stdout.trim() ?? ''
   // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches. Git knows
   // none in what is left of a removed one
+  if (on && !on.ok && !forgotten(on.err)) throw new Error(`Git could not read the worktree: ${on.err}`)
   if (!dir || !on?.ok || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
   return { dir, branch }

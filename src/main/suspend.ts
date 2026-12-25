@@ -14,10 +14,11 @@
 // again would not find a child whose parent has ended since.
 import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { Freeze } from '@shared/stop'
 import { dirs } from './paths'
-import { IS_WIN, systemProgram } from './platform'
+import { IS_WIN, killTree, systemProgram } from './platform'
 
 /** A frozen process. On Windows with when it started: once it has ended, its number may be another's. */
 interface Held {
@@ -258,8 +259,8 @@ function ensureScript(): string {
   return p
 }
 
-/** How long one run of the script may take. */
-export const limits = { runMs: 20_000 }
+/** How long one run of the script may take, and the one at quit, which the window waits for. */
+export const limits = { runMs: 20_000, quitMs: 5000 }
 
 /** the runs in flight, to cut each off */
 const runs = new Set<() => void>()
@@ -279,6 +280,12 @@ interface Run {
 const runScript = (root: string, action: 'suspend' | 'resume' | 'end', ms = limits.runMs) =>
   new Promise<Run>((resolve) => {
     const child = spawn(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ensureScript(), '-Root', root, '-Action', action], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    // ahead of the agents it is to stop: with four busy processes to a core a freeze took 13 to 23 s, and 6 s like this
+    try {
+      if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_HIGH)
+    } catch {
+      /* it has ended, or may not be: it runs all the same */
+    }
     let out = ''
     let cutOff = false
     const done = (whole: boolean) => {
@@ -461,6 +468,25 @@ export const thawTrees = (trees: Tree[]) =>
     return batch.map((t) => !holds(t))
   })
 
+/**
+ * End a tree that may still be growing. taskkill lists the processes once and ends those, and on a busy
+ * machine seconds pass in between: what the tree starts meanwhile runs on, with nothing that leads to it.
+ * A frozen process starts nothing, so here the tree is frozen first, then ended.
+ *
+ * ponytail: a tree that keeps growing through every pass is frozen in part ("partial"). That part is ended,
+ * and what it started last runs on. To close it, start the program in a Windows job object, which ends all
+ * that was ever started in it; that takes a native module or a helper that starts it.
+ */
+export async function endTree(root: number | undefined) {
+  if (!root || !IS_WIN) return killTree(root)
+  const t: Tree = { root, held: [] }
+  const how = await freezeTrees([t])[0]!
+  await release([t], 'end')
+  if (!holds(t)) holding.delete(t)
+  // no PowerShell here, or it was cut off: what taskkill can reach. It ends a frozen process too
+  if (holds(t) || how === 'failed' || how === 'unconfirmed') killTree(root)
+}
+
 /** POSIX: the console is being closed. Let it run again at once, and stop nothing more of it. */
 export function wake(t: Tree) {
   t.closed = true
@@ -480,5 +506,5 @@ export async function letAllGo() {
   // a freeze or thaw in flight goes no further, and says how far it got
   for (const cut of runs) cut()
   await Promise.all(trees.map((t) => t.busy))
-  await release(trees.filter((t) => t.held.length), 'end', 5000)
+  await release(trees.filter((t) => t.held.length), 'end', limits.quitMs)
 }

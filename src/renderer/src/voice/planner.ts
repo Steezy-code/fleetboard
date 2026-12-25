@@ -373,7 +373,7 @@ function ruleTell(t: string, original: string): LocalPlan | null {
         // "ask Maya what she's doing" is a question for the planner; "tell Maya the build broke" is a message
         if (m[0].split(' ')[0] !== 'tell' && !/^(to|,)\s/.test(after)) return null
         who = c
-        body = after.replace(/^(to|that|,)\s+/, '').trim()
+        body = after.replace(/^(to|that|[,:])\s+/, '').trim()
         break
       }
     }
@@ -381,10 +381,25 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!who || !body) return null
   const targets = /^(everyone|everybody|all agents|all consoles|all of them|all of you|the team|all)$/.test(who) ? ['all'] : splitList(who.replace(/^the\s+/, '').replace(/\s+(group|team)$/, ''))
   if (!refsOrNull(targets)) return null
-  // keep the user's own casing for the message
-  const idx = original.toLowerCase().lastIndexOf(body.slice(0, 12))
-  const text = idx >= 0 ? original.slice(idx).replace(/[.]+$/, '') : body
-  return { actions: [{ type: 'send', targets, text, submit: true }], say: '' }
+  return { actions: [{ type: 'send', targets, text: ownWords(original, body), submit: true }], say: '' }
+}
+
+/**
+ * The end of what the user said that reads as `body`, in their own words: with their capitals, and the full stops
+ * and quotes a command does without ("cd .. && ls"). It is the first place from which the rest is all of `body`,
+ * not one that only starts like it: a message may say a thing twice.
+ */
+function ownWords(original: string, body: string): string {
+  // behind a word, as the message is in the command: at the very start "please" and "now" are dropped
+  const want = `x ${body}`
+  for (let i = 0; i < original.length; i++) {
+    const rest = normalize(`x ${original.slice(i)}`)
+    // without what ended the address: "Maya. Fix", "“Maya” fix", "Maya;fix"
+    if (rest === want) return original.slice(i).replace(/^(["“”!?;.]*\s+|[!?;]+)/, '').replace(/\b\.+$/, '')
+    // past it: no use in reading a long message again from each of its letters
+    if (rest.length < want.length) break
+  }
+  return body
 }
 
 const RULES: ((t: string, original: string) => LocalPlan | null)[] = [

@@ -27,7 +27,9 @@ put(path.join(repo, 'node_modules', 'dep', 'index.js'), 'installed')
 const make = () => createSolo(repo, 'proj', 'Maya')
 /** the folders main has consoles running in */
 let folders: string[] = []
-register({ ipc: ipcMain, ptys: { folders: () => folders } } as any)
+/** done as main is asked for them the nth time: the second is right before git removes the worktree */
+let asked: (() => void)[] = []
+register({ ipc: ipcMain, ptys: { folders: () => (asked.shift()?.(), folders) } } as any)
 ;(await import('../../src/main/roots')).declareProject(repo)
 const sweep = (inUse: string[] = []) => sweepSolo(repo, 'proj', () => inUse)
 
@@ -314,6 +316,53 @@ test('one git will not remove stays whole, and is not said to have something in 
   assert.match((await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)).left, /has something else in it/)
 })
 
+test('git that cannot answer has not removed a worktree', async () => {
+  const { gitEnv } = await import('../../src/main/run')
+  const env = await gitEnv()
+  assert.equal(env.LC_ALL, 'C', 'what git says is read, so it says it in English')
+  const own = { ...env }
+  for (const [why, broken] of [
+    [/not installed/, { PATH: '' }],
+    // not the user's settings, which may trust every folder
+    [/dubious ownership/, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: path.join(tmp, 'none'), GIT_CONFIG_NOSYSTEM: '1' }]
+  ] as const) {
+    const w = await make()
+    asked = [() => {}, () => Object.assign(env, broken)]
+    try {
+      const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+      assert.equal(r.removed, false, r.left)
+      assert.match(r.left, /^Git could not remove the worktree, so it stays in /)
+      assert.match(r.left, why)
+      await assert.rejects(previewSolo(repo, 'proj', w.cwd), (e: Error) => /could not read the worktree/.test(e.message) && why.test(e.message))
+    } finally {
+      for (const k of Object.keys(broken)) delete env[k]
+      Object.assign(env, own)
+    }
+    assert.ok(fs.existsSync(path.join(w.cwd, 'app', 'a.txt')))
+    assert.equal(g(repo, 'branch', '--list', w.branch).replace(/^\+ /, ''), w.branch)
+    assert.deepEqual(await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd), { removed: true, left: '' }, 'and goes once git answers')
+  }
+})
+
+test('a commit made at the last moment keeps the branch, and that is said', async () => {
+  for (const held of [false, true]) {
+    const w = await make()
+    const other = held ? spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: w.cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }) : null
+    try {
+      if (other) await new Promise((r) => other.stdout!.once('data', r))
+      asked = [() => {}, () => g(w.cwd, 'commit', '-q', '--allow-empty', '-m', 'late')]
+      const r = await ipcMain.invoke('solo:remove', repo, 'proj', w.cwd)
+      assert.equal(r.removed, true)
+      assert.equal(g(repo, 'log', '-1', '--format=%s', w.branch), 'late', 'it is all there is of the commit')
+      assert.ok(r.left.includes(`Its branch ${w.branch} is kept`), r.left)
+      assert.doesNotMatch(r.left, /is merged/)
+      assert.equal(/could not be deleted/.test(r.left), fs.existsSync(w.cwd))
+    } finally {
+      if (other) await new Promise((r) => (other.once('exit', r), other.kill()))
+    }
+  }
+})
+
 test('the handlers take the project and the worktree only as folders Fleetboard may use', async () => {
   const { validateIpc } = await import('../../src/shared/ipc')
   const w = await ipcMain.invoke('solo:create', repo, 'proj', 'Maya')
@@ -328,8 +377,19 @@ test('the handlers take the project and the worktree only as folders Fleetboard 
     ['solo:pr', project, 'proj', cwd, head, 'main', 'title', ''],
     ['solo:remove', project, 'proj', cwd]
   ]
-  for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret, path.relative(process.cwd(), w.cwd)].flatMap((cwd) => calls(repo, cwd))])
+  for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret].flatMap((cwd) => calls(repo, cwd))])
     await assert.rejects(ipcMain.invoke(ch, ...args), /Outside the folders Fleetboard may use/, `${ch} ${args[2]}`)
+  // a relative one, that from here does lead to the worktree. From the folder the app was started in it can be on
+  // another drive, and then there is no relative path to it
+  const rel = path.relative(tmp, path.resolve(w.cwd))
+  const was = process.cwd()
+  process.chdir(tmp)
+  try {
+    assert.ok(!path.isAbsolute(rel) && fs.existsSync(path.join(rel, 'app', 'a.txt')), rel)
+    for (const [ch, ...args] of calls(repo, rel)) await assert.rejects(ipcMain.invoke(ch, ...args), /Outside the folders Fleetboard may use/, `${ch} ${rel}`)
+  } finally {
+    process.chdir(was)
+  }
   // a project id is a folder name here: one that climbs out never reaches a handler
   for (const id of ['..', '../proj', 'a/b', 'a\\b', '', 'proj\n']) assert.throws(() => validateIpc('solo:sweep', [repo, id, []]), Error, JSON.stringify(id))
   assert.ok(fs.existsSync(w.cwd))

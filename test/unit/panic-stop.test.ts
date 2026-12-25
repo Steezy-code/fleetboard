@@ -344,6 +344,8 @@ test('"stop everything" is the board’s stop with a question or a charter in fr
     'stop everything now', 'stop everything please', 'stop everything, please!', 'please stop everything', 'Please, stop everything now!!',
     'stop  everything', 'stop\teverything', 'stop everything?', 'stop everything...', 'stop everything ;'
   ]
+  // as speech is written down: a full stop at every pause
+  const spoken = ['Okay. Stop everything.', 'Panic. Stop.', 'Stop. Everything.', 'Stop everything. Now.', 'Stop everything. Please.', 'Hey. Please. Stop. All agents. Right now.', 'Um... stop everything...']
   const replies = [
     'yes, stop everything', 'ok stop everything', 'no, stop everything now', 'do not stop everything', 'please do not stop everything',
     'stop everything that writes to the database', 'please stop everything in CI', 'stop everything now that it is merged', 'stop everything right now, then merge',
@@ -353,6 +355,7 @@ test('"stop everything" is the board’s stop with a question or a charter in fr
     assert.equal(isReply(t), false, t)
     assert.equal(saysStopAll(t), true, `past the reply, it must be the stop: ${t}`)
   }
+  for (const t of spoken) assert.equal(saysStopAll(t), true, t)
   for (const t of replies) assert.equal(isReply(t), true, t)
   assert.equal(isReply('@Maya stop everything'), false, 'said to somebody else, as before')
   // what the bar does with it: past the reply, where both ways on lead to the stop
