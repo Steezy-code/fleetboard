@@ -55,7 +55,7 @@ export default function FinishPanel({ id }: { id?: string }) {
   const settle = async (): Promise<SoloPreview> => {
     if (!seen) throw new Error('Still reading the branch.')
     if (!files.length) return seen
-    const c = await git('commit', cwd, subject, files.map((f) => ({ path: f.path, from: f.from })))
+    const c = await git('commit', cwd, subject, files.map((f) => ({ path: f.path, from: f.from })), undefined, true)
     void refreshGit(cwd)
     if (!c.ok) throw new Error(c.error)
     const now = await look()

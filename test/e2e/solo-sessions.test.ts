@@ -97,8 +97,10 @@ const nodes = () => state<any[]>('s.project.workspaces.flatMap((w) => w.nodes).f
 /** as a person's keys arrive, wherever the focus is */
 const press = (key: string, init: object = {}) => app.eval(({ key, init }) => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })), { key, init })
 
-test('its worktree is merged into the branch you are on, and cleaned up', async () => {
+test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async () => {
   const cwd = starts()[0].cwd
+  const ran = path.join(sb.dir, 'hook-ran')
+  fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho x > '${ran.replaceAll('\\', '/')}'\n`, { mode: 0o755 })
   await app.click('[title^="Finish its worktree"]')
   await app.waitFor(() => app.eval(() => !!document.querySelector('.gdl.add')) .then(async (d) => d || (await app.texts('.settings-row')).some((t) => t.includes('a.ts'))), { label: 'what it did' })
   await fill('[aria-label="Commit message"]', 'Two is three')
@@ -106,6 +108,7 @@ test('its worktree is merged into the branch you are on, and cleaned up', async 
   await app.click('.btn.primary', 'Commit and merge')
   await app.waitFor(() => fs.readFileSync(path.join(repo, 'a.ts'), 'utf8').includes('two = 3'), { label: 'the merge' })
   assert.match(git(sb, repo, 'log', '--format=%s', '-3'), /Two is three/)
+  assert.ok(!fs.existsSync(ran), 'the commit ran a hook')
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
   assert.ok(!(await nodes()).some((n) => n.data.cwd === cwd), 'its console closed')
   await app.waitFor(() => git(sb, repo, 'branch', '--list', 'solo/*') === '', { label: 'its branch gone' })

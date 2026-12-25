@@ -356,6 +356,16 @@ test('what the user does in the Git card still runs their hooks', async () => {
   }
 })
 
+test('the commit that a console’s Finish makes runs none, as the merge and the push after it', async () => {
+  const d = busy()
+  declareProject(d)
+  put(path.join(d, 'c'), 'c')
+  inFolder(path.join(d, '.git', 'hooks'), 'file', ...EVENTS)
+  fs.appendFileSync(path.join(d, '.git', 'config'), named())
+  await card('git:commit', d, 'mine', [{ path: 'c' }], undefined, true)
+  assert.deepEqual([g(d, 'log', '-1', '--format=%s'), ran()], ['mine', []])
+})
+
 test('what the Git card only shows runs none, also where git has to fetch it first', { skip: old }, async () => {
   const from = repo()
   g(from, 'config', 'uploadpack.allowFilter', 'true')

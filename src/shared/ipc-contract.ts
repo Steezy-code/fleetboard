@@ -53,7 +53,7 @@ export interface IpcContract {
   'git:diff': { args: [cwd: string, file: string, opts?: { untracked?: boolean; staged?: boolean }]; result: GitResult<{ diff: string; binary?: boolean; truncated?: boolean }> }
   'git:show': { args: [cwd: string, hash: string]; result: GitResult<{ diff: string }> }
   /** files null commits everything, held to `shown`: the list that was on screen */
-  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]]; result: GitResult<{ hash: string; count: number }> }
+  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[], finishing?: boolean]; result: GitResult<{ hash: string; count: number }> }
   'git:push': { args: [cwd: string]; result: GitResult<{ output: string; setUpstream: boolean }> }
   'git:pull': { args: [cwd: string]; result: GitResult<{ output: string }> }
   'git:fetch': { args: [cwd: string]; result: GitResult<{ output: string }> }
