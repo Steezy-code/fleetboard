@@ -137,6 +137,24 @@ test('a source file git is told not to diff makes the review partial; a picture 
   assert.equal((await readyRisks(repo, from, commit(), [])).risksPartial, false, 'a deletion adds nothing to look for')
 })
 
+test('a file in Git LFS makes the review partial, new or changed: only a pointer to it is in the commit', async () => {
+  const pointer = (c: string) => `version https://git-lfs.github.com/spec/v1\noid sha256:${c.repeat(64)}\nsize 61\n`
+  const partial = async (from: string) => (await readyRisks(repo, from, commit(), [])).risksPartial
+  let from = sh('rev-parse', 'HEAD')
+  put('data/lfs.csv', pointer('a'))
+  assert.equal(await partial(from), true)
+  // the first line of the pointer is not among the changed ones now
+  from = sh('rev-parse', 'HEAD')
+  put('data/lfs.csv', pointer('b'))
+  assert.equal(await partial(from), true)
+  from = sh('rev-parse', 'HEAD')
+  put('data/lfs.csv', 'text again\n')
+  assert.equal(await partial(from), false, 'its lines are in the commit now')
+  from = sh('rev-parse', 'HEAD')
+  put('big.png', pointer('c'))
+  assert.equal(await partial(from), false, 'a picture is no text anybody missed')
+})
+
 const CUT = '\n\\ The changes go on after this. The rest is not shown here.'
 
 test('a patch too big to read is said to be, and View diff says where it stops', async () => {
