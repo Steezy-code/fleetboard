@@ -133,8 +133,11 @@ export async function ghEnv(): Promise<Record<string, string>> {
  * `merge.autoStash` runs nothing, but with it on git takes a merge over uncommitted work: it stashes
  * that work, merges, and reports success also when putting it back ended in conflict markers in the
  * user's file. The app says "Merged" on that word, so here git refuses such a merge, as it does by default.
+ *
+ * `diff.submodule=diff` shows the changes in a submodule with a git of its own there, which has none of the options that
+ * DIFFS adds: it would run the `diff.external` of the submodule's config.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and
@@ -244,9 +247,15 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  * Hooks in a config (git 2.54 and later) have no switch for all, only one for each name, so git is asked for the names
  * first (hooksOff).
  *
+ * After a merge, a commit or a fetch git may clean up (maintenance.auto), in a process of its own that reads the config
+ * again. A tracked file that the config includes can have come in with that very merge, and name a hook that nobody was
+ * asked about. The clean-up also runs gc.recentObjectsHook, which is no hook by name. The user's own git still cleans up.
+ *
  * What this does not cover:
  * - other programs a config names: filters (git-lfs needs them), merge drivers, gpg.program, and on a push
  *   credential.helper, remote.<name>.receivepack and the hooks of a remote that is a folder on this disk;
+ * - the programs that connect to a remote: core.gitProxy, the command in an `ext::` address where protocol.ext.allow lets
+ *   it, and remote.<name>.uploadpack. Not only on a fetch: a merge fetches too, for an object that a partial clone lacks;
  * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper;
  * - a config that changes between the question and the call;
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
@@ -254,15 +263,16 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  * - a submodule's own config, where a push goes on into submodules (push.recurseSubmodules). The other calls do not go
  *   there: with submodule.recurse on, `merge --abort` did, and ran its hooks.
  */
-const NO_HOOKS = ['-c', `core.hooksPath=${process.execPath}`]
+const NO_HOOKS = [['core.hooksPath', process.execPath], ['maintenance.auto', 'false']] as const
 
 /**
  * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
  * would double their cost. It would run one if it had to fetch an object that a partial clone lacks, so on these it may
  * not (a git that does not know the variable has no hooks in its config either). A call that is not in this list is
- * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed.
+ * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed. Nor is `status`:
+ * to tell a renamed file it compares contents, and in a partial clone it has to fetch them.
  */
-const LOOKS = /^(rev-parse|rev-list|merge-base|status|log|ls-files|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
+const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
 
 /**
  * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
@@ -285,8 +295,8 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const lost = hooks.find((h) => h.includes('\ufffd'))
   if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
   const at = Number(env.GIT_CONFIG_COUNT)
-  // the folder again, for a git that the app does not start itself (uploadLfs)
-  const off = [['core.hooksPath', process.execPath], ...hooks.map((h) => [`${h}.enabled`, 'false'])]
+  // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false'])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
@@ -321,7 +331,7 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
   // not on a push: it may have to bring a submodule's commits along, and says so when it cannot
-  const own = hooks ? [] : [...NO_HOOKS, ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
+  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
   const first = [...GIT_OPTS, ...own, ...gitOpts]
   const env = { ...(await gitEnv()), ...more }
   if (!hooks) {

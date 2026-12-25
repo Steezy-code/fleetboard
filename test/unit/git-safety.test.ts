@@ -97,7 +97,7 @@ test('git is told to ignore a filesystem monitor the repo names, and never to ve
   // most-run command, but a hostile core.fsmonitor did not reproduce on the git here (2.43), so this
   // asserts the argument rather than an outcome it cannot demonstrate.
   // (log.showSignature would run the repo's gpg.program on every log/show; the app never shows signatures)
-  assert.deepEqual(GIT_OPTS, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false'])
+  assert.deepEqual(GIT_OPTS, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short'])
   const { repo } = hostileRepo('external')
   execFileSync('git', ['config', 'core.fsmonitor', path.join(repo, 'payload.sh')], { cwd: repo, env: ENV })
   const r = await git(repo, ['status', '--porcelain=v2', '--branch'])

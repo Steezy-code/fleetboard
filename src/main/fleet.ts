@@ -220,14 +220,16 @@ export async function createWorktree(repoCwd: string, projectPath: string, proje
   const dir = path.join(treesDir, assertProjectId(projectId), dirName)
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   // the files in a second step, which git otherwise takes in a process of its own: that one reads the config as it is for
-  // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call
+  // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call.
+  // ponytail: an app that ends between the two leaves a folder without its files, and the branch. sweepSolo keeps it, as
+  // to git every file in it is deleted, and that could be work. The user can remove it with `git worktree remove --force`
   const r = await git(repoCwd, ['worktree', 'add', '--no-checkout', '-b', branch, dir, 'HEAD'])
   if (!r.ok) throw new Error(`git worktree add failed: ${r.err}`)
-  const files = await git(dir, ['reset', '--hard', '--no-recurse-submodules'])
+  const files = await git(dir, ['reset', '--hard'])
   if (!files.ok) {
     // as git does when it cannot write them
-    await git(repoCwd, ['worktree', 'remove', '--force', dir])
-    throw new Error(`git worktree add failed: ${files.err}`)
+    const rm = await git(repoCwd, ['worktree', 'remove', '--force', dir])
+    throw new Error(`git worktree add failed: ${files.err}${rm.ok ? '' : `. Its folder could not be removed (${rm.err.slice(0, 160)}), so it is left at ${dir}.`}`)
   }
   linkHeavyDirs(projectPath, dir)
   return dir
@@ -1198,9 +1200,15 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const head = await commitOf(m.cwd, m.branch)
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
         const base = m.base ?? `${head}~1`
-        const commits = Number((await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])).out) || 0
-        const files = (await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])).out.split('\n').filter(Boolean)
-        const stat = numstat((await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])).out)
+        const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
+        const names = await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])
+        const lines = await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])
+        // a card made of these would say that there is nothing to merge
+        const failed = [count, names, lines].find((r) => !r.ok)
+        if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
+        const commits = Number(count.out) || 0
+        const files = names.out.split('\n').filter(Boolean)
+        const stat = numstat(lines.out)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
       }
@@ -1525,7 +1533,9 @@ export async function register(c: MainContext) {
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
-    return (await git(lead.cwd, ['-c', 'core.quotepath=off', 'diff', '--stat', '-p', `${base}..${head}`])).out.slice(0, 400_000)
+    const d = await git(lead.cwd, ['-c', 'core.quotepath=off', 'diff', '--stat', '-p', `${base}..${head}`])
+    // one too large to read whole fails as well, and what came of it is shown
+    return d.ok || d.out ? d.out.slice(0, 400_000) : `The changes could not be read: ${d.err}`
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))

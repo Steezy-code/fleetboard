@@ -172,7 +172,6 @@ test('a call that only looks costs no second one, and runs no hook either', asyn
     ['rev-parse', '--verify', 'HEAD'],
     ['rev-list', '--count', 'HEAD..side'],
     ['merge-base', 'side', 'HEAD'],
-    ['status', '--porcelain', '--ignored', '-z'],
     ['ls-files', '-v', '-z'],
     ['log', '--format=%s', 'HEAD..side'],
     ['symbolic-ref', '-q', '--short', 'HEAD'],
@@ -206,6 +205,52 @@ test('nor when git would fetch what a partial clone lacks', { skip: old }, async
   // the user's own call shows that this fetches, with a hook
   await git(d, ['log', '--stat', 'HEAD'], { hooks: true })
   assert.deepEqual(ran(), ['config'])
+})
+
+test('nor does git when it cleans up after a merge, in a process of its own that reads the config again', { skip: old }, async () => {
+  const d = repo()
+  // the merge brings in the file that the project already includes; the other is a program too, and no hook by name
+  g(d, 'config', 'include.path', '../.gitshared')
+  g(d, 'config', 'gc.recentObjectsHook', `echo recent >> '${MARK}' #`)
+  for (const [key, value] of [['gc.auto', '1'], ['maintenance.strategy', 'gc'], ['maintenance.autoDetach', 'false']]) g(d, 'config', key!, value!)
+  const w = await createSolo(d, 'proj', 'Maya')
+  fs.writeFileSync(path.join(w.cwd, '.gitshared'), named('late', ['pre-auto-gc']))
+  assert.equal((await git(w.cwd, ['add', '-A'])).code, 0)
+  assert.equal((await git(w.cwd, ['commit', '-m', 'work'])).code, 0)
+  // enough to clean up: git counts one of its 256 folders. And old, or git keeps it without asking
+  const loose = () => {
+    for (const n of [263, 410, 523]) execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: d, input: `${n}\n` })
+    const dir = path.join(d, '.git', 'objects', '17')
+    for (const o of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, o), 1, 1)
+  }
+  loose()
+  const p = await previewSolo(d, 'proj', w.cwd)
+  await mergeSolo(d, 'proj', w.cwd, p.head, p.into)
+  assert.deepEqual([fs.existsSync(path.join(d, '.gitshared')), ran()], [true, []])
+  // the same merge, made by the user
+  g(d, 'reset', '-q', '--hard', 'HEAD~1')
+  loose()
+  g(d, 'merge', '-q', '--no-ff', '-m', 'M', p.head)
+  assert.deepEqual(ran().sort(), ['config', 'recent'])
+})
+
+test('nor does showing the changes in a submodule run the diff program that it names', async () => {
+  const [sub, d] = [repo(), repo()]
+  g(d, 'submodule', '--quiet', 'add', sub, 'sub')
+  g(d, 'commit', '-qm', 'sub')
+  g(d, 'config', 'diff.submodule', 'diff')
+  g(d, 'config', '-f', '.git/modules/sub/config', 'diff.external', `echo external >> '${MARK}' #`)
+  const inside = path.join(d, 'sub')
+  fs.writeFileSync(path.join(inside, 'a'), 'changed\n')
+  g(inside, 'commit', '-qam', 'two')
+  const w = await createSolo(d, 'proj', 'Maya')
+  g(w.cwd, 'update-index', '--cacheinfo', `160000,${g(inside, 'rev-parse', 'HEAD')},sub`)
+  g(w.cwd, 'commit', '-qm', 'newer sub')
+  const p = await previewSolo(d, 'proj', w.cwd)
+  assert.match(p.diff, /\+Subproject commit/)
+  assert.deepEqual(ran(), [])
+  g(d, 'diff', `HEAD...${p.head}`)
+  assert.deepEqual(ran(), ['external'], 'and git does run it')
 })
 
 test('nor does undoing a merge run one that a submodule names', { skip: old }, async () => {
@@ -293,7 +338,7 @@ test('git-lfs has nowhere to put its hooks, and works without', { skip: lfs }, a
   }
 })
 
-test('a worktree that git cannot fill is taken away again, and said not to be made', async () => {
+test('a worktree that git cannot fill is taken away again, and said not to be made', async (t) => {
   const d = repo()
   g(d, 'config', 'filter.no.smudge', 'false')
   g(d, 'config', 'filter.no.required', 'true')
@@ -301,15 +346,56 @@ test('a worktree that git cannot fill is taken away again, and said not to be ma
   await assert.rejects(createSolo(d, 'cannot', 'Maya'), /^Error: git worktree add failed: .*smudge filter no failed/s)
   assert.deepEqual(fs.readdirSync(path.join(HOME, 'worktrees', 'cannot')), [])
   assert.equal(g(d, 'worktree', 'list', '--porcelain').match(/^worktree /gm)!.length, 1)
+
+  // where that fails too, the user reads what is left and where
+  gitStartedBy(t, (real, file, args, opts, done) => (args.includes('remove') ? done(Object.assign(new Error('failed'), { code: 255 }), '', 'error: failed to delete it') : real(file, args, opts, done)))
+  await assert.rejects(createSolo(d, 'cannot', 'Maya'), (e: Error) => {
+    const [left] = fs.readdirSync(path.join(HOME, 'worktrees', 'cannot'))
+    assert.match(e.message, /^git worktree add failed: .*smudge filter no failed/s)
+    assert.ok(left && e.message.endsWith(`Its folder could not be removed (error: failed to delete it), so it is left at ${path.join(HOME, 'worktrees', 'cannot', left)}.`), e.message)
+    return true
+  })
 })
 
-test('a commit the user makes in the Git card still runs their hooks', async () => {
-  const d = repo()
-  inFolder(path.join(d, '.git', 'hooks'), 'file', 'pre-commit')
-  put(path.join(d, 'b'), 'b')
-  ;(await import('../../src/main/roots')).declareProject(d)
-  ;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
-  const r = await ipcMain.invoke('git:commit', d, 'mine', [{ path: 'b' }])
-  assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(ran(), ['file'])
+/** What the Git card does, as it asks main for it. */
+const { declareProject } = await import('../../src/main/roots')
+;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
+async function card(channel: string, d: string, ...args: unknown[]) {
+  const r = await ipcMain.invoke(channel, d, ...args)
+  assert.equal(r.ok, true, `${channel}: ${JSON.stringify(r)}`)
+  return r
+}
+
+test('what the user does in the Git card still runs their hooks', async () => {
+  const d = busy()
+  declareProject(d)
+  put(path.join(d, 'c'), 'c')
+  inFolder(path.join(d, '.git', 'hooks'), 'file', 'pre-commit', 'pre-push', 'post-checkout')
+  for (const act of [['git:commit', 'mine', [{ path: 'c' }]], ['git:push'], ['git:checkout', 'side']] as [string, ...unknown[]][]) {
+    fs.rmSync(MARK, { force: true })
+    await card(act[0], d, ...act.slice(1))
+    assert.deepEqual([act[0], ran()], [act[0], ['file']])
+  }
+})
+
+test('what the Git card only shows runs none, also where git has to fetch it first', { skip: old }, async () => {
+  const from = repo()
+  g(from, 'config', 'uploadpack.allowFilter', 'true')
+  fs.writeFileSync(path.join(from, 'long'), 'a line\n'.repeat(50))
+  g(from, 'add', '.')
+  g(from, 'commit', '-qm', 'two')
+  for (const [channel, ...args] of [['git:status'], ['git:diff', 'other', { staged: true }], ['git:show', 'HEAD'], ['git:log']] as [string, ...unknown[]][]) {
+    const d = path.join(plain(), 'partial')
+    g(ALL, 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${from}`, d)
+    declareProject(d)
+    // nothing here has what was in the files yet; a file that may be one of them under a new name makes git look
+    g(d, 'read-tree', 'HEAD')
+    fs.writeFileSync(path.join(d, 'other'), `${'a line\n'.repeat(49)}another\n`)
+    g(d, 'rm', '-q', '--cached', 'long')
+    g(d, 'add', 'other')
+    fs.appendFileSync(path.join(d, '.git', 'config'), named())
+    const r = await card(channel, d, ...args)
+    if (channel === 'git:status') assert.equal(r.status.files.find((f: { path: string }) => f.path === 'other').from, 'long', 'the contents were compared')
+    assert.deepEqual([channel, ran()], [channel, []])
+  }
 })
