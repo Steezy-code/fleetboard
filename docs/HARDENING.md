@@ -29,6 +29,7 @@ What this does not cover:
 - A link that is made between that look and the merge, or in a new worktree before its files are there.
 - On Windows, a merge that fails while git writes, as when another program holds one of the files open. Git then puts back every file of the last commit, those behind a junction too, and after that what you had changed in them. That it leaves out where git was told not to look for changes (`git update-index --assume-unchanged`), which an agent can do. To close this, every merge would have to be refused while a file behind a link is not as it was committed, which it may well be in a package that npm has linked.
 - A file that a team's card does show, and that the merge changes further on another branch than the card was made for: the files are compared by name.
+- Undo does not look for files that git ignores. Where a merge took a file out of the repository and git ignores one of that name since, undoing the merge writes the old file over yours.
 - A submodule in whose place the branch has a file. Git takes the submodule's folder away, with what is not committed in there.
 - A git before 2.38 cannot say what a merge will change. With one, a file that you moved behind a junction is changed there, nobody looks for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`, and a merge that cannot start puts all files back, unless what stops it is staged.
 - Pull and Checkout in the Git card do not look for links, and a `core.worktree` that is set after their question counts.
