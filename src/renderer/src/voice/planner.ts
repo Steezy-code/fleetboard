@@ -650,22 +650,37 @@ async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
   const made = new Map<string, string>()
   const results: ActionResult[] = []
+  const sayActions: string[] = []
+  // Work that did not reach the next agent is still with the one before. So a handoff that fails ends the plan, and
+  // after a start or a message that failed nobody is closed: they may have been the replacement, and the word to it.
+  // ponytail: after those two that goes for whoever would be closed, also one that has nothing to do with it
+  let failed: 'handoff' | 'other' | undefined
+  const left: Action[] = []
   for (const a of actions) {
-    if (a.type === 'say') continue
-    try {
-      results.push(await runAction(a, made))
-    } catch (e: any) {
-      results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
+    if (failed === 'handoff' || (failed && (a.type === 'kill' || a.type === 'deleteTeam'))) {
+      left.push(a)
+      continue
     }
+    if (a.type === 'say') {
+      sayActions.push(a.text)
+      continue
+    }
+    const r = await runAction(a, made).catch((e): ActionResult => ({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` }))
+    results.push(r)
+    if (!r.ok && a.type === 'handoff') failed = 'handoff'
+    else if (!r.ok && (a.type === 'spawn' || a.type === 'send')) failed = 'other'
   }
+  const steps = describeAll(left).join(', ')
+  const rest = steps && `Not done after that: ${steps}`
+  if (rest) results.push({ ok: false, line: rest })
   for (const r of results) if (r.line) thread().add(r.ok ? 'system' : 'error', r.line)
-  const sayActions = actions.flatMap((a) => (a.type === 'say' ? [a.text] : []))
   sayActions.forEach((x) => thread().add('system', x))
   const failures = results.filter((r) => !r.ok)
   const words = [sayText, ...sayActions].filter(Boolean)
   const said = words.length ? [...words, ...results.map((r) => r.note)].filter(Boolean).join(' ') : ''
   const quiet = actions.every((a) => QUIET.includes(a.type))
-  const spoken = failures[0]?.line ?? (said || (quiet ? '' : results[results.length - 1]?.line || 'Done.'))
+  const wrong = failures[0]?.line
+  const spoken = wrong ? (rest ? `${wrong.replace(/\.$/, '')}. ${rest}` : wrong) : said || (quiet ? '' : results[results.length - 1]?.line || 'Done.')
   const caption = failures.length ? failures.map((r) => r.line).join(' · ') : said || results.map((r) => r.line).filter(Boolean).join(' · ')
   if (caption) showReply(caption)
   if (spoken) speak(spoken)

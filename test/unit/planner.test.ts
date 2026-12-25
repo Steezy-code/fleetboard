@@ -1176,3 +1176,58 @@ test('a brief in a model’s plan is asked about, whole, before it goes to an ag
   }
   start()
 })
+
+test('a handoff that comes to nothing ends the plan, and nobody is closed after a start or a message that did', async () => {
+  const off = { type: 'handoff', from: ['Maya'], toAgent: 'claude' }
+  const kill = { type: 'kill', targets: ['Maya'] }
+  const codex = { type: 'spawn', agent: 'codex', count: 1 }
+  const noBrief = () => ipc.handle('cli:run', () => ({ code: 1, text: '' }))
+  const cases: [string, object[], () => void, { gone?: string[]; to?: string[]; ends: string[] }][] = [
+    ['close Maya when the work is handed on', [off, send('Rafa', 'go on'), kill, { type: 'say', text: 'Maya is closed.' }], noBrief,
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: send “go on” → Rafa, close 1 console · Maya'] }],
+    ['delete the backend group when the work is handed on', [{ ...off, from: ['Rafa'] }, { type: 'deleteTeam', team: 'Backend' }], noBrief,
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: delete group Backend and close its 2 consoles'] }],
+    // it is the last step: there is nothing to add
+    ['close web and hand the work on', [{ type: 'kill', targets: ['web'] }, off], noBrief, { gone: ['dev'], ends: ['Closed web', 'Handoff failed: The CLI returned nothing'] }],
+    ['start a codex and tell Rafa, then close Maya', [codex, send('Rafa', 'go on'), kill], () => {},
+      { to: ['c1'], ends: ["Codex isn't installed.", 'Rafa notified: go on', 'Not done after that: close 1 console · Maya'] }],
+    ['tell Rafa to take over, then close Maya', [send('Rafa', 'go on'), kill], () => useApp.getState().removeNodes(['c1']),
+      { ends: ['No console matches rafa.', 'Not done after that: close 1 console · Maya'] }],
+    // one that is closed already is no reason to keep the other
+    ['close web and close Maya', [{ type: 'kill', targets: ['web'] }, kill], () => useApp.getState().removeNodes(['dev']), { gone: ['c0'], ends: ['No console here matches web.', 'Closed Maya'] }]
+  ]
+  for (const [text, actions, meanwhile, { gone = [], to = [], ends }] of cases) {
+    withShells()
+    ipc.handle('pty:kill', () => {})
+    await withBrief(text, actions)
+    assert.ok(prompt(), text)
+    meanwhile()
+    ipc.sent.length = 0
+    await runCommand('confirm', 'typed')
+    assert.deepEqual([closed().filter((id) => id !== 'c1' || gone.includes('c1')), typedTo()], [gone, to], JSON.stringify([text, lines()]))
+    assert.deepEqual(lines().slice(-ends.length), ends, text)
+    // what is said is what went wrong, and what was left for it
+    const wrong = ends.filter((l) => !/^(Closed|Rafa notified)/.test(l))
+    assert.equal(useVoice.getState().reply, wrong.join(' · '), text)
+  }
+
+  // a no to the brief is one as well
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  useApp.setState({ approving: { c1: true } })
+  await withBrief('close Maya when the work is handed on', [{ ...off, to: ['Rafa'] }, kill])
+  const done = runCommand('confirm', 'typed')
+  await settled()
+  asked()[0]!.resolve(false)
+  await done
+  assert.deepEqual([closed(), typedTo(), lines().slice(-2)], [[], [], ['Nothing was handed off.', 'Not done after that: close 1 console · Maya']])
+
+  // and the user's own words
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  ipc.handle('pty:tail', () => 'x')
+  noBrief()
+  await runCommand("hand Maya's work to claude then close Maya", 'typed')
+  await runCommand('confirm', 'typed')
+  assert.deepEqual([closed(), lines().at(-1)], [[], 'Not done after that: close 1 console · Maya'])
+})
