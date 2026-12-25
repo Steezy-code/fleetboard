@@ -102,7 +102,7 @@ test('the app knows which Fleetboard it is, and asks GitHub once whether there i
   await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
 
-/** A board of its own, its consoles shells that say over and over how many rows they have, and count. Also what the window told main. */
+/** A board of its own, its consoles shells that say over and over what size they have, and count. Also what the window told main. */
 async function sizes() {
   const sb = makeSandbox()
   const repo = makeRepo(sb)
@@ -115,11 +115,39 @@ async function sizes() {
     globalThis.typed = []
     ipcMain.on('pty:write', (_e, id, data) => typed.push({ id, data }))
   } 0`)
-  const loop = process.platform === 'win32' ? 'while (1) { "ROWS" + [Console]::WindowHeight + ";" + ++$n; Start-Sleep -Milliseconds 100 }' : 'while :; do echo "ROWS$(stty size | cut -d" " -f1);$((++n))"; sleep 0.1; done'
+  const loop = process.platform === 'win32' ? 'while (1) { "ROWS" + [Console]::WindowHeight + ";" + ++$n + " COLS" + [Console]::WindowWidth; Start-Sleep -Milliseconds 100 }' : 'while :; do echo "ROWS$(stty size | cut -d" " -f1);$((++n)) COLS$(stty size | cut -d" " -f2)"; sleep 0.1; done'
   const said = async (id: string) => [...(await a.invoke<string>('pty:tail', id, 20_000)).matchAll(/ROWS(\d+);/g)].map((m) => Number(m[1]))
+  const saying = async (id: string) => {
+    await a.waitFor(async () => (await said(id)).length > 5, { timeout: 40_000, label: 'the shell says its size' })
+    return id
+  }
   return {
     a,
     said,
+    /** the size its process has, by its own word, and the one its terminal is drawn with */
+    both: async (id: string) => {
+      const [, rows, cols] = [...(await a.invoke<string>('pty:tail', id, 2000)).matchAll(/ROWS(\d+);\d+ COLS(\d+)/g)].at(-1)!.map(Number)
+      const drawn = await a.eval((id) => {
+        const at = (s: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"] ${s}`)!
+        return { rows: at('.xterm-rows').childElementCount, width: at('.xterm-screen').offsetWidth, height: at('.xterm-screen').offsetHeight }
+      }, id)
+      return { process: { cols, rows }, drawn }
+    },
+    /** a console that main starts by itself at 100x30, as src/main/fleet.ts does, and its tile: there from the start, or once it runs */
+    started: async (at: { x: number; y: number; w: number; h: number }, tile: 'at once' | 'later') => {
+      const id = `team-${at.x}-${at.y}`
+      const start = { id, agentId: 'shell', cwd: repo, cols: 100, rows: 30 }
+      if (tile === 'later') {
+        await a.invoke('pty:spawn', start)
+        await a.waitFor(() => a.invoke('pty:buffer', id), { label: 'it runs' })
+      }
+      await a.eval(({ start, at, loop, tile }) => {
+        if (tile === 'at once') void (window as any).fb.invoke('pty:spawn', start)
+        const { agentId, cwd } = start
+        ;(window as any).__fleetboard.useApp.getState().addNode({ id: start.id, type: 'console', ...at, data: { agentId, cwd, name: start.id, launch: 'fresh', createdAt: Date.now(), pendingPrompt: loop } })
+      }, { start, at, loop, tile })
+      return saying(id)
+    },
     told: (id: string) => a.evalMain<{ cols: number; rows: number }[]>(`told.filter((t) => t.id === '${id}').map(({ cols, rows }) => ({ cols, rows }))`),
     /** the count main has last, and the last one that can be seen in the window */
     count: async (id: string) => {
@@ -137,8 +165,7 @@ async function sizes() {
     },
     spawn: async () => {
       const id = await a.eval((loop) => (window as any).__fleetboard.spawnConsoles({ agentId: 'shell', initialPrompt: loop })[0] as string, loop)
-      await a.waitFor(async () => (await said(id)).length > 5, { timeout: 40_000, label: 'the shell says its size' })
-      return id
+      return saying(id)
     },
     /** the tile in view at this zoom, laid out for it, and time for a size to reach the shell */
     zoom: async (id: string, zoom: number) => {
@@ -214,6 +241,40 @@ test('a console made, or given another font size, while too small to read gets i
     assert.equal((await said(id)).at(-1), large.rows)
     await zoom(far, 1)
     assert.deepEqual([(await told(far)).at(-1), (await said(far)).at(-1)], [large, large.rows], 'the one out of view, once it is in view')
+  } finally {
+    await a.close()
+  }
+})
+
+test('a console that main started gets the size of its tile, as soon as that can be read', async () => {
+  const { a, both, spawn, started, zoom } = await sizes()
+  try {
+    const own = await both(await spawn())
+    const at = await a.eval(() => {
+      const { x, y, w, h } = (window as any).__fleetboard.activeWs().nodes[0]
+      return { x, y, w, h }
+    })
+    const { cols, rows } = own.process
+    assert.ok(cols !== 100 && rows !== 30 && rows === own.drawn.rows, JSON.stringify(own))
+    // over the first one, so in view: nothing but the console itself brings the size about
+    for (const tile of ['at once', 'later'] as const) {
+      const id = await started({ ...at, y: at.y + (tile === 'later' ? 40 : 20) }, tile)
+      await settle(1500)
+      assert.deepEqual(await both(id), own, `its tile made ${tile}`)
+    }
+    const far = await started({ ...at, x: at.x + 10_000 }, 'later')
+    await zoom(far, 1)
+    assert.deepEqual(await both(far), own, 'made out of view')
+
+    // a tile that has room for exactly what a terminal starts with: its own size never changes, main has another
+    const cell = { w: own.drawn.width / cols, h: own.drawn.height / rows }
+    await a.eval(() => (window as any).__fleetboard.useApp.getState().setCamera({ x: 0, y: 0, zoom: 0.4 }))
+    const small = await started({ x: at.x, y: at.y + 2000, w: at.w + (80 - cols) * cell.w, h: at.h + (24 - rows) * cell.h }, 'later')
+    await zoom(small, 0.4)
+    assert.deepEqual((await both(small)).process, { cols: 100, rows: 30 }, 'too small to read: as main started it')
+    await zoom(small, 1)
+    const { process, drawn } = await both(small)
+    assert.deepEqual([process, drawn.rows, Math.round(drawn.width / cell.w)], [{ cols: 80, rows: 24 }, 24, 80], 'made too small to read')
   } finally {
     await a.close()
   }

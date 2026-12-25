@@ -50,14 +50,16 @@ export default function ConsoleNode({ node }: Props) {
 /**
  * The terminal, and by its onResize the program in it, gets the size of its box. A box with no height is that of
  * a tile too small to read (zoom-compact), and says nothing about the size: the program keeps the one it has.
+ * Returns whether the box had a size.
  */
 function fitToBox(term: Terminal, fit: FitAddon) {
-  if (!term.element?.parentElement?.clientHeight) return
+  if (!term.element?.parentElement?.clientHeight) return false
   try {
     fit.fit()
   } catch {
     /* not laid out yet, or hidden */
   }
+  return true
 }
 
 export function ConsoleTerminal({ node }: Props) {
@@ -158,11 +160,18 @@ export function ConsoleTerminal({ node }: Props) {
 
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
     const view = host.current!.ownerDocument.defaultView as (Window & typeof globalThis) | null
-    const ro = new (view ?? window).ResizeObserver(() => fitToBox(term, fit))
+    let owed = false
+    const ro = new (view ?? window).ResizeObserver(() => {
+      if (!fitToBox(term, fit) || !owed) return
+      // also when the terminal had this size already, and so its onResize said nothing: main may have another
+      owed = false
+      window.fb.send('pty:resize', node.id, term.cols, term.rows)
+    })
     ro.observe(box)
     // A size is reported once, and none while the tile is out of view. Asked anew, it is reported as soon as the
     // tile is in view, and again when it gets a height.
     fitAgain.current = () => {
+      owed = true
       ro.unobserve(box)
       ro.observe(box)
     }
@@ -184,6 +193,11 @@ export function ConsoleTerminal({ node }: Props) {
       fitAgain.current()
     }
   }, [fontSize])
+  // Main starts consoles too (a team's), at a size of its own, and one that was running already may have had
+  // another tile or window: it gets the size of this one.
+  useEffect(() => {
+    if (live) fitAgain.current()
+  }, [live, node.id])
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = currentTerminalTheme()
   }, [themeKey])
