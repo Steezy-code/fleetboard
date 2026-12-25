@@ -236,6 +236,40 @@
   margin-right: 4px;
 }
 
+/* What Oracle noticed by itself (NoticeCard.tsx). Left of the right rail, under where toasts are, above the map. */
+.notice-card {
+  position: absolute;
+  top: 124px;
+  right: 64px;
+  z-index: 456;
+  width: 320px;
+  padding: 11px 12px 9px 14px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+  animation: rise 0.16s ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font);
+}
+/* the guide to a first team has that corner */
+.app:has(.team-guide) .notice-card {
+  right: 376px;
+}
+/* what others wrote, which is not Oracle's to say */
+.notice-said {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.notice-card .helm-opt-detail {
+  white-space: normal;
+}
+
 /* the Helm toggle in the command bar */
 .command-bar .icon-btn.helm-toggle:not(.on) {
   color: var(--dim);

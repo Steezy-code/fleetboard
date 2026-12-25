@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal, Users } from 'lucide-react'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Users } from 'lucide-react'
 import { request } from '../lib/api'
 import type { JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
@@ -17,6 +17,7 @@ const ICONS: Record<string, typeof Repeat> = {
   fleet: GitMerge,
   team: Users,
   guard: AlertTriangle,
+  notice: Sparkles,
   console: SquareTerminal
 }
 const area = (kind: string) => kind.split('.')[0] ?? ''

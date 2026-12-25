@@ -11,8 +11,11 @@ import { parseSlash } from './slash'
 // Who the bar talks to. As in Claude Code, what you type goes to Claude: the agent whose console is selected,
 // or a new one. Switched to Team it goes to Oracle and the Lead (planner.ts), as speech always does.
 
-/** `once`: what is in the bar now was written for a team (a drafted goal), whatever the setting says. */
-export const useBar = create<{ once: boolean }>(() => ({ once: false }))
+/**
+ * `once`: what is in the bar now was written for a team (a drafted goal), whatever the setting says.
+ * `filled`: there is text in it, so a notice of Oracle's stays out of the way (helm/notice.ts).
+ */
+export const useBar = create<{ once: boolean; filled: boolean }>(() => ({ once: false, filled: false }))
 
 export const toTeam = () => useBar.getState().once || useApp.getState().settings.barTo === 'team'
 export function useToTeam(): boolean {

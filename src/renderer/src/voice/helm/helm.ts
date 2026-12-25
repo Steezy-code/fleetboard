@@ -343,7 +343,7 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
  * person in between: a shell or command console (it runs the line), or an agent that approves its
  * own prompts. Those are asked about with the text in full, whatever the card said.
  */
-async function mayRunIn(actions: Action[]): Promise<boolean> {
+export async function mayRunIn(actions: Action[]): Promise<boolean> {
   // every console with what it would be sent: a plan that sends two different things to two consoles
   // used to show only the first text, under both names
   const risky = new Map<string, string[]>()

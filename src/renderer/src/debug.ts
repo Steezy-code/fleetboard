@@ -22,6 +22,7 @@ import { useCi, applyCiStatus, ciItems, fixCi } from './workbench/ciStore'
 import { useFeedback, applyFeedback, routeFeedback } from './workbench/prFeedback'
 import { boardContext } from './voice/helm/context'
 import { askHelm, coerceResult } from './voice/helm/helm'
+import { look } from './voice/helm/notice'
 import { figureItems, figureToExcalidraw, figureToPngBase64, figureToSvg } from './studios/diagrams/export'
 import { NODE_DEFS } from './nodes/registry'
 import { PANELS, DRAWERS } from './panels/registry'
@@ -56,7 +57,8 @@ if ((window as any).fb?.devtools === true) {
     PANELS,
     DRAWERS,
     ci: { useCi, applyCiStatus, ciItems, fixCi, useFeedback, applyFeedback, routeFeedback },
-    helm: { boardContext, askHelm, coerceResult },
+    // look: what Oracle does every half minute to see whether there is something to point out
+    helm: { boardContext, askHelm, coerceResult, look },
     exportHelpers: { markdownToHtmlDocument, figureItems, figureToSvg, figureToPngBase64, figureToExcalidraw }
   }
 }

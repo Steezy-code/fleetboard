@@ -407,6 +407,12 @@ async function soloFlow(prompt) {
       transcript(`  ⎿  ${ok ? 'Done' : 'User rejected'}`)
     }
   }
+  // line by line, and then nothing for a while: an agent that goes round in circles
+  for (const line of rule?.prints ?? []) {
+    transcript(line)
+    await sleep(500)
+  }
+  if (rule?.prints) await sleep(rule.stuckMs ?? 0)
   if (rule?.write) for (const [f, c] of Object.entries(rule.write)) await writeFile(f, c)
   transcript(`● ${rule?.reply ?? `Done: ${prompt.slice(0, 60)}`}`)
 }

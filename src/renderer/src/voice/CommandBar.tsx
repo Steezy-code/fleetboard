@@ -221,6 +221,11 @@ export function CommandInput({
     if (autoFocus) input.current?.focus()
   }, [autoFocus])
 
+  const filled = !!text
+  useEffect(() => {
+    if (primary) useBar.setState({ filled })
+  }, [primary, filled])
+
   // Helm "Edit": the goal / message comes back here to be changed
   const draftN = useHelm((s) => (primary ? (s.draft?.n ?? 0) : 0))
   useEffect(() => {

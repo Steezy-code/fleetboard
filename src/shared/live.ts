@@ -73,7 +73,12 @@ export interface LiveDiff {
   add: number
   del: number
   at: number
+  /** which files (absent in one saved before this was kept): two workers on the same one is worth saying */
+  paths?: string[]
 }
+
+/** ponytail: the first so many files of a worker's; beyond them two on the same file go unseen. */
+const MAX_PATHS = 200
 
 /**
  * `git diff --numstat` → lines added / removed per file. A binary file says "-": it is a changed file
@@ -102,10 +107,10 @@ export function liveDiff(numstatOut: string, untracked: { path: string; lines: n
     paths.add(u.path)
     add += u.lines
   }
-  return { files: paths.size, add, del, at }
+  return { files: paths.size, add, del, at, paths: [...paths].slice(0, MAX_PATHS) }
 }
 
-export const sameDiff = (a: LiveDiff | undefined, b: LiveDiff | undefined) => !!a && !!b && a.files === b.files && a.add === b.add && a.del === b.del
+export const sameDiff = (a: LiveDiff | undefined, b: LiveDiff | undefined) => !!a && !!b && a.files === b.files && a.add === b.add && a.del === b.del && a.paths?.join('\n') === b.paths?.join('\n')
 
 /** "3 files +40 −2"; '' when nothing has changed yet. */
 export const diffLabel = (d: LiveDiff | undefined) => (d?.files ? `${d.files} file${d.files === 1 ? '' : 's'} +${d.add} −${d.del}` : '')

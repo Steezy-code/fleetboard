@@ -328,6 +328,8 @@ export interface Settings {
   showMinimap: boolean
   /** Helm: the command bar reads the whole board and suggests the best route (playbook, team, message, actions) */
   helm: boolean
+  /** Oracle points things out without being asked (voice/helm/notice.ts) */
+  oracleSpeaksFirst: boolean
   names: string[]
   customAgents: AgentDef[]
   /** app theme id (src/shared/themes.ts) */
@@ -351,6 +353,7 @@ export const DEFAULT_SETTINGS: Settings = {
   navigation: 'cad',
   showMinimap: true,
   helm: true,
+  oracleSpeaksFirst: true,
   names: [
     'Maya', 'Rafa', 'Iris', 'Zoe', 'Leo', 'Nova', 'Kai', 'Otto', 'Ada', 'Bex', 'Cy', 'Pip', 'Dax', 'Ren', 'Juno',
     'Milo', 'Ivy', 'Eli', 'Sol', 'Tess', 'Finn', 'Lux', 'Wren', 'Ash'
