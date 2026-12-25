@@ -387,7 +387,7 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   // program for git to run is left alone below. Nor does git fetch by itself what a partial clone lacks, as it would
   // for a status: only the fetch the user asked for uses the network, and that one may need such an object.
   const g = (args: string[], timeout?: number) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS, env: args[0] === 'fetch' ? {} : { GIT_NO_LAZY_FETCH: '1' } })
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS, env: args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: 'file:git:http:https:ssh' } : { GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),

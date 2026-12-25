@@ -143,6 +143,8 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
  * an opt-in fetch) could run. core.fsmonitor and log.showSignature are switched off for every call
  * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
  * The part in the middle of a key may be empty and may hold any character, a line separator too.
+ * An address can name one as well: for foo::x git runs git-remote-foo, or the repository's alias of that name. So the
+ * sweep's fetch allows only the kinds of address that are git's own (GIT_ALLOW_PROTOCOL).
  *
  * ponytail: a list of what is known to be dangerous, and it has missed some before. A new git (or git-lfs) can add a
  * key that is not in it, as 2.54 did with hook.<name>.command. After an upgrade, look through `git help config` for
@@ -151,11 +153,13 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
 const NAMES_A_PROGRAM = /^(filter\..*\.(clean|smudge|process)|hook\..*\.command|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path|standalonetransferagent)|credential\.(.*\.)?helper|core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|remote\..*\.(uploadpack|receivepack|vcs)|protocol\.(.*\.)?allow|uploadpack\.packobjectshook|gc\.recentobjectshook)$/is
 
 /**
- * Filters a repository may name without being suspect: tools the user installed for exactly this. The whole command
- * counts, as a shell runs it: nothing may come after the tool. Not "git crypt": where git-crypt is not installed, git
- * takes that for an alias, and the repository can name one.
+ * Filters a repository may name without being suspect: tools the user installed for exactly this, told to do what the
+ * key is for. git-lfs has other commands that run a program, send a request or write to the repository, and so does
+ * filter-process where git hands it a file of the repository as if git were speaking. The whole command counts, as a
+ * shell runs it: nothing may come after the tool. Not "git crypt": where git-crypt is not installed, git takes that for
+ * an alias, and the repository can name one.
  */
-const KNOWN_FILTER = /^"?git-(lfs|crypt)"?( [\w%./=-]+)*$/i
+const KNOWN_FILTER = /^((clean|smudge) "?git-(lfs|crypt)"? \2|process "?git-lfs"? filter-process)( [\w%./=-]+)*$/i
 
 /** Whether git could find a repository from this folder: here or in one above it, a bare one too. What cannot be looked at may be one. */
 function mayBeRepo(cwd: string): boolean {
@@ -214,7 +218,7 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
     const key = nl < 0 ? entry : entry.slice(0, nl)
     const value = nl < 0 ? '' : entry.slice(nl + 1)
     if (!key || !value.trim() || !NAMES_A_PROGRAM.test(key)) continue
-    if (/^filter\./i.test(key) && KNOWN_FILTER.test(value.trim())) continue
+    if (/^filter\./i.test(key) && KNOWN_FILTER.test(`${key.slice(key.lastIndexOf('.') + 1)} ${value.trim()}`)) continue
     found.add(key)
   }
   return [...found]

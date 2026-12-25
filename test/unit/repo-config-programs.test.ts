@@ -39,6 +39,33 @@ test('a plain repo, or one with the usual tools, names nothing to refuse', async
   assert.deepEqual(await programsInRepoConfig(usual), [])
 })
 
+test('git-lfs and git-crypt may do what the key is for, and nothing else', async () => {
+  const named = (key: string, value: string) => programsInRepoConfig(repo([[key, value]]))
+  for (const [key, value] of [
+    ['filter.lfs.clean', 'git-lfs clean -- %f'],
+    ['filter.lfs.smudge', 'git-lfs smudge --skip -- %f'],
+    ['filter.lfs.process', 'git-lfs filter-process --skip'],
+    ['filter.git-crypt-k.clean', '"git-crypt" clean --key-name=k'],
+    ['filter.git-crypt-k.smudge', '"git-crypt" smudge --key-name=k']
+  ] as const) assert.deepEqual(await named(key, value), [], value)
+  for (const [key, value] of [
+    // runs what it is told to
+    ['filter.x.clean', 'git-lfs merge-driver --ancestor=f --current=f --other=f --output=f --program=./p.sh'],
+    // sends a request to lfs.url. The second does when the file holds what git would say to it
+    ['filter.x.clean', 'git-lfs smudge'],
+    ['filter.x.clean', 'git-lfs filter-process'],
+    // writes to the repository
+    ['filter.x.clean', 'git-lfs track x'],
+    ['filter.x.clean', 'git-lfs uninstall --local'],
+    // runs git status, and so itself, without an end: never to be run here
+    ['filter.x.clean', 'git-lfs migrate import'],
+    ['filter.x.process', 'git-lfs clean'],
+    ['filter.x.process', 'git-crypt filter-process'],
+    ['filter.x.smudge', 'git-lfs clean'],
+    ['filter.x.clean', 'git-lfs']
+  ] as const) assert.deepEqual(await named(key, value), [key], value)
+})
+
 test('a filter, credential helper, ssh command or protocol override of the repo’s own is reported', async () => {
   const d = repo([
     ['filter.x.clean', 'some-program'],
@@ -196,12 +223,17 @@ function origin(d: string, url?: string) {
   run(d, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
 }
 
-// each of these ran in the sweep: the alias where git-crypt is not installed, the extension where git-lfs is, and the
-// hook with git 2.54 and later
+// each of these ran in the sweep: the alias where git-crypt is not installed, the merge driver and the extension where
+// git-lfs is, and the hook with git 2.54 and later
 for (const [what, key, make, fetch] of [
   ['behind the name of a tool that is let through', 'filter.lfs.process', (d) => {
     dirty(d, 'lfs')
     run(d, 'config', 'filter.lfs.process', `git-lfs version; ${MARK}`)
+  }],
+  ['that such a tool is told to run', 'filter.x.clean', (d) => {
+    dirty(d, 'x')
+    fs.writeFileSync(path.join(d, 'p.sh'), `#!/bin/sh\n${MARK}\n`, { mode: 0o755 })
+    run(d, 'config', 'filter.x.clean', 'git-lfs merge-driver --ancestor=f --current=f --other=f --output=f --program=./p.sh')
   }],
   ['in an alias with the name of such a tool', 'filter.x.clean', (d) => {
     dirty(d, 'x')
@@ -241,6 +273,31 @@ for (const [what, key, make, fetch] of [
     assert.equal(ran, false, 'it ran')
     assert.match(repo.error!, /^its git config names programs for git to run/)
     assert.ok(repo.error!.includes(key), repo.error!)
+  })
+
+// git looks for a program git-remote-foo for these, and takes an alias of that name where there is none
+for (const [what, make] of [
+  ['foo::x', (d) => origin(d, 'foo::x')],
+  ['foo://x/y', (d) => origin(d, 'foo://x/y')],
+  ['one that is rewritten to it', (d) => {
+    origin(d, 'x:y')
+    run(d, 'config', 'url.foo::.insteadOf', 'x:')
+  }],
+  ['one in a file of its own', (d) => {
+    run(d, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+    fs.mkdirSync(path.join(d, '.git', 'remotes'))
+    fs.writeFileSync(path.join(d, '.git', 'remotes', 'origin'), 'URL: foo::x\n')
+  }]
+] as [string, (d: string) => void][])
+  test(`a fetch runs no alias for an address of an unknown kind: ${what}`, async () => {
+    const { ran, repo } = await sweepOf((d) => {
+      dirty(d)
+      make(d)
+      // git adds words of its own behind it
+      run(d, 'config', 'alias.remote-foo', `!${MARK}; :`)
+    }, true)
+    assert.equal(ran, false, 'it ran')
+    assert.deepEqual([repo.error, repo.fetched, !!repo.fetchError], [undefined, false, true])
   })
 
 test('nor one that a submodule names, whose own config nobody has read', async () => {
