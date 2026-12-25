@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { pauseNotes, type Doubt, type StopState } from '@shared/stop'
 import { errorText, on, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
-import { consoleNames, pauseAll } from './consoles'
+import { closing, consoleNames, pauseAll } from './consoles'
 
 const NO_STOP: StopState = { paused: [], failed: [], pausing: false }
 
@@ -39,7 +39,8 @@ export function panicLabel(stop: ReturnType<typeof usePanic.getState>, app: Pick
   // one that failed and was then paused on its own tile is no longer running
   const failed = stop.failed.filter(runs)
   if (!stop.paused.length && !failed.length) return null
-  const board = allConsoles().map((c) => c.id)
+  // and what was closed, until it has ended: it has no tile, but "All paused" is a promise about it too
+  const board = [...new Set([...allConsoles().map((c) => c.id), ...closing, ...stop.paused])]
   // started since, or resumed on its own tile
   const running = board.filter((id) => runs(id) && !failed.includes(id)).length
   // one the user paused before the stop is not the stop's, but if it is not wholly paused nor is the board

@@ -559,8 +559,12 @@ function deliverTick() {
 
 // ---------------------------------------------------------------- consoles
 
-/** Ask the board to add a node for a new team console, then start its process. */
-async function startConsole(s: FleetState, m: FleetMember) {
+/**
+ * Ask the board to add a node for a new team console, then start its process. Closed (by the user, on its
+ * tile) or dismissed before it had one, or the app quit: someone asked for that, so there is nothing to
+ * report, and nobody to brief.
+ */
+async function startConsole(s: FleetState, m: FleetMember): Promise<'started' | 'closed' | 'dismissed'> {
   // asked for just before a panic stop froze its Lead: the stop did not see it, so it must not start now
   if (m.leadId && stopState(s.projectId).paused.includes(m.leadId)) throw new Error('the board was paused before it had started. Its Lead can start it again after Resume.')
   // before the board can mount the node and start it: this is a first start, not a restart
@@ -575,7 +579,24 @@ async function startConsole(s: FleetState, m: FleetMember) {
     m.name = named.name
     changed(s)
   }
-  await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
+  const closed = () => m.status === 'closed'
+  if (closed()) return 'dismissed'
+  if (await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })) return 'started'
+  // not at a quit: it is still in its team at the next launch
+  if (closed() || ctx.ptys.disposing) return 'dismissed'
+  // its tile was closed: it never ran, so no exit follows to say it is gone, and it would keep its place
+  await dismissUnstarted(s, m)
+  return 'closed'
+}
+
+/**
+ * Dismiss a member that never ran. Its branch goes too when it holds nothing but what it was made from: left
+ * behind, it would stop the next start under that name. `branch -d` cannot tell, since it asks about the user's
+ * checkout, which a Lead that has merged is ahead of.
+ */
+async function dismissUnstarted(s: FleetState, m: FleetMember) {
+  const from = m.leadId ? s.members[m.leadId]?.branch : m.base
+  await dismiss(s, m, (await containedIn(s.projectPath, m.branch, from)) ? 'force' : 'keep')
 }
 
 /** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
@@ -663,10 +684,10 @@ export async function startLead(opts: StartLeadRequest): Promise<FleetMember> {
   delete s.check
   changed(s)
   try {
-    await startConsole(s, m)
+    if ((await startConsole(s, m)) !== 'started') return m
   } catch (e) {
     // no Lead without a console: its worktree goes, and the user is told why (the renderer shows the error)
-    await dismiss(s, m, 'merged')
+    await dismissUnstarted(s, m)
     changed(s)
     throw e
   }
@@ -1006,15 +1027,27 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         ref.owner = id
         stampTask(ref, 'doing', Date.now())
       }
+      // it never ran, so nobody has begun its task: that is anyone's to take up, unless it has been given on meanwhile
+      const free = () => {
+        if (ref?.owner !== id) return
+        ref.status = 'todo'
+        delete ref.owner
+        delete ref.startedAt
+      }
       const unlinked = !reviewer && !ref && s.tasks.some((t) => !t.owner && t.status === 'todo')
       changed(s)
       try {
-        await startConsole(s, w)
+        const start = await startConsole(s, w)
+        if (start !== 'started') {
+          if (w.status === 'closed') free()
+          changed(s)
+          return fail(start === 'closed' ? `The user closed ${w.name} before it had started. Ask before you start it again.` : `${w.name} was closed before it had started.`)
+        }
       } catch (e: any) {
         // its CLI could not start (not installed, a bad path): a member left "working" with no console
         // held a worker slot and its worktree for good, and nothing would ever report for it
-        if (ref) delete ref.owner
-        await dismiss(s, w, 'merged')
+        free()
+        await dismissUnstarted(s, w)
         changed(s)
         const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`
         trouble(s, why)
@@ -1384,6 +1417,14 @@ function memberExited(id: string, code: number | undefined, appClosing: boolean)
   if (t) stampTask(t, 'blocked', Date.now())
   const work = m.role === 'worker' && m.branch ? ` Anything it changed is uncommitted in its worktree (branch ${m.branch}).` : ''
   post(s, { from: m.id, to: lead.id, kind: 'report', text: `(blocked) ${m.name}'s console exited${how} before it reported.${work} Start a new ${m.role} if the task still needs doing.` })
+}
+
+/**
+ * A console closed while it was starting: it never ran, so no exit follows. For a member that was starting
+ * again its Lead is told as if it had ended, or it would keep its place. A first start is startConsole's.
+ */
+export function startCancelled(id: string) {
+  if (!startedThisRun.has(id)) memberExited(id, undefined, false)
 }
 
 export async function register(c: MainContext) {

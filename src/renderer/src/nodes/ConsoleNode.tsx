@@ -220,7 +220,7 @@ export function ConsoleTerminal({ node }: Props) {
     setPhase('running')
     if (resume) term.write('\x1b[38;2;255;106;69m⟳ Restoring console, picking up the last conversation…\x1b[0m\r\n')
     try {
-      await startConsole(node, term.cols, term.rows, resume)
+      if (!(await startConsole(node, term.cols, term.rows, resume))) return setPhase('exited')
       // From now on a reopened board asks before resuming.
       useApp.getState().updateNodeData(node.id, { launch: 'ask', forkFrom: undefined })
     } catch (e) {

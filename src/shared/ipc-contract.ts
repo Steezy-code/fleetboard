@@ -15,7 +15,8 @@ export interface IpcContract {
   'store:loadProject': { args: [id: string]; result: Project | null }
   /** how long the save held main, in ms */
   'store:saveProject': { args: [project: Project]; result: number }
-  'pty:spawn': { args: [request: PtySpawnRequest]; result: PtyInfo }
+  /** null: closed before it had started */
+  'pty:spawn': { args: [request: PtySpawnRequest]; result: PtyInfo | null }
   'pty:list': { args: []; result: PtyInfo[] }
   'pty:info': { args: [id: string]; result: PtyInfo | null }
   'pty:buffer': { args: [id: string]; result: string | null }

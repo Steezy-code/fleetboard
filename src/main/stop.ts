@@ -55,7 +55,8 @@ async function pauseStarted(ctx: MainContext, s: Stop, id: string): Promise<Free
  */
 export async function stopBoard(ctx: MainContext, projectId: string, known: string[] = []): Promise<PauseResult> {
   const board = new Set([...boardConsoles(projectId), ...known])
-  const there = ctx.ptys.list().filter((i) => board.has(i.id))
+  // one that was closed works on until its turn to be ended comes, and ends as well when it is frozen
+  const there = ctx.ptys.list().filter((i) => board.has(i.id) || i.ending)
   const starting = ctx.ptys.startingIds().filter((id) => board.has(id))
   const running = there.map((i) => i.id)
   const ids = [...running, ...starting]

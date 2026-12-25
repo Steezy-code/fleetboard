@@ -6,7 +6,7 @@ import { on, request } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { clearGate, draftCharter, gateCharter } from '../fleet/charter'
-import { CONSOLE_H, CONSOLE_W } from './consoles'
+import { CONSOLE_H, CONSOLE_W, closing } from './consoles'
 
 // Board side of lead/worker teams: mirrors the fleet state from the main process, places team
 // consoles on the board, and routes the user's goals to the lead.
@@ -82,7 +82,8 @@ export async function sendGoal(goal: string, charter?: Charter) {
   app.toast('Starting a Lead for this goal…')
   const { followUpTo: _gone, ...asNewTeam } = confirmed
   const m = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, charter: asNewTeam })
-  return m
+  // the user closed its tile before it had started: there is no Lead to speak of
+  return m.status === 'closed' ? undefined : m
 }
 
 /** Find the workspace holding a node (team consoles may live in a background workspace). */
@@ -196,7 +197,10 @@ export function wireFleet() {
     request('fleet:ack', reqId, { name })
   })
 
-  on('fleet:removeConsoles', (ids: string[]) => removeEverywhere(ids))
+  on('fleet:removeConsoles', (ids: string[]) => {
+    for (const id of ids) closing.add(id)
+    removeEverywhere(ids)
+  })
 
   // Show the lead's plan next to it the first time it makes one.
   on('fleet:plan', ({ leadId }: { leadId: string }) => {

@@ -59,6 +59,8 @@ interface Session {
   frozen?: Promise<Freeze>
   /** set once that is known and it is less than a whole freeze */
   doubt?: Doubt
+  /** asked to end (kill), and perhaps waiting for its turn; not once that is known to have failed */
+  ending?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
 }
@@ -102,6 +104,31 @@ export function releaseReader(proc: pty.IPty) {
 }
 
 /**
+ * Windows: whether a console's program has ended. onExit says so a second later, and all that while its number
+ * can be another program's. node-pty knows by its own handle, which no other program can come by; asking
+ * Windows about the number would find whoever has it now. A node-pty made differently counts as running, as
+ * it did before (test/unit/pty-close-many.test.ts then says so).
+ *
+ * The inner field, not `exitCode`: before Windows build 18309 node-pty uses winpty, and there `exitCode` does ask
+ * Windows about the number, and gets 259 for whatever runs. The field is never set there, so every console counts
+ * as running, and taskkill is sent for it.
+ */
+export const programEnded = (proc: pty.IPty) => (proc as { _agent?: { _exitCode?: number } | null })._agent?._exitCode !== undefined
+
+/**
+ * Windows: whether no program has this console's number. For where programEnded cannot say (winpty): another
+ * program can have come by the number, so a no is not certain. One that may not be touched does have it (EPERM).
+ */
+const numberFree = (proc: pty.IPty) => {
+  try {
+    process.kill(proc.pid, 0)
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+  return false
+}
+
+/**
  * Whether there is no folder at this path, links followed. A slow drive is waited for, and only a plain "not
  * there" counts: what cannot be looked at (no permission, a share that does not answer) is left to the start.
  */
@@ -113,8 +140,19 @@ export async function folderGone(dir: string): Promise<boolean> {
   }
 }
 
+/**
+ * Windows: the longest the end of one console holds up the next (PtyManager.kill). Ending one takes about 0.3 s,
+ * 0.5 s on a busy machine and now and then more: then two run at once, but still begun this far apart.
+ */
+const END_APART_MS = 500
+
+/** Windows: how long after a taskkill that failed a console must still run to count as one that could not be ended (notEnded). */
+const STILL_RUNS_MS = 2000
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
+/** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
+type Starting = { cwd: string; cancelled: boolean; done: Promise<PtyInfo | null> }
 
 /** Text the board types, and only text: a carriage return, Ctrl-C or an escape inside it would act as a key. */
 export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
@@ -122,11 +160,13 @@ export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replac
 export class PtyManager {
   private sessions = new Map<string, Session>()
   /** starts in flight, by console id (spawn) */
-  private starting = new Map<string, { cwd: string; done: Promise<PtyInfo> }>()
+  private starting = new Map<string, Starting>()
   private exitListeners = new Set<ExitListener>()
   private spawnListeners = new Set<SpawnListener>()
-  /** the app is quitting: consoles exit because of that, not on their own */
-  private disposing = false
+  /** the app is quitting: consoles exit because of that, not on their own, and none starts any more */
+  disposing = false
+  /** Windows: until the last console asked to end has been, or has had its time (kill) */
+  private ending = Promise.resolve()
   private tick: NodeJS.Timeout
   /** the consoles running, on disk: the next launch ends what a crash of this one leaves running */
   private record = new RunRecord()
@@ -154,30 +194,38 @@ export class PtyManager {
    * (the tile remounting while a board reopens) started a second process under the same id. The first
    * was then tracked nowhere — not ended by close or quit, not in the orphan record — and kept
    * working, and spending, after the app was gone. So a start in flight is shared.
+   *
+   * Null: it was closed, or the app quit, before it had a process. That was asked for, so it is no error.
    */
-  spawn(req: PtySpawnRequest): Promise<PtyInfo> {
+  spawn(req: PtySpawnRequest): Promise<PtyInfo | null> {
     const existing = this.sessions.get(req.id)
     if (existing) return Promise.resolve(this.info(existing))
     const pending = this.starting.get(req.id)
     if (pending) return pending.done
-    const done = this.start(req).finally(() => {
-      if (this.starting.get(req.id)?.done === done) this.starting.delete(req.id)
+    const own = { cwd: req.cwd, cancelled: false } as Starting
+    this.starting.set(req.id, own)
+    own.done = this.start(req, own).finally(() => {
+      if (this.starting.get(req.id) === own) this.starting.delete(req.id)
     })
-    this.starting.set(req.id, { cwd: req.cwd, done })
-    return done
+    return own.done
   }
 
-  private async start(req: PtySpawnRequest): Promise<PtyInfo> {
-    // Windows would say "Cannot create process, error code: 267"; elsewhere the console would open and end at once
-    if (await folderGone(req.cwd))
-      throw new Error(`The folder ${req.cwd} could not be found. It may have been moved, renamed or deleted, or its drive may not be connected. Once it is back, start this console again.`)
-
+  private async start(req: PtySpawnRequest, own: Starting): Promise<PtyInfo | null> {
+    const gone = await folderGone(req.cwd)
     const settings = this.settings()
     const agent = agentById(req.agentId, settings.customAgents)
     // the hook token only where Claude Code's hooks use it: any other process holding it could report for this console
     const hooked = agent?.id === 'claude' && !req.command
     const env = { ...(await loginEnv()), ...(hooked ? hookEnv(req.id) : {}), ...profileEnv(req.agentId, req.profileId) }
     env.FB_CONSOLE_ID = req.id
+    const cli = req.command || !agent || agent.id === 'shell' ? null : await which(agent.bin)
+
+    // Nothing from here to the process waits, so this is the one place to look: a wait added below needs it
+    // after it. Before anything is written for the console too, which a team member's dismissal has cleared.
+    if (own.cancelled || this.disposing) return null
+    // Windows would say "Cannot create process, error code: 267"; elsewhere the console would open and end at once
+    if (gone)
+      throw new Error(`The folder ${req.cwd} could not be found. It may have been moved, renamed or deleted, or its drive may not be connected. Once it is back, start this console again.`)
 
     let file: string
     let args: string[] = []
@@ -193,10 +241,9 @@ export class PtyManager {
       file = shellPath()
       args = shellArgs(file)
     } else {
-      const found = await which(agent.bin)
       // say what is wrong and how to fix it, rather than "execvp(3) failed: No such file or directory"
-      if (!found) throw new Error(`${agent.name} is not installed: "${agent.bin}" was not found on your PATH.${agent.install ? ` Install it with: ${agent.install}` : agent.homepage ? ` See ${agent.homepage}` : ''}`)
-      file = found
+      if (!cli) throw new Error(`${agent.name} is not installed: "${agent.bin}" was not found on your PATH.${agent.install ? ` Install it with: ${agent.install}` : agent.homepage ? ` See ${agent.homepage}` : ''}`)
+      file = cli
       args = [...(agent.args ?? [])]
       if (agent.session) {
         // this console's own conversation: resume it if the CLI saved it, else start it under its id
@@ -341,7 +388,7 @@ export class PtyManager {
   }
 
   private info(s: Session): PtyInfo {
-    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt }
+    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt, ending: s.ending }
   }
 
   write(id: string, data: string) {
@@ -371,25 +418,54 @@ export class PtyManager {
   /** Close a console and wait until its processes have ended (at most the SIGKILL fallback, ~2.5 s). */
   stop(id: string): Promise<void> {
     const s = this.sessions.get(id)
-    if (!s) return Promise.resolve()
-    const gone = new Promise<void>((resolve) => {
+    if (!s) return Promise.resolve(this.kill(id))
+    return new Promise<void>((resolve) => {
       const off = this.onExit((exited) => {
         if (exited === id && this.sessions.get(id) !== s) (off(), resolve())
       })
-      // whatever happens, not for ever
-      setTimeout(() => (off(), resolve()), 4000).unref?.()
+      this.kill(id)
+      // whatever happens, not for ever: from when it was ended, which others closed before it can hold up
+      void this.ending.then(() => setTimeout(() => (off(), resolve()), 4000).unref?.())
     })
-    this.kill(id)
-    return gone
   }
 
   kill(id: string) {
     const s = this.sessions.get(id)
-    if (!s) return
+    if (!s) {
+      // still starting: this start ends without a process, and the next under the same id is one of its own
+      const own = this.starting.get(id)
+      if (own) (own.cancelled = true), this.starting.delete(id)
+      return
+    }
+    // asked once is enough: its number may be free by now, and then another's
+    if (s.ending) return
+    s.ending = true
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
       // a paused console needs no thaw first
-      killGroup(s.proc.pid)
+      //
+      // One after another. node-pty (read in 1.1.0) forgets each console on a thread of its own, from one list
+      // without a lock, and two that end within some millionths of a second can crash the app, with every agent
+      // on every board. The tile is gone at once either way; the last of ten ends after 2 s instead of
+      // 0.5, on a busy machine 5 instead of 1.
+      // ponytail: consoles that end by themselves at the same moment are still exposed. Only a node-pty with a
+      // lock closes that (1.2.0, in beta), and then this can go.
+      this.ending = this.ending
+        .then(() => {
+          // the app is quitting, which ends them all, or it ended by itself while it waited
+          if (this.disposing || this.sessions.get(id) !== s || programEnded(s.proc)) return
+          // ponytail: it can still end, and its number go to another, before taskkill has started and looked it
+          // up, 0.2 to 0.7 s. Only a kill by handle closes that, which neither Node nor node-pty offers.
+          return new Promise<void>((next) => {
+            killTree(s.proc.pid, 'SIGKILL', (failed) => {
+              if (failed) this.notEnded(s)
+              next()
+            })
+            setTimeout(next, END_APART_MS)
+          })
+        })
+        // one that goes wrong must not keep every later one from its turn
+        .catch(() => this.notEnded(s))
       return
     }
     // a stopped process cannot act on a hangup until it runs again
@@ -401,6 +477,23 @@ export class PtyManager {
     setTimeout(() => {
       if (s.agentGroup || this.sessions.get(id) === s) killGroup(s.proc.pid)
     }, 2500)
+  }
+
+  /**
+   * Windows: taskkill failed. The console can have ended all the same, with only a child refused, or by itself
+   * just before, and node-pty may not have told yet. The exit code does not say which (128 is "not found", but
+   * also two that were refused), so node-pty and Windows are asked a moment later. One that does run on is not
+   * closed: Close tries again, a quit asks about it, and the user hears of it, since its tile is usually gone.
+   *
+   * Nothing is promised: whatever refuses taskkill refuses the one at quit too, and can refuse the pause.
+   */
+  private notEnded(s: Session) {
+    setTimeout(() => {
+      if (this.disposing || this.sessions.get(s.id) !== s || programEnded(s.proc) || numberFree(s.proc)) return
+      s.ending = false
+      const name = agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId
+      this.emit('app:notice', `A console (${name}) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.`)
+    }, STILL_RUNS_MS)
   }
 
   private signal(s: Session, sig: NodeJS.Signals) {
@@ -806,7 +899,7 @@ export class PtyManager {
     const live = [...this.sessions.values()]
     if (IS_WIN) {
       // the window is going: end every console's tree before it does
-      for (const s of live) killTreeSync(s.proc.pid)
+      for (const s of live) if (!programEnded(s.proc)) killTreeSync(s.proc.pid)
       return letAllGo()
     }
     for (const s of live) wake(s.tree)
@@ -822,5 +915,10 @@ export class PtyManager {
 
   get size() {
     return this.sessions.size
+  }
+
+  /** How many a quit would take from the user: not what they closed, which only waits for its turn to be ended. */
+  get open() {
+    return [...this.sessions.values()].filter((s) => !s.ending).length
   }
 }

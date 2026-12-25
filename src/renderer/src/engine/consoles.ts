@@ -38,6 +38,7 @@ export function wireConsoleEvents() {
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
+    closing.delete(id)
     app().setLive(id, false)
     app().setStatus(id, 'exited')
   })
@@ -203,9 +204,11 @@ export function sweepSoloWorktrees() {
   })
 }
 
-/** Build the PTY spawn request for a console node and start it. */
+/** Build the PTY spawn request for a console node and start it. Null: it was closed before it had started. */
 export async function startConsole(node: BoardNode<ConsoleData>, cols: number, rows: number, resume = false) {
   const app = useApp.getState()
+  // closed once, and brought back by Undo: it counts by its tile again, on its own board only
+  closing.delete(node.id)
   const info = await request('pty:spawn', {
     id: node.id,
     agentId: node.data.agentId,
@@ -224,6 +227,9 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
     extraArgs: node.data.extraArgs,
     command: node.data.command
   })
+  if (!info) return null
+  // main still had the old one, which ends when its turn comes
+  if (info.ending) closing.add(node.id)
   app.setLive(node.id, true, info.autoApproves)
   app.setStatus(node.id, info.status)
   return info
@@ -263,6 +269,14 @@ export function dropFiles(id: string, files: File[]) {
   if (paths.length) window.fb.send('pty:paste', id, `${paths.join(' ')} `, false)
 }
 
+/**
+ * Closed, and perhaps still running: main ends them one after another, and now and then one cannot be ended.
+ * They have no tile, so the panic stop and its bar (panic.ts) go by this.
+ * ponytail: lost when the window reloads. Main still knows the ones that wait to be ended, but one that could
+ * not be ended is then neither stopped nor counted. A quit asks about it and tries again.
+ */
+export const closing = new Set<string>()
+
 export const isLive = (id: string) => !!useApp.getState().live[id]
 
 export async function killConsoles(ids: string[], { confirm = true, remove = true } = {}) {
@@ -278,7 +292,9 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
     })
     if (!ok) return false
   }
-  await Promise.all(liveIds.map((id) => request('pty:kill', id)))
+  for (const id of ids) closing.add(id)
+  // all of them: one still starting is not live yet, and closing it keeps it from starting
+  await Promise.all(ids.map((id) => request('pty:kill', id)))
   if (remove) app.removeNodes(ids)
   return true
 }
@@ -318,7 +334,8 @@ export async function pauseAll(): Promise<PauseResult> {
   stops++
   const project = useApp.getState().project
   if (!project) return NOTHING_PAUSED
-  return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
+  // one that was closed and could not be ended has no tile, and main does not call it closed any more
+  return request('stop:pauseAll', project.id, [...allConsoles().map((c) => c.id), ...closing])
 }
 
 /** Plain-text tail of a console's output. */

@@ -286,6 +286,8 @@ export interface PtyInfo {
   autoApproves: boolean
   /** paused, but only in part or not for sure */
   doubt?: import('./stop').Doubt
+  /** closed, and still running until its turn to be ended comes: no tile shows it any more */
+  ending?: boolean
 }
 
 export interface Settings {

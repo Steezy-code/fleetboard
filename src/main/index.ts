@@ -83,7 +83,7 @@ async function askToQuitNatively() {
   if (askingNatively || !win || win.isDestroyed()) return
   askingNatively = true
   try {
-    const n = ptys.size
+    const n = ptys.open
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Quit', 'Cancel'],
@@ -238,12 +238,12 @@ function createWindow() {
   win.on('close', (e) => {
     if (quitConfirmed) return
     e.preventDefault()
-    if (ptys.size) {
+    if (ptys.open) {
       // The page asks the user (it knows about unsaved editors too). A page that is gone — crashed
       // past the retries, or hung — cannot, and the window used to be unclosable then: the "keeps
       // crashing" dialog said to restart, and nothing could. So it is asked here instead.
       if (pageDead || win?.webContents.isCrashed()) return void askToQuitNatively()
-      ctx.emit('app:confirmQuit', ptys.size)
+      ctx.emit('app:confirmQuit', ptys.open)
       clearTimeout(quitWatchdog)
       quitWatchdog = setTimeout(() => void askToQuitNatively(), QUIT_ACK_MS)
       return
@@ -302,10 +302,12 @@ function printOnly(page: string) {
 
 function registerCore() {
   // a console's folder comes from the board file, and what runs in it reads and writes there
-  ctx.ipc.handle('pty:spawn', (_e, req) => {
+  ctx.ipc.handle('pty:spawn', async (_e, req) => {
     const cwd = allowedPath(req.cwd, 'pty:spawn')
     if (!cwd) throw new Error(outsideMessage(req.cwd, true))
-    return ptys.spawn({ ...req, cwd })
+    const info = await ptys.spawn({ ...req, cwd })
+    if (!info && !ptys.disposing) fleet.startCancelled(req.id)
+    return info
   })
   ctx.ipc.on('app:background', (_e, color: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
