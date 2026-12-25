@@ -134,7 +134,8 @@ test('an agent is told the whole message, in the user’s own words', () => {
 test('the address ends where the names do, and one that is not certain is left to the planner', () => {
   const goes = (text: string, who: string, message: string) => assert.deepEqual([names((plan(text)?.actions[0] as { targets?: string[] } | undefined)?.targets), told(text)], [who, message], text)
   goes('tell Maya, Rafa is waiting for you', 'Maya', 'Rafa is waiting for you')
-  goes('tell Maya, Rafa and Dax are waiting for you', 'Maya', 'Rafa and Dax are waiting for you')
+  goes('tell Maya that Rafa and Dax are waiting for you', 'Maya', 'Rafa and Dax are waiting for you')
+  goes('tell Maya, Rafa and the build are both slow', 'Maya', 'Rafa and the build are both slow')
   goes('tell Maya and Rafa, Dax is waiting for you', 'Maya Rafa', 'Dax is waiting for you')
   goes('tell Maya: Rafa, Dax and Nova are waiting', 'Maya', 'Rafa, Dax and Nova are waiting')
   goes('tell Maya:run the tests', 'Maya', 'run the tests')
@@ -150,11 +151,17 @@ test('the address ends where the names do, and one that is not certain is left t
   goes('tell Maya, Rafa, this is broken', 'Maya Rafa', 'this is broken')
   goes('ask Maya, it fails, why?', 'Maya', 'it fails, why?')
   goes('tell Maya and fix it', 'Maya', 'and fix it')
+  goes('tell Maya, not now', 'Maya', 'not now')
+  goes('tell Maya, not the old one', 'Maya', 'not the old one')
+  goes('tell Maya, not this week', 'Maya', 'not this week')
+  goes('tell Maya, and not this week', 'Maya', 'and not this week')
   // dictation gets a letter wrong
   goes('tell Maia and Raffa to run the tests', 'Maya Rafa', 'run the tests')
   for (const text of [
     // both of them, or Maya about the other two
     'tell Maya, Rafa, Dax is waiting for you', 'tell Maya, Rafa, and Dax are waiting for you',
+    // all three of them, or Maya about the other two
+    'tell Maya, Rafa and Dax run the tests', 'tell Maya, Rafa and Dax are waiting for you', 'tell Maya, Rafa & Dax run the tests', 'tell Maya and Rafa, Dax plus Nova are waiting',
     // one letter off, with nothing but a comma to say that it is a name
     'tell Maya, Raffa, run the tests', 'tell Maya and Raffa: run the tests',
     // names that nothing ends, or that nobody has
@@ -166,6 +173,7 @@ test('the address ends where the names do, and one that is not certain is left t
     'have Maya, Rafa and Dax review the PR', 'get Maya, Rafa review the PR', 'let Maya, these and Dax rest', 'make Maya, me and Rafa a team', 'ask Maya, Rafa and Dax what they are doing',
     // not for everyone
     'tell everyone but Maya to stop', 'tell everyone, except Rafa: stop', 'tell the backend but not Maya to stop', 'tell everyone but me to stop',
+    'tell everyone, not Maya, to stop', 'tell everyone, not Maya: stop', 'tell everyone not Maya to stop', 'tell the backend, not me, to stop', 'tell everyone and not Maya to stop',
     // work, and no message at all
     'make these: a login page and a signup page', 'tell Maya:', 'tell Maya'
   ]) assert.equal(plan(text), null, text)
@@ -177,8 +185,8 @@ test('the address ends where the names do, and one that is not certain is left t
         const list = others.toSpliced(at, 0, word)
         for (const last of [', ', ' and ', ', and ', ' & ', ' plus '])
           for (const verb of ['tell', 'ask', 'have'])
-            // with no end, "tell maya, rafa …" may be about Rafa, and "ask maya, this …" about anything
-            for (const end of [' to ', ', ', ': ', ...(verb === 'tell' || word === 'this' || word === 'it' ? [] : [' '])]) {
+            // with no end, "tell maya, rafa …" is about Rafa, and "ask maya, this …" may be about anything
+            for (const end of [' to ', ', ', ': ', ...((verb === 'tell' && list.length < 3) || word === 'this' || word === 'it' ? [] : [' '])]) {
               const text = `${verb} ${list.slice(0, -1).join(', ')}${last}${list.at(-1)}${end}run the tests`
               const got = plan(text)
               if (!got) continue

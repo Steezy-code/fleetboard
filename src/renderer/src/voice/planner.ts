@@ -358,8 +358,8 @@ const targetsOf = (who: string) => (/^(everyone|everybody|all agents|all console
  * Who "tell …" is said to, and what. Every word of an address is part of a name or joins two of them, so a "to", a
  * comma or a colon ends it only when nothing else is before it: in "maya a to do list" the "to" is the message's.
  * Null when it is not certain who is meant: the wrong agent must not get a message, nor only one of two.
- * ponytail: after "tell maya," a name that nothing ends is read as the message ("rafa and dax run the tests"), as it
- * is in "rafa is waiting for you". Only knowing the verbs would tell the two apart.
+ * ponytail: after "tell maya," one name that nothing ends is read as the message ("rafa run the tests"), as it is in
+ * "rafa is waiting for you". Only knowing the verbs would tell the two apart. Two names are left to the planner.
  */
 function splitAddress(rest: string, verb: string): { who: string; body: string } | null {
   const known = addressees()
@@ -406,7 +406,9 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     else if (m[0] === ' , ') got = end
     else return end
   }
-  if (unsure) return null
+  // "maya, rafa and dax run the tests": for all three, or for Maya about the other two
+  const [, first, second = ''] = /^(.*?) (?:, )?(?:,|and|&|plus) (.*)$/.exec(got?.body ?? '') ?? []
+  if (unsure || (first && startsWithName(second) && read(first))) return null
   if (!got) {
     // no end but the name's own: "maya the build broke", "maya that …"
     const who = known.toSorted((a, b) => b.length - a.length).find((k) => rest.startsWith(`${k} `))
@@ -416,9 +418,10 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     if (verb !== 'tell' && !/^(to|,) /.test(after)) return null
     got = { who, body: after.replace(/^(to|that|,|:) /, '') }
   }
-  // the names go on with no end, or not for these: "maya and rafa the build broke", "everyone but maya to stop"
-  const more = /^(?:(?:\d+ )?(?:and|&|plus)|(?:but|except)(?: for| not)?) (.*)$/.exec(got.body)?.[1] ?? ''
-  if (startsWithName(more) || /^(this |it |\d+ ?(to|,|:) )/.test(more)) return null
+  // the names go on with no end, or not for these: "maya and rafa the build broke", "everyone, not maya, to stop". But
+  // "not this week" is a message
+  const more = /^(?:(?:\d+ )?(?:and|&|plus)|but|except|not)(?: for| not)? (.*)$/.exec(got.body)?.[1] ?? ''
+  if (startsWithName(more) || (/^(this |it |\d+ ?(to|,|:) )/.test(more) && !/^(and )?not (this|it) /.test(got.body))) return null
   // "maya, rafa, dax is waiting": for Maya and Rafa, or for Maya about the other two. So is "maya, rafa, who is on ci, …"
   const commas = / , (?!(.* )?(,|and|&|plus) )/.test(got.who)
   // only after "tell" is a name more likely in the message: "have maya, rafa and dax review it"
