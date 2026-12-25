@@ -8,7 +8,7 @@ import { agentById } from '@shared/agents'
 import { pauseNotes } from '@shared/stop'
 import { request, errorText, invoke, IS_WIN } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
+import { agentColor, agentLabel, attachConsole, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
 import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
@@ -146,8 +146,7 @@ export function ConsoleTerminal({ node }: Props) {
       release(buffer)
       if (buffer !== null) {
         setPhase('running')
-        // started elsewhere, or before a reload: how it was started is the main process's to say
-        const info = await request('pty:info', node.id)
+        const info = await attachConsole(node.id)
         if (cancelled) return
         useApp.getState().setLive(node.id, true, !!info?.autoApproves)
         // started elsewhere (a team console the fleet launched): a reopened board asks before resuming it too

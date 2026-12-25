@@ -20,9 +20,9 @@ if (!windows.skip) {
 const { PtyManager, programEnded } = await import('../../src/main/pty')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 
-/** `told`: what the user is told (app:notice) */
-function manager(told: string[] = []) {
-  const send = (channel: string, text: string) => void (channel === 'app:notice' && told.push(text))
+/** `told`: what the user is told (app:notice). `over`: the consoles the window is told have ended */
+function manager(told: string[] = [], over: string[] = []) {
+  const send = (channel: string, text: string) => void (channel === 'app:notice' ? told.push(text) : channel === 'pty:exit' && over.push(text))
   const customAgents = [{ id: 'fb-parent', name: 'fb-parent', bin: 'fb-parent', custom: true }] as never[]
   const ptys = new PtyManager(() => ({ isDestroyed: () => false, send }) as never, () => ({ ...DEFAULT_SETTINGS, customAgents }))
   clearInterval((ptys as any).tick)
@@ -39,25 +39,33 @@ afterEach(() => {
 
 /**
  * Consoles that are only an id and a number, and a taskkill that ends nothing: whom it was started for, and how
- * each is let finish. `gone`: those whose number Windows does not know any more.
+ * each is let finish. `gone`: those whose number Windows does not know any more. `unstarted`: those it cannot
+ * even be started for.
  */
 function pretend(...ids: string[]) {
   const told: string[] = []
-  const ptys = manager(told)
+  const over: string[] = []
+  const ptys = manager(told, over)
   const sessions = (ptys as any).sessions as Map<string, unknown>
-  ids.forEach((id, i) => sessions.set(id, { id, agentId: 'claude', proc: { pid: 1_000_000_001 + i }, tree: { root: 0, held: [] } }))
+  ids.forEach((id, i) => sessions.set(id, { id, agentId: 'claude', proc: { pid: 1_000_000_001 + i }, tracker: {}, tree: { root: 0, held: [] } }))
   const asked: string[] = []
   const finish: ((failed?: Error) => void)[] = []
   const who = (args: string[]) => ids[Number(args[1]) - 1_000_000_001]!
-  mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: (failed?: Error) => void) => void (asked.push(who(args)), finish.push(done)))
+  const unstarted = new Set<string>()
+  mock.method(childProcess, 'execFile', (_file: string, args: string[], _o: unknown, done: (failed?: Error) => void) => {
+    if (unstarted.has(who(args))) throw new Error('spawn EPERM')
+    asked.push(who(args))
+    finish.push(done)
+  })
   mock.method(childProcess, 'execFileSync', (_file: string, args: string[]) => void asked.push(`${who(args)} at quit`))
   syncBuiltinESMExports()
   const gone = new Set<string>()
   mock.method(process, 'kill', (pid: number) => {
     throw Object.assign(new Error('kill'), { code: gone.has(ids[pid - 1_000_000_001]!) ? 'ESRCH' : 'EPERM' })
   })
-  return { ptys, sessions, asked, finish, told, gone }
+  return { ptys, sessions, asked, finish, told, over, gone, unstarted }
 }
+const outlived = (name: string) => `A closed console (${name}) has ended, but something it started still runs. It cannot be paused or ended from here. Quitting Fleetboard ends it.`
 const settle = () => new Promise((r) => setTimeout(r, 5))
 /** The same without a clock, for tests that move it themselves. */
 const turns = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
@@ -147,6 +155,16 @@ test('one that could not be ended can be closed again, a quit asks about it, and
   ptys.kill('a')
   await turns()
   assert.deepEqual(asked, ['a', 'a', 'a'])
+  // a panic stop on any board pauses it, until Undo brings it back and its tile asks for its output
+  finish[2]!(exit(128))
+  t.mock.timers.tick(2000)
+  const ending = () => ptys.list()[0]!.ending
+  assert.equal(ending(), false)
+  ptys.buffer('a')
+  assert.equal(ending(), undefined)
+  ptys.kill('a')
+  ptys.buffer('a')
+  assert.equal(ending(), true, 'one that waits to be ended is still closed')
 })
 
 test('one that has ended is not said to run on, whatever taskkill made of it', windows, async (t) => {
@@ -159,12 +177,63 @@ test('one that has ended is not said to run on, whatever taskkill made of it', w
     await turns()
   }
   // the exit code does not tell them from one that runs on: node-pty does, a moment later
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(1500)
   for (const id of ['not found', 'child refused']) (sessions.get(id) as any).proc._agent = { _exitCode: 1 }
   sessions.delete('exited')
+  t.mock.timers.tick(999)
+  // it tells a second after the end
+  sessions.clear()
   t.mock.timers.tick(60_000)
   assert.equal(ptys.open, 0)
   assert.deepEqual(told, [])
+})
+
+test('one that taskkill ended, or that it could not even be started for, is told apart from one that runs on', windows, async (t) => {
+  const { ptys, asked, finish, told, unstarted } = pretend('ended', 'unstarted', 'next')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  ptys.kill('ended')
+  await turns()
+  finish[0]!()
+  await turns()
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(told, [], 'taskkill says so, whatever node-pty makes of it')
+  unstarted.add('unstarted')
+  ptys.kill('unstarted')
+  ptys.kill('next')
+  await turns()
+  assert.deepEqual(asked, ['ended', 'next'], 'it holds nobody up')
+  t.mock.timers.tick(2000)
+  assert.equal(told.length, 1)
+  assert.equal(ptys.open, 1, 'and it is open again')
+})
+
+test('one that has ended while something it started prints on is told of, and is not left among the running ones', windows, async (t) => {
+  // node-pty does not tell the end of a console while there is output: one that ended before it was closed, one that
+  // taskkill ended, and one it could not end wholly
+  const { ptys, sessions, asked, finish, told, over } = pretend('before', 'by taskkill', 'in part')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ended = (id: string) => ((sessions.get(id) as any).proc._agent = { _exitCode: 0 })
+  ended('before')
+  ptys.kill('before')
+  await turns()
+  t.mock.timers.tick(1999)
+  assert.deepEqual([told, over], [[], []])
+  t.mock.timers.tick(1)
+  assert.deepEqual([told, over], [[outlived('Claude Code')], ['before']])
+  for (const [i, id] of ['by taskkill', 'in part'].entries()) {
+    ptys.kill(id)
+    await turns()
+    ended(id)
+    finish[i]!(i ? exit(255) : undefined)
+    await turns()
+    t.mock.timers.tick(4000)
+  }
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(over, ['before', 'by taskkill', 'in part'], 'each once')
+  assert.deepEqual(told, over.map(() => outlived('Claude Code')))
+  assert.deepEqual(asked, ['by taskkill', 'in part'], 'its number may be another\'s: nothing is sent for the first')
+  assert.equal(ptys.open, 0, 'a quit does not ask about it')
+  assert.equal(ptys.size, 3)
 })
 
 test('before Windows build 18309 Close and Quit end consoles too, and one that is not found is no trouble', windows, async (t) => {
@@ -249,6 +318,27 @@ test('node-pty knows that a console has ended before it tells', windows, async (
   assert.equal(told, false, 'was node-pty upgraded? see programEnded in pty.ts')
   while (!told) await new Promise((r) => setTimeout(r, 25))
   for (const other of [{}, { _agent: null }, { _agent: {} }]) assert.equal(programEnded(other as never), false, 'made differently: as if it runs')
+})
+
+test('a real one: what `start /b` left printing keeps it from being told, until that ends', windows, async () => {
+  const child = path.join(dir, 'prints.cjs')
+  fs.writeFileSync(child, "setInterval(() => console.log('.'), 100); setTimeout(() => process.exit(), 6000)")
+  fs.writeFileSync(path.join(dir, 'fb-parent.cmd'), `@start /b "" "${process.execPath}" "${child}"\r\n@exit\r\n`)
+  const told: string[] = []
+  const over: string[] = []
+  const ptys = manager(told, over)
+  await ptys.spawn({ id: 'outlived', agentId: 'fb-parent', cwd: dir, cols: 80, rows: 24 })
+  const { proc } = (ptys as any).sessions.get('outlived')
+  const until = async (ok: () => boolean, what: string) => {
+    for (const end = Date.now() + 20_000; !ok(); await new Promise((r) => setTimeout(r, 25))) if (Date.now() > end) assert.fail(`still not so after 20 s: ${what}`)
+  }
+  await until(() => programEnded(proc), 'cmd has ended')
+  ptys.kill('outlived')
+  await until(() => told.length > 0, 'the user is told')
+  assert.deepEqual([told, over, ptys.size], [[outlived('fb-parent')], ['outlived'], 1])
+  assert.deepEqual(await ptys.pauseMany(['outlived']), ['ended'], 'as the notice says')
+  await until(() => ptys.size === 0, 'it is gone with the program it had started')
+  await ptys.dispose()
 })
 
 test('real consoles closed together have all ended, and what they ran with them, also when a panic stop froze them while they waited', windows, async () => {

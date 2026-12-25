@@ -59,7 +59,7 @@ interface Session {
   frozen?: Promise<Freeze>
   /** `pausing` until that is known, then set only if it is less than a whole freeze */
   doubt?: Doubt
-  /** asked to end (kill), and perhaps waiting for its turn; not once that is known to have failed */
+  /** asked to end (kill), and perhaps waiting for its turn; false once that is known to have failed, until a tile shows it again (buffer) */
   ending?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
@@ -146,7 +146,7 @@ export async function folderGone(dir: string): Promise<boolean> {
  */
 const END_APART_MS = 500
 
-/** Windows: how long after a taskkill that failed a console must still run to count as one that could not be ended (notEnded). */
+/** Windows: how long after its turn to be ended a console must still be there for the user to hear of it (notEnded, outlived). */
 const STILL_RUNS_MS = 2000
 
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
@@ -457,12 +457,14 @@ export class PtyManager {
       this.ending = this.ending
         .then(() => {
           // the app is quitting, which ends them all, or it ended by itself while it waited
-          if (this.disposing || this.sessions.get(id) !== s || programEnded(s.proc)) return
+          if (this.disposing || this.sessions.get(id) !== s) return
+          if (programEnded(s.proc)) return this.outlived(s)
           // ponytail: it can still end, and its number go to another, before taskkill has started and looked it
           // up, 0.2 to 0.7 s. Only a kill by handle closes that, which neither Node nor node-pty offers.
           return new Promise<void>((next) => {
             killTree(s.proc.pid, 'SIGKILL', (failed) => {
               if (failed) this.notEnded(s)
+              else this.outlived(s)
               next()
             })
             setTimeout(next, END_APART_MS)
@@ -493,12 +495,29 @@ export class PtyManager {
    */
   private notEnded(s: Session) {
     setTimeout(() => {
-      if (this.disposing || this.sessions.get(s.id) !== s || programEnded(s.proc) || numberFree(s.proc)) return
+      if (this.disposing || this.sessions.get(s.id) !== s) return
+      if (programEnded(s.proc)) return this.outlived(s)
+      if (numberFree(s.proc)) return
       s.ending = false
-      const name = agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId
-      this.emit('app:notice', `A console (${name}) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.`)
+      this.emit('app:notice', `A console (${this.agentName(s)}) could not be ended and still runs. Press Ctrl+Shift+. to pause it with the rest of the board. Quitting Fleetboard tries again to end it.`)
     }, STILL_RUNS_MS)
   }
+
+  /**
+   * Windows: node-pty tells the end of a console a second after its last output, and something it started
+   * (`start /b`) can go on printing for as long as it likes. Nothing here reaches that. So the window is told
+   * that the console is over, or its bar would count one as running that no tile shows and no stop pauses, and
+   * the user, who cannot replace the board until then (recovery.ts).
+   */
+  private outlived(s: Session) {
+    setTimeout(() => {
+      if (this.disposing || this.sessions.get(s.id) !== s || !programEnded(s.proc)) return
+      this.emit('pty:exit', s.id)
+      this.emit('app:notice', `A closed console (${this.agentName(s)}) has ended, but something it started still runs. It cannot be paused or ended from here. Quitting Fleetboard ends it.`)
+    }, STILL_RUNS_MS)
+  }
+
+  private agentName = (s: Session) => agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId
 
   private signal(s: Session, sig: NodeJS.Signals) {
     if (IS_WIN) return // no signals; kill() ends the tree instead
@@ -754,8 +773,11 @@ export class PtyManager {
     return this.sessions.get(id)?.tracker.status ?? null
   }
 
+  /** Asked for by the tile that shows the console: one that could not be ended and was brought back by Undo is an open one again. */
   buffer(id: string) {
-    return this.sessions.get(id)?.buffer ?? null
+    const s = this.sessions.get(id)
+    if (s?.ending === false) s.ending = undefined
+    return s?.buffer ?? null
   }
 
   /** Plain text of what the terminal showed, scrollback included: the last N characters. */

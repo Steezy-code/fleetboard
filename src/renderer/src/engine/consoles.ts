@@ -236,6 +236,14 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
   return info
 }
 
+/** A tile for a console that runs already: how it was started is the main process's to say. */
+export async function attachConsole(id: string) {
+  const info = await request('pty:info', id)
+  // It could not be ended, and Undo brought it back: as in startConsole. One that still waits to be ended stays.
+  if (!info?.ending) closing.delete(id)
+  return info
+}
+
 /**
  * Type text into a console as one bracketed paste; with submit, Enter follows once the paste has
  * landed, so the CLI submits it instead of treating the Enter as part of the paste.
@@ -272,9 +280,9 @@ export function dropFiles(id: string, files: File[]) {
 
 /**
  * Closed, and perhaps still running: main ends them one after another, and now and then one cannot be ended.
- * They have no tile, so the panic stop and its bar (panic.ts) go by this.
- * ponytail: lost when the window reloads. Main still knows the ones that wait to be ended, but one that could
- * not be ended is then neither stopped nor counted. A quit asks about it and tries again.
+ * They have no tile, so the bar of the panic stop (panic.ts) goes by this.
+ * ponytail: lost when the window reloads. A stop still pauses them, since main knows them too (main/stop.ts), but
+ * the bar does not count one that runs on after it.
  */
 export const closing = new Set<string>()
 
@@ -335,8 +343,7 @@ export async function pauseAll(): Promise<PauseResult> {
   stops++
   const project = useApp.getState().project
   if (!project) return NOTHING_PAUSED
-  // one that was closed and could not be ended has no tile, and main does not call it closed any more
-  return request('stop:pauseAll', project.id, [...allConsoles().map((c) => c.id), ...closing])
+  return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))
 }
 
 /** Plain-text tail of a console's output. */

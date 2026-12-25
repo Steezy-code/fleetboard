@@ -13,7 +13,7 @@ import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
-const { closing, wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated, startConsole } = await import('@/engine/consoles')
+const { attachConsole, closing, wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated, startConsole } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
@@ -41,6 +41,9 @@ let paused: string[] = []
 let resumed: string[] = []
 /** closed by the user, and waiting for their turn to be ended: on Windows one goes after another */
 const waits = new Set<string>()
+/** closed by the user, and could not be ended */
+const undead = new Set<string>()
+const ending = (id: string) => waits.has(id) || (undead.has(id) ? false : undefined)
 let gate: Promise<void> | null = null
 const setStatus = (id: string, s: string) => {
   running.set(id, s)
@@ -49,7 +52,7 @@ const setStatus = (id: string, s: string) => {
 const ctx = {
   emit: (ch: string, ...a: unknown[]) => ipc.emit(ch, ...a),
   ptys: {
-    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id], ending: waits.has(id) })),
+    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id], ending: ending(id) })),
     status: (id: string) => running.get(id) ?? null,
     startingIds: () => [],
     pauseMany: async (ids: string[]) => {
@@ -82,6 +85,7 @@ const handlers = () => {
 const ends = (id: string) => {
   running.delete(id)
   waits.delete(id)
+  undead.delete(id)
   ipc.emit('pty:exit', id)
   main.release(ctx, id)
 }
@@ -98,7 +102,7 @@ beforeEach(async () => {
   gate = null
   handlers()
   useVoice.setState({ pending: null } as any)
-  for (const id of waits) ends(id)
+  for (const id of [...waits, ...undead]) ends(id)
   closing.clear()
   running.clear()
   useApp.setState({ project: null, live: {}, statuses: {}, doubts: {}, toasts: [] } as any)
@@ -256,13 +260,33 @@ test('nor does the bar say "All paused" over a closed one that could not be paus
 
 test('a closed one that could not be ended has no tile, and is stopped and counted all the same', async () => {
   await killConsoles(['a'], { confirm: false })
-  // main does not call it closed any more
   waits.delete('a')
+  undead.add('a')
   await panicStop()
   assert.deepEqual(paused, ['a', 'member', 'b'])
   assert.equal(label(), 'All paused')
   await resumeAll(['a'])
   assert.equal(label(), '2 paused · 1 still running')
+  // the window is loaded again and knows of no closed ones any more; main does
+  closing.clear()
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b', 'a'])
+})
+
+test('until Undo brings it back: then it is its own board’s, not the open one’s', async () => {
+  ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false, ending: ending(id) }))
+  await killConsoles(['a', 'b'], { confirm: false })
+  // a could not be ended, and its tile asked main for its output (pty:buffer), which makes it an open one again
+  waits.delete('a')
+  useApp.setState({ project: boardA() })
+  await Promise.all(['a', 'b'].map(attachConsole))
+  assert.deepEqual([...closing], ['b'], 'b ends all the same')
+  ends('b')
+  useApp.setState({ project: boardB() })
+  await settle()
+  await panicStop()
+  assert.deepEqual(paused, ['elsewhere'])
+  assert.equal(label(), 'All paused')
 })
 
 test('one that is brought back and started again is its own board’s, not the open one’s', async () => {
