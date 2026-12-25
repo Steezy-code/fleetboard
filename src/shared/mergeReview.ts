@@ -307,7 +307,7 @@ export function verificationOf(r: FleetReady): 'passed' | 'failed' | 'stale' | '
 
 // ---- risk flags: what the diff itself says deserves a second look, whoever changed it
 
-export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'ci-config-changed'
+export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'ci-config-changed' | 'git-attributes-changed'
 
 export interface Risk {
   flag: RiskFlag
@@ -500,6 +500,12 @@ export function riskFlags(files: PatchFile[]): Risk[] {
     if (workflow(file)) flag('ci-config-changed', 'changes what CI runs')
     const ci = movedAway(workflow)
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
+
+    // `merge=union` or a merge driver in it counts from the next merge on, and `-diff` hides what a file contains
+    const attributes = (p: string) => /(^|\/)\.gitattributes$/i.test(p)
+    if (attributes(file)) flag('git-attributes-changed', 'changes how git merges files and what a diff shows of them')
+    const rules = movedAway(attributes)
+    if (rules) flag('git-attributes-changed', `moves git's rules for files to ${file}, where git does not read them`, rules)
   })
   const by = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
   return out.sort((a, b) => by(a.file, b.file) || by(a.flag, b.flag))

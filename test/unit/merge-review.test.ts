@@ -502,6 +502,13 @@ test('any change under .github/workflows/ is flagged', () => {
   assert.deepEqual(flagsOf(change('.github/CODEOWNERS')), [])
 })
 
+test('a .gitattributes is flagged wherever it is, however it is spelled, and also when it goes', () => {
+  for (const path of ['.gitattributes', 'docs/.gitattributes', 'docs/.GitAttributes']) assert.deepEqual(flagsOf(change(path)), [['git-attributes-changed', path]])
+  assert.deepEqual(flagsOf({ path: 'old/a.txt', from: '.gitattributes', added: 0, removed: 0 }), [['git-attributes-changed', '.gitattributes']])
+  assert.deepEqual(flagsOf(change('docs/gitattributes.md'), change('.gitattributes/a.ts')), [])
+  assert.equal(riskFlags([change('.gitattributes')])[0]!.why, 'changes how git merges files and what a diff shows of them')
+})
+
 test('flags come by file, then by flag, whatever order git gave the files in', () => {
   const files = [
     change('yarn.lock', undefined, { removed: 300, added: 0 }),

@@ -128,7 +128,7 @@ test('a source file git is told not to diff makes the review partial; a picture 
   put('.gitattributes', '*.ts -diff\npackage.json -diff\n')
   put('src/key.ts', `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n`)
   const hidden = await readyRisks(repo, from, commit(), [])
-  assert.deepEqual(hidden, { risks: [], risksPartial: true })
+  assert.deepEqual([hidden.risks.map((r) => [r.flag, r.file]), hidden.risksPartial], [[['git-attributes-changed', '.gitattributes']], true])
 
   from = sh('rev-parse', 'HEAD')
   put('package.json', manifest('false', 10))
