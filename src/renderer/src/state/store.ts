@@ -527,6 +527,8 @@ export const useApp = create<AppState>((set, get) => {
         scheduleSave(get().project)
         throw e
       })
+      // the folder that is open, written in another way (Windows does not tell letters by their case)
+      if (id === get().project?.id) return scheduleSave(get().project)
       // null means there is no board for this folder yet. A *refusal* means there is one and this
       // build must not touch it — opening a blank board over that id would be a board that can never
       // save, so stay where we are and say why.

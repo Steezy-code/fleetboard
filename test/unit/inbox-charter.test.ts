@@ -4,6 +4,8 @@
 import { ipc } from '../support/renderer-env'
 import { test, beforeEach, describe } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { coerceCharter, type Charter } from '@shared/charter'
 
 const { useApp } = await import('@/state/store')
@@ -247,6 +249,17 @@ describe('the Ready card', () => {
     assert.equal(ipc.callsTo('fleet:mergeReady').length, 0, 'and nothing on the card merges it')
   })
 
+  test('a character in a file name that is not seen, or turns the text around, is written out on the card', async () => {
+    const { Body } = await import('@/fleet/InboxTray')
+    const path = '.github/\u202egnp.\u200bяй\u2028.yml'
+    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }] } })
+    const item = await readyItem()
+    assert.equal(item.kind === 'ready' && item.review?.flags[0]?.path, path, 'only the card writes it in another way')
+    const html = renderToStaticMarkup(createElement(Body, { item }))
+    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 2, 'among what is worth a look, and among the changes')
+    assert.doesNotMatch(html, /[\u202e\u200b\u2028]/)
+  })
+
   test('a blocked card with nothing to merge still has exactly one primary answer', async () => {
     // the PR is open, so the card closes the team rather than merging it: Done stays the primary and
     // View diff must not become a second one
@@ -292,10 +305,11 @@ describe('the Ready card', () => {
     yes = true
     await press()
     assert.deepEqual(asked, [
-      `Pushes ${ready.branch} to https://one.invalid/r.git, and opens a draft pull request into main with the team's summary as its description.`,
-      `Pushes ${ready.branch} to https://one.invalid/r.git and two.invalid:r.git, and opens a draft pull request into dev with the team's summary as its description. 2 commits of your own that are not on origin go up with it.`
+      `Pushes ${ready.branch} to https://one.invalid/r.git. If the branch has no pull request yet, a draft into main is opened, with the team's summary as its description.`,
+      `Pushes ${ready.branch} to https://one.invalid/r.git and two.invalid:r.git. If the branch has no pull request yet, a draft into dev is opened, with the team's summary as its description. 2 commits of your own that are not on origin go up with it.`
     ])
     assert.deepEqual(ipc.callsTo('fleet:openPr'), [['p', 'abc', 'dev']])
+    assert.deepEqual(toasts, ['The branch is pushed and has its pull request.'])
     ipc.handle('fleet:beforePr', () => Promise.reject(new Error('Your checkout is not on a branch')))
     toasts.length = 0
     await press()

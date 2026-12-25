@@ -505,16 +505,19 @@ export class PtyManager {
 
   /**
    * Windows: node-pty tells the end of a console a second after its last output, and something it started
-   * (`start /b`) can go on printing for as long as it likes. Nothing here reaches that. So the window is told
-   * that the console is over, or its bar would count one as running that no tile shows and no stop pauses, and
-   * the user, who cannot replace the board until then (recovery.ts).
+   * (`start /b`) can go on printing for as long as it likes. So the console is not read any more, and node-pty
+   * tells a second or two later: a tile that waits for that can start again, and no list or count has it any more.
+   * What prints on does not notice, and nothing here reaches it, which the user is told.
+   *
+   * The short wait after the long one: when main was held up, both this and the end that node-pty has to tell are
+   * overdue, and node-pty tells it only after the timers have run.
    */
   private outlived(s: Session) {
-    setTimeout(() => {
+    setTimeout(() => setTimeout(() => {
       if (this.disposing || this.sessions.get(s.id) !== s || !programEnded(s.proc)) return
-      this.emit('pty:exit', s.id)
-      this.emit('app:notice', `A closed console (${this.agentName(s)}) has ended, but something it started still runs. It cannot be paused or ended from here. Quitting Fleetboard ends it.`)
-    }, STILL_RUNS_MS)
+      releaseReader(s.proc)
+      this.emit('app:notice', `A console (${this.agentName(s)}) has ended, but something it started still runs. It cannot be paused or ended from here. Quitting Fleetboard ends it.`)
+    }, 100), STILL_RUNS_MS)
   }
 
   private agentName = (s: Session) => agentById(s.agentId, this.settings().customAgents)?.name ?? s.agentId

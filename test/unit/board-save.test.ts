@@ -394,6 +394,28 @@ test('opening the folder that is open reads nothing, and so loses nothing', asyn
   assert.deepEqual(ipc.calls, [])
 })
 
+test('nor does opening it under its name in other letters, which is the same folder on Windows', async () => {
+  await reset()
+  ipc.handle('store:projectId', () => (edit(), 'p'))
+  ipc.handle('store:loadProject', () => project)
+  edit()
+  await app().openProject('/TMP/P')
+  assert.equal(nodes(app().project), 2, 'also what was changed meanwhile')
+  assert.equal(ipc.callsTo('store:loadProject').length, 0)
+  // left "anyway" when it could not be saved, it is still the open one, and is tried again
+  ipc.handle('store:saveProject', locked)
+  const opening = app().openProject('/TMP/P')
+  await settle()
+  mock.timers.tick(1000)
+  await settle()
+  app().confirms[0]!.resolve(true)
+  await opening
+  ipc.calls.length = 0
+  mock.timers.tick(350)
+  await settle()
+  assert.equal(ipc.callsTo('store:saveProject').length, 1)
+})
+
 test('a folder opened while the project is still being closed is not dropped without a word', async () => {
   for (const [verb, folder] of [['Close', '/tmp/r'], ['Leave', '/tmp/r'], ['Close', '/tmp/p']] as const) {
     await reset()
@@ -450,6 +472,20 @@ test('a playbook for another project does not start in this one when the user st
   assert.equal(await runPlaybook('get-green', {}, { projectPath: '/tmp/q' }), null)
   assert.equal(app().project?.id, 'p')
   assert.deepEqual(ipc.calls.map((c) => c.channel).filter((c) => /^(cli|fleet):|setGlobal/.test(c)), [])
+})
+
+test('a playbook for the open project starts in it, also when its folder is written in other letters', async () => {
+  const { runPlaybook } = await import('@/playbooks/run')
+  await reset()
+  useApp.setState({ project: { ...project, path: 'C:\\Work\\Repo' } as any })
+  ipc.handle('cli:run', () => { throw new Error('that far is enough') })
+  ipc.calls.length = 0
+  const running = runPlaybook('get-green', {}, { projectPath: 'c:/work/repo' })
+  await settle()
+  assert.equal(ipc.callsTo('store:projectId').length, 0, 'it is open')
+  assert.equal(ipc.callsTo('cli:run').length, 1)
+  ;(await import('@/fleet/charter')).useCharter.getState().dismiss()
+  assert.equal(await running, null)
 })
 
 test('a last save that hung and then ends does not touch the save of the board opened since', async () => {

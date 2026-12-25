@@ -6,6 +6,7 @@ import { activeLead, confirmTeamFolder, stillInProject } from '../engine/fleet'
 import { draftCharter, gateCharter } from '../fleet/charter'
 import { playbookById } from './catalog'
 import { findFreeSpot, occupied } from '../board/place'
+import { sameFolder } from '../workbench/paths'
 
 /** Remember what was typed last time, per playbook. */
 export async function lastInputs(id: string): Promise<Record<string, string>> {
@@ -29,10 +30,11 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
     app.openPanel(pb.panel)
     return null
   }
-  if (opts.projectPath && app.project?.path !== opts.projectPath) {
+  const there = () => sameFolder(useApp.getState().project?.path ?? '', opts.projectPath!)
+  if (opts.projectPath && !there()) {
     await app.openProject(opts.projectPath)
     // refused, or the user chose to stay: said there, and nothing for this one to start in
-    if (useApp.getState().project?.path !== opts.projectPath) return null
+    if (!there()) return null
   }
   const p = useApp.getState().project
   if (!p) throw new Error('Open a project first')

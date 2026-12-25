@@ -2,7 +2,7 @@
 import '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { movedOn } from '@/panels/FinishPanel'
+import { movedOn, noPull } from '@/panels/FinishPanel'
 import { goesAlong } from '@/orchestration/fleet'
 
 const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', to: [], own: 0 }
@@ -16,6 +16,12 @@ test('after the panel’s own commit, only that commit on the one that was shown
   assert.equal(movedOn(seen, { ...now, parents: ['one', 'merged'] }, 'Maya'), other)
   assert.equal(movedOn(seen, { ...now, branch: 'production' }, 'Maya'), 'Your files were committed, but the worktree is now on production, not solo/x. Look again, then retry.')
   assert.equal(movedOn(seen, { ...now, into: 'dev' }, 'Maya'), 'Your files were committed, but your checkout is now on dev, not main. Look again, then retry.')
+})
+
+test('what stops a pull request is not said to leave the merge open where there is no branch to merge into', () => {
+  assert.equal(noPull(seen), '')
+  assert.equal(noPull({ ...seen, unread: 'No.' }), 'You can merge this, but not open a pull request. No.')
+  assert.equal(noPull({ ...seen, unread: 'No.', into: '' }), 'No.')
 })
 
 test('commits of the user’s own that a push takes along are counted in words', () => {

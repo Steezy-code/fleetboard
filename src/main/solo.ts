@@ -5,12 +5,12 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { endUpload, git as runGit, uploadLfs } from './run'
+import { endUpload, git as runGit, strayFolder, uploadLfs } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -150,7 +150,7 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
     shownDiff(projectPath, `${mine}...${head}`),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
-    beforePush(dir, mine, head)
+    beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])
   return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
 }
@@ -159,11 +159,15 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
 export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, board = projectPath): Promise<{ into: string }> {
   const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
+  const stray = await strayFolder(projectPath)
+  if (stray) throw new Error(`Not merged: ${stray}`)
   const into = await intoBranch(projectPath, shown)
   const busy = await unfinishedOperation(projectPath)
   if (busy) throw new Error(`Your checkout is in the middle of ${busy}. Finish or abort it, then merge again.`)
   const d = await wouldTouch(projectPath, head)
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
+  const link = await linkInTheWay(projectPath, d.files)
+  if (link) throw new Error(`Not merged: ${link}`)
   const local = await ignoredInTheWay(projectPath, d.files)
   if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()

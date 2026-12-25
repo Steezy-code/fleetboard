@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { endUpload, ghEnv, run, git as runGit, uploadLfs } from './run'
+import { endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs, workTree } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -172,11 +172,12 @@ function findMember(s: FleetState, ref: string): FleetMember | undefined {
  * with it now: this module parses --numstat and --stat output, which LC_ALL=C exists to keep stable,
  * and it used to set GIT_TERMINAL_PROMPT alone.
  */
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+async function git(cwd: string, args: string[]): Promise<{ ok: boolean; code: number; out: string; err: string }> {
   // the team's commits, merges, worktree adds and removals are the app's, made on files agents wrote:
   // no repository hook runs on them, the user's own checkout included (run.ts git)
   const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
-  return { ok: r.code === 0, out: r.stdout.trim(), err: r.stderr.trim() }
+  // with -z it is names, and one can begin with a space
+  return { ok: r.code === 0, code: r.code, out: args.includes('-z') ? r.stdout : r.stdout.trim(), err: r.stderr.trim() }
 }
 
 export const slugify = (t: string) =>
@@ -223,6 +224,7 @@ export async function createWorktree(repoCwd: string, projectPath: string, proje
   fs.mkdirSync(path.dirname(dir), { recursive: true })
   // the files in a second step, which git otherwise takes in a process of its own: that one reads the config as it is for
   // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call.
+  // Where they go is said to git, as in every call (run.ts workTree): an agent that watches can write a config in between.
   // ponytail: an app that ends between the two leaves a folder without its files, and the branch. sweepSolo keeps it, as
   // to git every file in it is deleted, and that could be work. The user can remove it with `git worktree remove --force`
   const r = await git(repoCwd, ['worktree', 'add', '--no-checkout', '-b', branch, dir, 'HEAD'])
@@ -725,9 +727,11 @@ async function commitOf(cwd: string, branch: string): Promise<string | null> {
  * `-z`: git quotes a non-ASCII name otherwise, and a quoted name matches no exclusion.
  * `--no-renames`: a move touches the file it left.
  * `--ignore-submodules=none`: .gitmodules is a file as any other, and `ignore = all` in it leaves a submodule out.
+ *
+ * With `undo`, those that taking the merge `commit` back would change.
  */
-export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
-  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `HEAD...${commit}`])
+export async function wouldTouch(cwd: string, commit: string, undo = false): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
+  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', undo ? `${commit}~1..${commit}` : `HEAD...${commit}`])
   if (!d.ok) return { ok: false, error: (d.err || d.out).slice(0, 300) }
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
 }
@@ -759,9 +763,9 @@ export const bareAddress = (url: string) => url.replace(/([a-z][\w+.-]*:\/\/)[^/
 export async function beforePush(cwd: string, from: string, head: string): Promise<PushPreview> {
   const [urls, bases] = await Promise.all([git(cwd, ['remote', 'get-url', '--push', '--all', 'origin']), git(cwd, ['merge-base', '--all', from, head])])
   if (!urls.ok) return { to: [], own: 0 }
-  const shared = bases.out.split('\n').filter(Boolean)
-  const own = shared.length ? await git(cwd, ['rev-list', '--count', ...shared, '--not', '--remotes=origin']) : { ok: true, out: '0', err: '' }
-  if (!own.ok) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
+  const own = bases.ok ? await git(cwd, ['rev-list', '--count', ...bases.out.split('\n'), '--not', '--remotes=origin']) : bases
+  // merge-base ends with 1 where the two have nothing in common, and with more where it could not tell
+  if (!own.ok && bases.code !== 1) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
   return { to: urls.out.split('\n').map(bareAddress), own: Number(own.out) }
 }
 
@@ -828,6 +832,34 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
   const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
   if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
   return r.stdout.split('\0').filter(Boolean)
+}
+
+/**
+ * Why git must not write these files, or '': a folder on the way to one of them is a link. On Windows git goes through a
+ * junction as if it were a folder, so what an agent's branch has under it was written over, or deleted, wherever it leads.
+ * A folder above the repository may be a link.
+ *
+ * One that HEAD has as a file is let through: git takes out a link that it tracks before it makes the folder. The app's
+ * own link in a worktree (LINKED_DIRS) stops only a branch that has files under it, which would get into the user's own
+ * node_modules. Where the repository has some there already, no link is made.
+ *
+ * ponytail: looked at once, so a link that is made between this and the merge gets past, as does one in a new worktree
+ * before its files are there. To close that, git itself would have to refuse a junction. And only the way to what comes in is
+ * looked at, by lstat: docs/HARDENING.md has what git writes behind a junction besides. To look at every file that git has
+ * would close it, but refuse each merge where the user keeps a tracked folder elsewhere, with a junction in its place.
+ */
+export async function linkInTheWay(cwd: string, incoming: string[]): Promise<string> {
+  const top = workTree(cwd)
+  const seen = new Set<string>()
+  for (const file of incoming)
+    for (let end = file.indexOf('/'); end > 0; end = file.indexOf('/', end + 1)) {
+      const dir = file.slice(0, end)
+      if (seen.has(dir)) continue
+      seen.add(dir)
+      if (!fs.lstatSync(path.join(top, dir), { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      if ((await git(top, ['cat-file', '-t', `HEAD:${dir}`])).out !== 'blob') return `${dir} is a link to another folder, and git would change ${file} there. Move the link aside, then try again.`
+    }
+  return ''
 }
 
 /** The files among `touched` an exclusion covers, each named with the rule it hit. */
@@ -1236,17 +1268,18 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
     case 'fleet_merge': {
       const w = findMember(s, a.worker)
       if (!w?.branch) return fail('That worker has no branch to merge.')
+      const stray = await strayFolder(m.cwd)
+      if (stray) return fail(`Not merged: ${stray}`)
       // the commit that is checked is the commit that is merged, whatever the worker commits meanwhile
       const at = await commitOf(m.cwd, w.branch)
       if (!at) return fail(`Not merged: ${w.name}'s branch ${w.branch} is not a commit git can find.`)
       // before the merge, so a refusal leaves the lead's worktree as it was
-      const wontTouch = s.charter?.wontTouch
-      if (wontTouch?.length) {
-        const d = await wouldTouch(m.cwd, at)
-        if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked against what the user ruled out: ${d.error}`)
-        const refusal = excludedRefusal(w.name, d.files, wontTouch, s.repoPrefix)
-        if (refusal) return fail(refusal)
-      }
+      const d = await wouldTouch(m.cwd, at)
+      if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked before merging: ${d.error}`)
+      const refusal = excludedRefusal(w.name, d.files, s.charter?.wontTouch, s.repoPrefix)
+      if (refusal) return fail(refusal)
+      const link = await linkInTheWay(m.cwd, d.files)
+      if (link) return fail(`Not merged: ${link}`)
       // -m, or the merge commit would be named after the sha rather than the branch it came from
       const r = await git(m.cwd, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${w.branch}`, at])
       if (!r.ok) {
@@ -1316,13 +1349,14 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
         const base = m.base ?? `${head}~1`
         const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
-        const names = await git(m.cwd, ['diff', '--name-only', '--ignore-submodules=none', `${base}..${head}`])
-        const lines = await git(m.cwd, ['diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
+        // git quotes a name that is not ASCII otherwise: the card would show it that way, and no exclusion would match it
+        const names = await git(m.cwd, ['diff', '--name-only', '-z', '--ignore-submodules=none', `${base}..${head}`])
+        const lines = await git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
         // a card made of these would say that there is nothing to merge
         const failed = [count, names, lines].find((r) => !r.ok)
         if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
         const commits = Number(count.out) || 0
-        const files = names.out.split('\n').filter(Boolean)
+        const files = names.out.split('\0').filter(Boolean)
         const stat = numstat(lines.out)
         const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
@@ -1672,12 +1706,15 @@ export async function register(c: MainContext) {
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
+  // a card saved by an older version. The branch may have moved on since, and nobody was shown that
+  const NO_HEAD = 'This card does not say which commit it is for, so nothing was pushed. Have the team finish again, and open the pull request from its new card.'
   /** What the user reads before they press "Open draft PR". */
   ipc.handle('fleet:beforePr', async (_e, projectId: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) throw new Error('Nothing to open a PR for.')
-    const head = s.ready!.head ?? 'HEAD'
+    const head = s.ready!.head
+    if (!head) throw new Error(NO_HEAD)
     const into = await intoBranch(s.projectPath)
     const push = await beforePush(lead.cwd, lead.base ?? `${head}~1`, head)
     if (!push.to.length) throw new Error('This repository has no origin to push to.')
@@ -1702,12 +1739,13 @@ export async function register(c: MainContext) {
     if (!ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
     // as Merge does: the card the user confirmed, and not one that took its place while they were asked
     if (head !== ready.head) return { ok: false, error: 'The Ready card changed since you looked at it. Check it again, then open the pull request.' }
+    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
+    const at = ready.head
+    if (!at) return { ok: false, error: NO_HEAD }
     const gone = () => s.ready !== ready || lead.status === 'closed' || closing.has(lead.id) || merging.has(projectId)
     const meanwhile = { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
     const into = await intoBranch(s.projectPath, shown).catch((e: Error) => e)
     if (into instanceof Error) return { ok: false, error: into.message }
-    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const at = ready.head ?? 'HEAD'
     // right before the upload too: a Discard that came earlier has found none to end
     if (gone()) return meanwhile
     const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'), 'have the Lead commit it and finish again')
@@ -1805,6 +1843,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       // would otherwise be merged without being seen. It is also the one checked below.
       const at = s.ready.head ?? (await commitOf(s.projectPath, lead.branch))
       if (!at) return { ok: false, error: `The team's branch ${lead.branch} is not a commit git can find, so there is nothing to merge.` }
+      const stray = await strayFolder(s.projectPath)
+      if (stray) return { ok: false, error: `Not merged: ${stray} The work stays on ${lead.branch}.` }
       // What the user ruled out is enforced here rather than only on the card, because this is the
       // function every client reaches: the Ready card, and the phone's /api/merge. Checked against
       // what the merge would actually bring in, not the file list the card was drawn from, which the
@@ -1813,6 +1853,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (!d.ok) return { ok: false, error: `The team's changes could not be checked before merging: ${d.error}` }
       const refusal = excludedMergeRefusal(d.files, s.charter?.wontTouch, s.repoPrefix)
       if (refusal) return { ok: false, error: refusal }
+      const link = await linkInTheWay(s.projectPath, d.files)
+      if (link) return { ok: false, error: `Not merged: ${link} The work stays on ${lead.branch}.` }
       const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
       if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
@@ -1877,6 +1919,8 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (!/^[0-9a-f]{7,64}$/.test(commit)) return { ok: false, error: 'That is not a commit id.' }
   const s = states.get(projectId)
   if (!s) return { ok: false, error: 'That project is not open.' }
+  const stray = await strayFolder(s.projectPath)
+  if (stray) return { ok: false, error: `Not undone: ${stray}` }
   const busy = await unfinishedOperation(s.projectPath)
   if (busy) return { ok: false, error: `Your checkout is in the middle of ${busy}. Finish or abort it, then undo the merge.` }
   const head = (await git(s.projectPath, ['rev-parse', 'HEAD'])).out.trim()
@@ -1884,6 +1928,10 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   const parents = (await git(s.projectPath, ['rev-list', '--parents', '-n', '1', commit])).out.split(' ').length - 1
   if (parents < 2) return { ok: false, error: 'That commit is not a merge, so there is no merge to undo.' }
   if (head !== commit) return { ok: false, error: 'Your checkout has moved on since that merge, so undoing it here would bury the commits made since. Revert it yourself.' }
+  const d = await wouldTouch(s.projectPath, commit, true)
+  if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
+  const link = await linkInTheWay(s.projectPath, d.files)
+  if (link) return { ok: false, error: `Not undone: ${link}` }
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     if (await unfinishedOperation(s.projectPath)) await git(s.projectPath, ['revert', '--abort'])
