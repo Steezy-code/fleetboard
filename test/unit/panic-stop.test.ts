@@ -17,7 +17,9 @@ const { attachConsole, closing, wireConsoleEvents, killConsoles, pauseConsoles, 
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
-const { isReply, tellClaude } = await import('@/voice/bar')
+const { enter, isReply, tellClaude } = await import('@/voice/bar')
+const { useInbox } = await import('@/fleet/inboxModel')
+const { useHelm } = await import('@/voice/helm/helm')
 const { saysStopAll } = await import('@/voice/planner')
 const { parseLocal, runCommand } = await import('@/voice/planner')
 const { confirmReasons } = await import('@/voice/actions')
@@ -468,7 +470,7 @@ test('"stop everything" typed while the bar talks to one Claude stops the board,
   assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
 })
 
-test('"stop everything" is the board’s stop with a question or a charter in front as well; words around it make it a reply', () => {
+test('"stop everything" is the board’s stop with a question or a charter in front as well; words around it make it a reply', async () => {
   const stops = [
     'stop everything', 'Stop everything!', ' halt all agents. ', 'panic', 'panic stop', 'STOP ALL',
     'stop everything now', 'stop everything please', 'stop everything, please!', 'please stop everything', 'Please, stop everything now!!',
@@ -488,10 +490,30 @@ test('"stop everything" is the board’s stop with a question or a charter in fr
   for (const t of spoken) assert.equal(saysStopAll(t), true, t)
   for (const t of replies) assert.equal(isReply(t), true, t)
   assert.equal(isReply('@Maya stop everything'), false, 'said to somebody else, as before')
-  // what the bar does with it: past the reply, where both ways on lead to the stop
-  const bar = fs.readFileSync('src/renderer/src/voice/CommandBar.tsx', 'utf8')
-  assert.match(bar, /if \(f\?\.replyTo && isReply\(t\)\) \{/)
-  assert.equal(bar.match(/replyTo\.send\(/g)?.length, 1, 'the only place a reply is sent from')
+
+  // what Enter does with it, also with a plan that waits or a card of Oracle's beside the question
+  const got: string[] = []
+  const question = { key: 'q', kind: 'ready', actions: [], replyTo: { label: 'a', send: (t: string) => got.push(t) } }
+  const beside = [
+    () => {},
+    () => useVoice.setState({ pending: { id: 'x', actions: [], steps: [], prompt: '', projectId: 'p', at: Date.now() } } as any),
+    () => useHelm.setState({ tried: { request: '', doing: '', failed: '', tried: '', next: 'go on', to: { id: 'a', name: 'a' } } } as any),
+    () => useHelm.setState({ tried: null, card: { id: 'c', request: '', source: 'typed', reply: '', options: [{ kind: 'panel', label: 'Loops', detail: '', panel: 'loops' }], ran: null } } as any)
+  ]
+  for (const put of beside) {
+    useInbox.setState({ items: [question], front: 'q' } as any)
+    put()
+    enter('stop everything, please!')
+    await settle()
+    assert.deepEqual([got, new Set(usePanic.getState().paused)], [[], new Set(['a', 'member', 'b'])])
+    await resumeAfterPanic()
+  }
+  useHelm.setState({ card: null })
+  useVoice.setState({ pending: null })
+  enter('yes, stop everything')
+  await settle()
+  assert.deepEqual([got, usePanic.getState().paused], [['yes, stop everything'], []])
+  useInbox.setState({ items: [], front: null })
 })
 
 test('the shortcut works in a window of consoles too: the same handler takes the key there', async () => {
