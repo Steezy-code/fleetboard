@@ -472,6 +472,10 @@ export const thawTrees = (trees: Tree[]) =>
  * End a tree that may still be growing. taskkill lists the processes once and ends those, and on a busy
  * machine seconds pass in between: what the tree starts meanwhile runs on, with nothing that leads to it.
  * A frozen process starts nothing, so here the tree is frozen first, then ended.
+ *
+ * ponytail: a tree that keeps growing through every pass is frozen in part ("partial"). That part is ended,
+ * and what it started last runs on. To close it, start the program in a Windows job object, which ends all
+ * that was ever started in it; that takes a native module or a helper that starts it.
  */
 export async function endTree(root: number | undefined) {
   if (!root || !IS_WIN) return killTree(root)

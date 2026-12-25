@@ -408,7 +408,7 @@ test('quitting ends what is held, but not a process whose birth is not known', w
   for (const h of unknown.held) h.born = '0'
   await letAllGo()
   const gone = started.find((p) => p.pid === known.root)!
-  if (gone.exitCode === null && gone.signalCode === null) await once(gone, 'exit')
+  if (gone.exitCode === null && gone.signalCode === null) await once(gone, 'exit', { signal: AbortSignal.timeout(30_000) })
   assert.ok(frozen(unknown.root))
 })
 
