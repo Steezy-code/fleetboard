@@ -24,6 +24,7 @@ export function HelmCard() {
   const [bottom, setBottom] = useState(150)
   const [hover, setHover] = useState(false)
   const [, tick] = useState(0)
+  const box = useRef<HTMLDivElement>(null)
   const firstProject = useRef(projectId)
 
   // a different project: the card no longer applies
@@ -59,6 +60,11 @@ export function HelmCard() {
     }
   })
 
+  // another card is read from its top as well
+  useLayoutEffect(() => {
+    if (box.current) box.current.scrollTop = 0
+  }, [up])
+
   // Esc dismisses (not while typing in a console or a dialog is up)
   useEffect(() => {
     if (!up) return
@@ -92,8 +98,10 @@ export function HelmCard() {
 
   return (
     <div
+      ref={box}
       className={`helm-card ${tried ? 'tried' : ''}`}
-      style={{ bottom }}
+      // it ends below the top bar (46 px) and scrolls as a whole: what a button does is written above it
+      style={{ bottom, maxHeight: `calc(100vh - ${bottom + 54}px)` }}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -154,9 +162,8 @@ function TriedParts({ doing, failed, tried, next, to }: Tried) {
         {part('Doing', doing)}
         {part('Failed', failed)}
         {part('Tried', tried)}
+        {part('Suggested next step', next)}
       </dl>
-      {/* never scrolled away: what the button sends is what is seen above it */}
-      {next && <dl className="helm-tried step">{part('Suggested next step', next)}</dl>}
       {to && (
         <div className="helm-opt">
           <button className="helm-opt-main" onClick={() => void sendStep()}>

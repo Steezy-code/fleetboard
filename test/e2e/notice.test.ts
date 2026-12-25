@@ -69,6 +69,13 @@ const inBar = async (k: string, code: string, n: number) => {
   await app.press(k, code, n)
 }
 const caption = async () => (await app.texts('.voice-caption'))[0] ?? ''
+/** whether a click in its middle would be on it */
+const inView = (selector: string) =>
+  app.eval((selector) => {
+    const e = document.querySelector(selector)!
+    const r = e.getBoundingClientRect()
+    return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+  }, selector)
 
 let maya = ''
 let dot = ''
@@ -205,6 +212,16 @@ test('"Summarise what it tried" brings Oracle’s card, and only a click on its 
   assert.equal(await app.eval((sel) => document.querySelector<HTMLInputElement>(sel)!.value, BAR), '')
   assert.equal((await app.texts('.helm-card')).length, 1)
   await shot('held')
+
+  // in a low window it ends below the top bar and scrolls from its top: nobody gets to the button before the step
+  const [w, h] = await app.eval(() => [innerWidth, innerHeight])
+  await app.resize(900, 620)
+  await app.waitFor(() => inView('.helm-card .helm-x'), { label: 'its close button, not under the top bar' })
+  assert.equal(await inView('.helm-card .helm-opt-main'), false)
+  await shot('held-low')
+  await app.eval(() => document.querySelector('.helm-card')!.scrollTo(0, 1e4))
+  assert.equal(await inView('.helm-card .helm-opt-main'), true)
+  await app.resize(w!, h!)
 
   await click('.helm-card .helm-opt-main', 'Send this to Cleo')
   await app.waitFor(() => typed().includes(STEP), { label: 'the step in the terminal' })
