@@ -798,7 +798,13 @@ test('a change of the user’s that the branch has undone is shown, also where t
   const shown = async () => ((await at.look()).diff.match(/^[-+]\w.*/gm) ?? []).join(' ')
   assert.equal(g(at.d, 'merge-base', '--all', 'HEAD', at.branch).split('\n').length, 2)
   assert.equal(await shown(), '-fixed +one')
-  // with a git that cannot say what the merge makes, or where it ends in a conflict, that and the user's newer work
+  // where the merge ends in a conflict the branch as it is, and not a file with git's marks in it
+  commit(at.d, 'mine', { 'app/c.ts': 'mine\n' })
+  commit(at.top, 'theirs', { 'app/c.ts': 'theirs\n' })
+  assert.equal(await shown(), '-mine +theirs -fixed +one')
+  g(at.d, 'reset', '-q', '--hard', 'HEAD~1')
+  g(at.top, 'reset', '-q', '--hard', 'HEAD~1')
+  // with a git that cannot say what the merge makes, that and the user's newer work
   const now = childProcess.execFile as any
   t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, done: any) => (args.includes('merge-tree') ? setImmediate(done, Object.assign(new Error('usage'), { code: 129 }), '', 'usage: git merge-tree\n') : now(file, args, opts, done)))
   syncBuiltinESMExports()
