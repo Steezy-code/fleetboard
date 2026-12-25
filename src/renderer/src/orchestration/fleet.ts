@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { BoardNode, ConsoleData, ConsoleStatus, Group, Project, Wire } from '@shared/types'
+import type { Doubt } from '@shared/stop'
 import { useApp } from '../state/store'
 
 // Fleet model shared by the mission map, the orchestrator and loops: every console / team /
@@ -105,6 +106,12 @@ export const STATUS_TEXT: Record<ConsoleStatus, string> = {
   paused: 'paused',
   exited: 'exited'
 }
+
+/** How the tile of a paused console says it instead, while its pause is not a whole one. */
+export const PAUSE_TEXT: Record<Doubt, string> = { pausing: 'pausing…', partial: 'paused in part', unconfirmed: 'pause not confirmed' }
+
+/** STATUS_TEXT, but for a console that is not frozen yet. */
+export const statusText = (status: ConsoleStatus, doubt?: Doubt) => (status === 'paused' && doubt === 'pausing' ? PAUSE_TEXT.pausing : STATUS_TEXT[status])
 
 export const BUCKET_LABEL: Record<Bucket, string> = { working: 'Working', 'needs-you': 'Needs you', idle: 'Idle', done: 'Done' }
 

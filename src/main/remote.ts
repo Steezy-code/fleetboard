@@ -219,7 +219,7 @@ export function remoteState() {
   const p = currentProject()
   const names = consoleNames()
   const live = ctx.ptys.list()
-  const consoles = live.map((i) => ({ id: i.id, name: names.get(i.id)?.name ?? i.agentId, agent: names.get(i.id)?.agentId ?? i.agentId, status: ctx.ptys.status(i.id) ?? 'exited' }))
+  const consoles = live.map((i) => ({ id: i.id, name: names.get(i.id)?.name ?? i.agentId, agent: names.get(i.id)?.agentId ?? i.agentId, status: ctx.ptys.status(i.id) ?? 'exited', pausing: i.doubt === 'pausing' }))
   const approvals = consoles
     .filter((c) => c.status === 'needs-you')
     .map((c) => {

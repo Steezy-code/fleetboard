@@ -20,10 +20,10 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
     addEventListener(type: string, fn: () => void) { this.on[type] = fn },
     querySelectorAll: () => []
   })
-  const run = async (status: string) => {
+  const run = async (status: string, pausing = false) => {
     const byId = new Map<string, any>()
     const posts: { path: string; body: string }[] = []
-    const state = { project: { id: 'p', name: 'p' }, consoles: [{ id: 'a', name: 'Maya', status }], approvals: [], asks: [], ready: null }
+    const state = { project: { id: 'p', name: 'p' }, consoles: [{ id: 'a', name: 'Maya', status, pausing }], approvals: [], asks: [], ready: null }
     new Script(PAGE_JS).runInNewContext({
       location: { hash: '#secret', pathname: '/' },
       history: { replaceState() {} },
@@ -44,14 +44,22 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
       }
     })
     await new Promise((r) => setTimeout(r, 10))
-    return { button: byId.get('main').children.find((c: any) => c.textContent === 'Pause all'), posts, toast: () => byId.get('toast')?.textContent }
+    const main = byId.get('main').children
+    const word = main.find((c: any) => c.className === 'row').children.find((c: any) => c.className.startsWith('st ')).textContent
+    return { button: main.find((c: any) => c.textContent === 'Pause all'), word, posts, toast: () => byId.get('toast')?.textContent }
   }
   const page = await run('working')
   page.button.on.click()
   await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(page.posts, [{ path: '/api/pause-all', body: '{}' }])
   assert.equal(page.toast(), 'Paused 1. maya only in part: something it started is still running. 2 not on this board still running.')
-  assert.equal((await run('paused')).button, undefined, 'nothing left to pause')
+  const paused = await run('paused')
+  assert.equal(paused.button, undefined, 'nothing left to pause')
+  assert.equal(paused.word, 'paused')
+  // its processes are not frozen yet: it says so, and is as little to be paused as one that is
+  const pausing = await run('paused', true)
+  assert.equal(pausing.button, undefined)
+  assert.equal(pausing.word, 'pausing…')
 })
 
 test('an approval card on the phone says why it is asking, right under the command', () => {

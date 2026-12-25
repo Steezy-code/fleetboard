@@ -284,7 +284,7 @@ export interface PtyInfo {
   sessionId?: string
   /** started with its auto-approval flag, which it keeps whatever the setting says later */
   autoApproves: boolean
-  /** paused, but only in part or not for sure */
+  /** paused, but still on its way, only in part or not for sure */
   doubt?: import('./stop').Doubt
 }
 

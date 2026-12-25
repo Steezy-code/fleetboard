@@ -91,7 +91,7 @@ interface AppState {
   live: Record<string, boolean>
   /** the live ones whose process was started with auto-approval: what they do now, not the setting */
   approving: Record<string, boolean>
-  /** paused consoles whose pause is only in part, or not for sure */
+  /** paused consoles whose pause is still on its way, only in part, or not for sure */
   doubts: Record<string, Doubt>
   /** node shown full-window (maximize button) */
   focusedNode: string | null

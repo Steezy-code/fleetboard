@@ -57,7 +57,7 @@ interface Session {
   turn: number
   /** the pause in effect: what its freeze did */
   frozen?: Promise<Freeze>
-  /** set once that is known and it is less than a whole freeze */
+  /** `pausing` until that is known, then set only if it is less than a whole freeze */
   doubt?: Doubt
   /** its processes, and which of them are frozen */
   tree: Tree
@@ -458,17 +458,18 @@ export class PtyManager {
   private thaw = (ss: Session[]): Promise<boolean>[] => thawTrees(ss.map((s) => s.tree))
 
   /**
-   * Pause these consoles at once; what became of each. The tile says paused straight away, and takes it
-   * back when the freeze turns out not to have worked, so that Pause can be pressed again. One already
-   * paused is waited for and answers for itself; one paused in part, or not for sure, is tried again.
+   * Pause these consoles at once; what became of each. They count as paused straight away, so that nothing
+   * types into one meanwhile, and the tile says "pausing…" until the freeze is confirmed. When it turns out
+   * not to have worked that is taken back, so that Pause can be pressed again. One already paused, or still
+   * pausing, is waited for and answers for itself; one paused in part, or not for sure, is tried again.
    */
   pauseMany(ids: string[]): Promise<Freeze[]> {
     const all = ids.map((id) => this.sessions.get(id))
-    const go = all.filter((s) => s && (!s.tracker.paused || s.doubt)) as Session[]
+    const go = all.filter((s) => s && (!s.tracker.paused || (s.doubt && s.doubt !== 'pausing'))) as Session[]
     const froze = this.freeze(go)
     go.forEach((s, i) => {
       const turn = ++s.turn
-      this.setPaused(s, true)
+      this.setPaused(s, true, 'pausing')
       s.frozen = froze[i]!.then((did) => {
         if (this.sessions.get(s.id) !== s) {
           this.letGo(s)
@@ -476,7 +477,7 @@ export class PtyManager {
         }
         if (s.turn !== turn) return did
         if (did === 'failed' || did === 'ended') this.setPaused(s, false)
-        else if (did !== 'ok') this.setPaused(s, true, did)
+        else this.setPaused(s, true, did === 'ok' ? undefined : did)
         return did
       })
     })
@@ -506,8 +507,11 @@ export class PtyManager {
     const changed = s.doubt !== doubt
     s.doubt = doubt
     if (this.sessions.get(s.id) !== s) return
-    this.evaluate(s)
+    // The tile asks for the doubt of a paused console only. So it is told first, and last when the console
+    // is no longer paused: the other way round the tile could say "paused" between the two.
+    if (!paused) this.evaluate(s)
     if (changed) this.emit('pty:doubt', s.id, doubt ?? null)
+    if (paused) this.evaluate(s)
   }
 
   /** Pause one console; how far it went. One that ended before the freeze is no failure: its tile says so. */

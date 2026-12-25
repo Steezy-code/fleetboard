@@ -36,6 +36,7 @@ const running = new Map<string, string>()
 let refuses: string[] = []
 /** ids whose freeze is less than whole, and how */
 let doubts: Record<string, 'partial' | 'unconfirmed'> = {}
+const setDoubt = (id: string, doubt: string | null) => ipc.emit('pty:doubt', id, doubt)
 let paused: string[] = []
 let resumed: string[] = []
 let gate: Promise<void> | null = null
@@ -52,11 +53,11 @@ const ctx = {
     pauseMany: async (ids: string[]) => {
       const fresh = ids.filter((id) => running.get(id) !== 'paused')
       paused.push(...fresh)
-      fresh.forEach((id) => setStatus(id, 'paused'))
+      fresh.forEach((id) => (setDoubt(id, 'pausing'), setStatus(id, 'paused')))
       await gate
       const bad = fresh.filter((id) => refuses.includes(id))
       bad.forEach((id) => setStatus(id, 'working'))
-      ids.forEach((id) => ipc.emit('pty:doubt', id, doubts[id] ?? null))
+      ids.forEach((id) => setDoubt(id, doubts[id] ?? null))
       return ids.map((id) => (bad.includes(id) ? 'failed' : (doubts[id] ?? 'ok')))
     },
     resumeMany: async (ids: string[]) => {
@@ -151,6 +152,24 @@ test('while the freeze is on its way the bar says so, and only then that all are
   open()
   await stop
   assert.equal(label(), 'All paused')
+})
+
+test('a console still pausing is no doubt the bar names, next to one that is paused', async () => {
+  let open = () => {}
+  gate = new Promise((r) => (open = r))
+  const stop = panicStop()
+  await settle()
+  // one freeze has landed, the others not yet
+  setDoubt('a', null)
+  assert.deepEqual([useApp.getState().doubts.a, useApp.getState().doubts.b], [undefined, 'pausing'])
+  assert.equal(label(), 'Pausing…')
+  open()
+  await stop
+  // paused again on its own tile, once the stop is through
+  setDoubt('a', 'pausing')
+  assert.equal(label(), 'All paused')
+  setDoubt('a', 'partial')
+  assert.match(label()!, /a only in part/)
 })
 
 test('a console whose freeze failed is named, and a second press tries it again', async () => {

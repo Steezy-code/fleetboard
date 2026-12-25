@@ -62,9 +62,9 @@ export async function stopBoard(ctx: MainContext, projectId: string, known: stri
   if (!ids.length) return { ...NOTHING_PAUSED }
   const s = of(projectId)
   // What this press answers for: the ones that run, and its own that an earlier press did not wholly
-  // stop. One the user paused stays the user's to resume, but its freeze may still be on its way, so it
-  // is asked for as well, and named here if it fails.
-  const mine = new Set(there.filter((i) => ctx.ptys.status(i.id) !== 'paused' || (i.doubt && s.paused.has(i.id))).map((i) => i.id))
+  // stop; one that press is still pausing is left to it. One the user paused stays the user's to resume,
+  // but its freeze may still be on its way, so it is asked for as well, and named here if it fails.
+  const mine = new Set(there.filter((i) => ctx.ptys.status(i.id) !== 'paused' || (i.doubt && i.doubt !== 'pausing' && s.paused.has(i.id))).map((i) => i.id))
   // remembered before it is known to have worked: a window that dies meanwhile must not lose them
   for (const id of mine) (take(s, id), s.paused.add(id))
   s.pausing++

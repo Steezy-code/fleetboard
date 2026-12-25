@@ -17,7 +17,7 @@ import { delivering, heldRestart, restarting, restarts, useModels } from '../eng
 import { popIn, popOut, popoutOf, usePopouts, windows } from '../engine/popouts'
 import { diffLabel } from '@shared/live'
 import { currentTerminalTheme } from '../ui/theme'
-import { STATUS_TEXT } from '../orchestration/fleet'
+import { PAUSE_TEXT, STATUS_TEXT } from '../orchestration/fleet'
 import { newLimit, parseTokens } from '@shared/limit'
 import { countsTokens } from '../continuity/usageStore'
 import { fmtTokens } from '../continuity/format'
@@ -320,7 +320,7 @@ export function ConsoleHeader({ node }: Props) {
       <LimitPill node={node} />
       <span className="status-pill" title={doubt ? pauseNotes({ failed: [], partial: [], unconfirmed: [], [doubt]: [node.id] }, () => 'Paused')[0] : doing}>
         <span className="status-dot" />
-        {doing ? <span className="status-doing">{doing}</span> : doubt ? (doubt === 'partial' ? 'paused in part' : 'pause not confirmed') : STATUS_TEXT[status]}
+        {doing ? <span className="status-doing">{doing}</span> : doubt ? PAUSE_TEXT[doubt] : STATUS_TEXT[status]}
       </span>
     </div>
   )
