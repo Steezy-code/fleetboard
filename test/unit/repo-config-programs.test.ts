@@ -32,7 +32,7 @@ test('a plain repo, or one with the usual tools, names nothing to refuse', async
     ['filter.lfs.clean', 'git-lfs clean -- %f'],
     ['filter.lfs.process', 'git-lfs filter-process'],
     ['filter.git-crypt.smudge', '"git-crypt" smudge'],
-    // husky's: the sweep points hooks at an empty folder, so this is not a reason to skip
+    // husky's: no hook runs on the sweep's calls (no-hooks.test.ts), so this is not a reason to skip
     ['core.hooksPath', '.husky/_'],
     ['user.name', 'someone']
   ])
@@ -289,12 +289,4 @@ test('a sweep without a fetch fetches nothing: not what a partial clone lacks ei
     fs.rmSync(path.join(d, '.git', 'objects', tree.slice(0, 2), tree.slice(2)), { force: true })
   })
   assert.throws(() => execFileSync('git', ['cat-file', '-e', tree], { cwd: d, stdio: 'pipe', env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } }), 'it was fetched')
-})
-
-test('the hooks path the app’s own git calls use is an empty folder', async () => {
-  const { NO_HOOKS } = await import('../../src/main/run')
-  assert.equal(NO_HOOKS[0], '-c')
-  const dir = NO_HOOKS[1]!.replace(/^core\.hooksPath=/, '')
-  assert.ok(fs.statSync(dir).isDirectory())
-  assert.deepEqual(fs.readdirSync(dir), [])
 })

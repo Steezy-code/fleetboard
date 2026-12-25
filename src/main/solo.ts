@@ -8,7 +8,7 @@ import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfini
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
+import { ghEnv, git as runGit, run } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -16,7 +16,7 @@ import { ghEnv, git as runGit, NO_HOOKS, run } from './run'
 
 const PREFIX = 'solo-'
 const git = async (cwd: string, args: string[]) => {
-  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 32 * 1024 * 1024, gitOpts: NO_HOOKS })
+  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 32 * 1024 * 1024 })
   return { ok: r.code === 0, stdout: r.stdout, err: (r.stderr.trim() || r.stdout.trim()).slice(0, 600) }
 }
 

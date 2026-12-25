@@ -2,7 +2,6 @@ import { execFile, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loginEnv } from './env'
-import { dirs } from './paths'
 import { GUARDED, launch, launchOptions, programFile } from './platform'
 
 // One way to run a child process, and one answer to what git's environment and arguments must be.
@@ -141,7 +140,7 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
 /**
  * Config keys a repository can set to name a program that the sweep's own git calls (status, log,
  * an opt-in fetch) could run. core.fsmonitor and log.showSignature are switched off for every call
- * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
+ * above, the pager is cat (gitEnv), and hooks do not run (NO_HOOKS); these are the rest.
  * The part in the middle of a key may be empty and may hold any character, a line separator too.
  *
  * ponytail: a list of what is known to be dangerous, and it has missed some before. A new git (or git-lfs) can add a
@@ -221,12 +220,59 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
 }
 
 /**
- * For git calls the app makes on its own behalf, where a repository's hooks must not run: hooks are
- * programs, and with husky or lefthook they live in tracked files that an agent allowed to edit files
- * (but not to run commands) can change. An empty folder as the hooks path, since `--no-verify` covers
- * only the commit hooks and not post-checkout, post-merge or reference-transaction.
+ * On the git calls the app makes by itself no hook runs: hooks are programs, and with husky or lefthook
+ * they live in tracked files that an agent allowed to edit files (but not to run commands) can change.
+ * `--no-verify` covers only the commit hooks and not post-checkout, post-merge or reference-transaction.
+ *
+ * Hooks in a folder: git is pointed to one that cannot be. The app's own program is a file, so nothing is in it and
+ * nothing can be put there. An empty folder does not stay empty: git-lfs installs its hooks wherever this points.
+ *
+ * Hooks in a config (git 2.54 and later) have no switch for all, only one for each name, so git is asked for the names
+ * first (hooksOff).
+ *
+ * What this does not cover:
+ * - other programs a config names: filters (git-lfs needs them), merge drivers, gpg.program, and on a push
+ *   credential.helper, remote.<name>.receivepack and the hooks of a remote that is a folder on this disk;
+ * - a config that changes between the question and the call;
+ * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
+ *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
+ * - a submodule's own config, where a push goes on into submodules (push.recurseSubmodules). The other calls do not go
+ *   there: with submodule.recurse on, `merge --abort` did, and ran its hooks.
  */
-export const NO_HOOKS = ['-c', `core.hooksPath=${dirs.noHooks}`]
+const NO_HOOKS = ['-c', `core.hooksPath=${process.execPath}`]
+
+/**
+ * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
+ * would double their cost. It would run one if it had to fetch an object that a partial clone lacks, so on these it may
+ * not (a git that does not know the variable has no hooks in its config either). A call that is not in this list is
+ * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed.
+ */
+const LOOKS = /^(rev-parse|rev-list|merge-base|status|log|ls-files|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
+
+/**
+ * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
+ * of them includes. As environment and not as -c, which would end a name at the first "=" in it.
+ *
+ * Throws where the names cannot be had. Git is not run then: nobody knows what it would run. Next to nothing is refused
+ * that would have worked, as a config git cannot read stops the call itself too: only a hook whose name is not UTF-8,
+ * and a question that took over 20 seconds.
+ *
+ * ponytail: asked before every such call, also of a git too old for these hooks: one more git, some 35 ms on Windows. An
+ * answer kept for the next call would save that, and miss what an agent wrote in between.
+ */
+async function hooksOff(cwd: string, env: Record<string, string>, first: string[]): Promise<Record<string, string>> {
+  const r = await run('git', [...first, 'config', '--list', '-z'], { cwd, env })
+  if (r.code !== 0) throw new Error(`its settings could not be read, and they may name hooks (${r.stderr.trim().split('\n')[0]})`)
+  // an entry is key LF value; the name is all between the first dot and the last, and may be missing
+  const keys = r.stdout.split('\0').map((e) => e.split('\n')[0]!)
+  const hooks = [...new Set(keys.filter((k) => k.startsWith('hook.')).map((k) => k.slice(0, k.lastIndexOf('.'))))]
+  // bytes that are not UTF-8 arrive as this character, and would not be the same name on the way back
+  const lost = hooks.find((h) => h.includes('\ufffd'))
+  if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
+  const at = Number(env.GIT_CONFIG_COUNT)
+  const off = hooks.flatMap((h, i) => [[`GIT_CONFIG_KEY_${at + i}`, `${h}.enabled`], [`GIT_CONFIG_VALUE_${at + i}`, 'false']])
+  return { ...Object.fromEntries(off), GIT_CONFIG_COUNT: String(at + hooks.length) }
+}
 
 /** Options for a git call. `gitOpts` go before the subcommand, where git wants them. */
 export interface GitOpts {
@@ -234,6 +280,8 @@ export interface GitOpts {
   input?: string
   maxBuffer?: number
   gitOpts?: string[]
+  /** let the hooks run: for what the user does by hand, as it would be in their own shell */
+  hooks?: boolean
   /** on top of gitEnv */
   env?: Record<string, string>
 }
@@ -250,11 +298,24 @@ export interface GitOpts {
 const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff-index', 'diff-files', 'range-diff', 'whatchanged'])
 
 /** The only way this app runs git. */
-export function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
-  const { gitOpts = [], env: more, ...rest } = opts
+export async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
+  const { gitOpts = [], env: more, hooks, ...rest } = opts
   // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env: { ...env, ...more }, ...rest }))
+  // not on a push: it may have to bring a submodule's commits along, and says so when it cannot
+  const own = hooks ? [] : [...NO_HOOKS, ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
+  const first = [...GIT_OPTS, ...own, ...gitOpts]
+  const env = { ...(await gitEnv()), ...more }
+  if (!hooks) {
+    if (LOOKS.test(args.slice(at).join(' '))) env.GIT_NO_LAZY_FETCH = '1'
+    else
+      try {
+        Object.assign(env, await hooksOff(cwd, env, first))
+      } catch (e: any) {
+        return { code: 128, stdout: '', stderr: `git was not run: ${e.message}` }
+      }
+  }
+  return run('git', [...first, ...hardened], { cwd, env, ...rest })
 }

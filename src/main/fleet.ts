@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { NO_HOOKS, ghEnv, run, git as runGit } from './run'
+import { ghEnv, run, git as runGit } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -173,8 +173,8 @@ function findMember(s: FleetState, ref: string): FleetMember | undefined {
  */
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
   // the team's commits, merges, worktree adds and removals are the app's, made on files agents wrote:
-  // no repository hook runs on them, the user's own checkout included (see run.ts NO_HOOKS)
-  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024, gitOpts: NO_HOOKS })
+  // no repository hook runs on them, the user's own checkout included (run.ts git)
+  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
   return { ok: r.code === 0, out: r.stdout.trim(), err: r.stderr.trim() }
 }
 
@@ -219,8 +219,16 @@ const addAll = async (cwd: string) => git(cwd, ['add', '-A', '--', '.', ...(awai
 export async function createWorktree(repoCwd: string, projectPath: string, projectId: string, dirName: string, branch: string) {
   const dir = path.join(treesDir, assertProjectId(projectId), dirName)
   fs.mkdirSync(path.dirname(dir), { recursive: true })
-  const r = await git(repoCwd, ['worktree', 'add', '-b', branch, dir, 'HEAD'])
+  // the files in a second step, which git otherwise takes in a process of its own: that one reads the config as it is for
+  // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call
+  const r = await git(repoCwd, ['worktree', 'add', '--no-checkout', '-b', branch, dir, 'HEAD'])
   if (!r.ok) throw new Error(`git worktree add failed: ${r.err}`)
+  const files = await git(dir, ['reset', '--hard', '--no-recurse-submodules'])
+  if (!files.ok) {
+    // as git does when it cannot write them
+    await git(repoCwd, ['worktree', 'remove', '--force', dir])
+    throw new Error(`git worktree add failed: ${files.err}`)
+  }
   linkHeavyDirs(projectPath, dir)
   return dir
 }
@@ -724,7 +732,7 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
   const present = top ? incoming.filter((f) => fs.existsSync(path.join(top, f))) : []
   if (!present.length) return []
   // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are
-  const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000, gitOpts: NO_HOOKS })
+  const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
   return r.code === 0 ? r.stdout.split('\0').filter(Boolean) : []
 }
 

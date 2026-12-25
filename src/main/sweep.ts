@@ -4,7 +4,7 @@ import path from 'node:path'
 import { isFailing } from '@shared/ci'
 import type { MainContext } from './context'
 import { which } from './env'
-import { NO_HOOKS, ghEnv, git, programsInRepoConfig, run, type RunOut } from './run'
+import { ghEnv, git, programsInRepoConfig, run, type RunOut } from './run'
 import { toRendererPath } from './platform'
 import { dirs, readJson } from './paths'
 
@@ -382,12 +382,12 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   const ghenv = await ghEnv()
   const cwd = c.path
   // These are repos found by walking the user's folders, not ones they opened, so nothing they name is
-  // run: through run.ts (no fsmonitor, no signature program), hooks pointed at an empty folder (husky
-  // and the like set a hooks path in the repo's own config), and a repo whose config names any other
+  // run: through run.ts (no fsmonitor, no signature program, no hooks: husky and the like set a hooks
+  // path in the repo's own config), and a repo whose config names any other
   // program for git to run is left alone below. Nor does git fetch by itself what a partial clone lacks, as it would
   // for a status: only the fetch the user asked for uses the network, and that one may need such an object.
   const g = (args: string[], timeout?: number) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS, env: args[0] === 'fetch' ? {} : { GIT_NO_LAZY_FETCH: '1' } })
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, env: args[0] === 'fetch' ? {} : { GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),

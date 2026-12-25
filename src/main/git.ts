@@ -9,8 +9,9 @@ import { ghEnv, run, git as runGit, type GitOpts, type RunOut } from './run'
 
 // Git card / GitHub panel IPC. Every handler resolves to { ok: true, ... } or { ok: false, error }.
 
-// a diff of a large working tree is the reason for the generous buffer
-const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, ...opts })
+// a diff of a large working tree is the reason for the generous buffer. What writes here is what the user clicked, so their
+// hooks run, as in their own shell
+const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, hooks: true, ...opts })
 
 /** The useful part of git's stderr (drops hints and blank lines). */
 function cleanErr(r: RunOut, fallback = 'git failed') {
