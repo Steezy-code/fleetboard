@@ -33,7 +33,7 @@ export interface FleetMember {
   /** a Lead's: how many times it has set the plan, and how many Ready cards it has made (main/teamrecord.ts) */
   plans?: number
   cards?: number
-  /** its console could not be started, so nothing ever ran in it */
+  /** its console could not be started, or was closed before it had: nothing ever ran in it */
   neverRan?: boolean
 }
 

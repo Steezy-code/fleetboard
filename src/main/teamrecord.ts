@@ -19,7 +19,7 @@ import { spentIn } from './usage'
  * work may still be at it when its first card is merged, and that work is in neither. Only Claude
  * Code's logs say which folder they belong to (usage.ts spentIn); with any other CLI on the team, or a
  * member whose log is not found, the total is not known, and the record says so rather than give the
- * part that is. A member whose console could not be started spent nothing.
+ * part that is. A member whose console could not be started, or was closed before it had, spent nothing.
  *
  * Tasks are the last plan's, while time and tokens are the whole team's: they belong together only
  * for a team that planned once and made one Ready card, so both are counted here (estimate.ts pastTeams).
