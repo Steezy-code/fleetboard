@@ -13,7 +13,8 @@ export interface IpcContract {
   'store:setSettings': { args: [patch: Partial<Settings>]; result: Settings }
   'store:projectId': { args: [path: string]; result: string }
   'store:loadProject': { args: [id: string]; result: Project | null }
-  'store:saveProject': { args: [project: Project]; result: void }
+  /** how long the save held main, in ms */
+  'store:saveProject': { args: [project: Project]; result: number }
   'pty:spawn': { args: [request: PtySpawnRequest]; result: PtyInfo }
   'pty:list': { args: []; result: PtyInfo[] }
   'pty:info': { args: [id: string]; result: PtyInfo | null }

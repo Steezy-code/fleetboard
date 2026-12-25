@@ -7,6 +7,7 @@ import { invoke, on, IS_WIN } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { panicLabel, resumeAfterPanic, usePanic } from '../engine/panic'
 import { UsagePill } from './UsagePill'
+import { HealthChip } from './HealthChip'
 import { closeWorkspaceAsking } from './closeWorkspace'
 import { popOut } from '../engine/popouts'
 
@@ -134,6 +135,8 @@ export function TopBar() {
       </button>
 
       <div className="spacer drag" />
+      {/* next to the spacer, which gives up the room: nothing to the right of it moves */}
+      <HealthChip />
       <PanicBar />
       <PhoneInboxChip />
 

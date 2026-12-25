@@ -57,7 +57,7 @@ test('a settings file that cannot be written does not either', () => {
   fs.rmdirSync(appFile)
 })
 
-test('the bench hears how long each save took; without it nothing is printed, and the page is told neither way', (t) => {
+test('the page is told how long each save took, and it is printed for the bench only', (t) => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const ctx = { ipc: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn) }, emit: () => {} }
   const said = t.mock.method(console, 'log', () => {})
@@ -70,17 +70,19 @@ test('the bench hears how long each save took; without it nothing is printed, an
 
   delete process.env.FB_BENCH
   store.register(ctx as never)
-  assert.equal(save(board('bk4', 'quiet')), undefined)
+  const quiet = save(board('bk4', 'quiet'))
+  assert.ok(typeof quiet === 'number' && quiet > 0, String(quiet))
   assert.equal(said.mock.callCount(), 0)
 
   process.env.FB_BENCH = '1'
   store.register(ctx as never)
   const from = Date.now()
-  assert.equal(save(board('bk4', 'timed')), undefined)
+  const timed = save(board('bk4', 'timed')) as number
   assert.equal(said.mock.callCount(), 1)
   const [, at, ms] = /^\[bench\] save (\d+) ([\d.]+)$/.exec(String(said.mock.calls[0]!.arguments[0]))!
   assert.ok(Number(at) >= from && Number(at) <= Date.now(), 'when it ended')
   assert.ok(Number(ms) > 0 && Number(ms) <= Date.now() - from + 1, 'how long it took')
+  assert.equal(ms, timed.toFixed(2), 'and the page hears the same')
 
   assert.throws(() => save({ id: 'x' }), /refusing to save an invalid project/)
   assert.equal(said.mock.callCount(), 1, 'a refused save is not a sample')

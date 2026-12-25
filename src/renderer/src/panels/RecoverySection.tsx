@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BoardPreview, SnapshotInfo } from '@shared/recovery'
 import { errorText, request } from '../lib/api'
-import { useApp } from '../state/store'
+import { saveBoard, useApp } from '../state/store'
 
 export function RecoverySection() {
   const projectId = useApp((s) => s.project?.id)
@@ -22,7 +22,7 @@ export function RecoverySection() {
   })
   return <div className="settings-rows" style={{ padding: 14 }}>
     <div className="row" style={{ gap: 8 }}>
-      <button className="btn sm" disabled={busy} onClick={() => run(async () => { const board = useApp.getState().project; if (!board) return; await request('store:saveProject', board); const file = await request('recovery:export'); if (file) useApp.getState().toast(`Board exported to ${file}`, 'ok') })}>Export board</button>
+      <button className="btn sm" disabled={busy} onClick={() => run(async () => { const board = useApp.getState().project; if (!board) return; await saveBoard(board); const file = await request('recovery:export'); if (file) useApp.getState().toast(`Board exported to ${file}`, 'ok') })}>Export board</button>
       <button className="btn sm" disabled={busy} onClick={() => run(async () => setPreview(await request('recovery:import')))}>Import board…</button>
       <button className="btn sm" disabled={busy} onClick={() => run(async () => setSnapshots(await request('recovery:list')))}>Refresh snapshots</button>
     </div>

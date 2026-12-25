@@ -180,6 +180,7 @@ export const EVENT_CHANNELS = [
   "sweep:progress",
   "usage:progress",
   "usage:updated",
+  "win:seen",
 ] as const
 
 export type InvokeChannel = typeof INVOKE_CHANNELS[number]

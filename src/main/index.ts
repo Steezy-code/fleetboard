@@ -33,6 +33,7 @@ import * as stop from './stop'
 import { THEMES, themeById, type Theme } from '@shared/themes'
 import { toRendererPath } from './platform'
 import { catchStrayErrors, logError, logRepeated } from './errors'
+import { tellSeen } from './seen'
 import { appPermission, mediaTypesOf, webPermission } from './permissions'
 import * as journal from './journal'
 import { allowed, allowedPath, outsideMessage } from './roots'
@@ -229,6 +230,7 @@ function createWindow() {
     pageDead = false
     win.webContents.reload()
   })
+  tellSeen(win, ctx.emit)
   win.on('closed', () => {
     closePopouts()
     win = null

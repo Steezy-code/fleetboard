@@ -95,6 +95,7 @@ src/shared/ci.ts, time.ts, seq.ts, themes.ts  failing CI conclusions, the local 
 src/preload/index.ts     window.fb = { invoke, send, on, pathForFile }
 src/renderer/src/
   lib/api.ts             invoke(), on(), errorText(), uid(), runCli(), extractJson(), fileUrl()
+  lib/health.ts          whether Fleetboard itself is slow (long frames, slow saves), for the top bar's chip
   lib/journal.ts         journal(kind, text, detail): a Night-log line for anything done unattended
                          (main/journal.ts writes it)
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside

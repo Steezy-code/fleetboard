@@ -58,7 +58,7 @@ The JSON line also has:
 
 - `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
 - `savesDuringPan`: board saves during the eight sampled seconds.
-- `saveMs` and `saveMedianMs`: p95 and median time main spends inside `saveProject`, not counting receiving and checking the board, over at least 100 saves made one after another once the frames, echo and heap are measured. On Windows the terminals still print meanwhile; on POSIX their loop may have ended. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `saveMs` and `saveMedianMs`: p95 and median time main spends inside `saveProject`, not counting receiving and checking the board, over at least 100 saves made one after another once the frames, echo and heap are measured. On Windows the terminals still print meanwhile; on POSIX their loop may have ended. Main prints them only under `FB_BENCH=1`, which the runner sets.
 - `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. A component that runs and leaves its output unchanged is not counted; it shows only as a commit. The counting comes last, so it is in none of the other figures, and goes per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
 - `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
 

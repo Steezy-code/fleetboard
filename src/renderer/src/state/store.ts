@@ -15,6 +15,7 @@ import type {
 } from '@shared/types'
 import { DEFAULT_SETTINGS, SCHEMA_VERSION, mapWorkspaces } from '@shared/types'
 import { errorText, invoke, request, uid } from '../lib/api'
+import { noteSave } from '../lib/health'
 import { baseName } from '../workbench/paths'
 import { mayDropUnsaved } from '../lib/unsaved'
 import { currentMotion } from '../ui/motion'
@@ -305,6 +306,9 @@ function clearFocusReturn(w: Workspace): Workspace {
   return { ...w, camera: saved, extras }
 }
 
+/** Every save of a board goes through here: the top bar says when they are slow (lib/health.ts). */
+export const saveBoard = async (p: Project) => noteSave(await request('store:saveProject', p))
+
 let saveTimer: number | undefined
 let saveWarnedAt = 0
 /** the user was told that saving fails, and not yet that it works again */
@@ -342,7 +346,7 @@ async function saveNow(p: Project, retry = 0) {
   const isCurrent = () => useApp.getState().project === p
   if (retry && !isCurrent()) return
   try {
-    await request('store:saveProject', p)
+    await saveBoard(p)
     if (saveFailing) {
       useApp.getState().toast('The board is saved.', 'ok')
       // failing again after that has to be said, however soon
@@ -372,7 +376,7 @@ async function saveOpenBoard(rounds = 5): Promise<string | null> {
     if (!p) return null
     cancelScheduledSave()
     try {
-      await request('store:saveProject', p)
+      await saveBoard(p)
     } catch (e) {
       return errorText(e)
     }
@@ -542,7 +546,7 @@ export const useApp = create<AppState>((set, get) => {
       const previous = get().project
       if (previous && previous !== left && previous.id !== project.id) {
         cancelScheduledSave()
-        request('store:saveProject', previous).catch((e) => tellNotSaved(previous, e))
+        saveBoard(previous).catch((e) => tellNotSaved(previous, e))
       }
       set({ project, selection: [], panel: null, drawer: null, focusedNode: null })
       scheduleSave(project)
@@ -553,7 +557,7 @@ export const useApp = create<AppState>((set, get) => {
       const previous = get().project
       if (!previous) return
       cancelScheduledSave()
-      await request('store:saveProject', previous).catch((e) => {
+      await saveBoard(previous).catch((e) => {
         scheduleSave(get().project)
         throw e
       })

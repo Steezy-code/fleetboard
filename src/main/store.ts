@@ -446,6 +446,7 @@ export function register(ctx: MainContext) {
   ipc.handle('store:saveProject', (_e, p: Project) => {
     const ms = timedSave(p)
     if (bench) console.log(`[bench] save ${Date.now()} ${ms.toFixed(2)}`)
+    return ms
   })
   ipc.handle('store:forgetProject', (_e, id: string) => {
     app.projects = app.projects.filter((m) => m.id !== id)
