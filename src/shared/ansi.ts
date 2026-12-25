@@ -1,4 +1,4 @@
-// Terminal output to plain text, for matching words in a stream (loop triggers, headless CLI output).
+// Terminal output to plain text, for matching words in a stream (loop triggers, headless CLI output), and text for a terminal.
 // For what a console shows right now, main keeps a real screen model (src/main/screen.ts).
 
 // OSC/DCS strings end at the first BEL or ESC\, or at the next ESC when one was never terminated.
@@ -14,3 +14,10 @@ export const stripAnsi = (s: string) =>
     .replace(/\x1b\[\d+;\d+H/g, '\n')
     .replace(ANSI, '')
     .replace(/\r/g, '')
+
+/** Text the board types, and only text: a carriage return, Ctrl-C or an escape inside it would act as a key. */
+export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
+
+/** What sendToConsole types, for the user to read first: what is not seen, or turns the text around it, is written as \u{202e}. */
+export const shownText = (text: string) =>
+  pasteText(text.trim()).replace(/(?! )[\p{Cc}\p{Cf}\p{DI}\p{Z}\u2800]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)

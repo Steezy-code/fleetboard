@@ -190,7 +190,7 @@ function useMentionOptions(query: string | null): MentionOption[] {
       const n = activeWs()!.nodes.filter((x) => x.groupId === g.id).length
       out.push({ key: g.id, token: g.name.replace(/\s+/g, ''), label: g.name, meta: `team · ${n}`, color: ROLE_TINT[g.role], team: true })
     }
-    if (!q || 'everyone'.startsWith(q) || 'all'.startsWith(q)) out.push({ key: '__all', token: 'all', label: 'everyone', meta: 'all consoles here', team: true, color: 'var(--muted)' })
+    if (!q || 'everyone'.startsWith(q) || 'all'.startsWith(q)) out.push({ key: '__all', token: 'all', label: 'everyone', meta: 'all agents here', team: true, color: 'var(--muted)' })
     return out.slice(0, 9)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, sig])
@@ -248,7 +248,7 @@ export function CommandInput({
   // @query right before the caret
   const query = useMemo(() => {
     if (closed) return null
-    const m = /(^|\s)@([\w.-]*)$/.exec(text.slice(0, caret))
+    const m = /(^|\s)@([\p{L}\p{M}\p{N}_.-]*)$/u.exec(text.slice(0, caret))
     return m?.[2] ?? null
   }, [text, caret, closed])
   const mentions = useMentionOptions(query)
@@ -265,7 +265,7 @@ export function CommandInput({
       useBar.setState({ once: false })
       return void runSlash(`/${o.token}`)
     }
-    const before = text.slice(0, caret).replace(/@([\w.-]*)$/, `@${o.token} `)
+    const before = text.slice(0, caret).replace(/@([\p{L}\p{M}\p{N}_.-]*)$/u, `@${o.token} `)
     const after = text.slice(caret).replace(/^\S*\s?/, '')
     const next = before + after
     setText(next)

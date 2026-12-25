@@ -8,7 +8,7 @@
 import { activeLead, looksLikeBoardCommand, sendGoal } from '../engine/fleet'
 import { AGENTS, readOnlyAgent } from '@shared/agents'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive, leftOut } from '../engine/consoles'
+import { agentLabel, isLive, isShell, leftOut } from '../engine/consoles'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
@@ -20,6 +20,7 @@ import {
   currentConsole,
   describe,
   findAgentIn,
+  describeAll,
   freezeTargets,
   isPronoun,
   beginPlanRun,
@@ -107,7 +108,7 @@ export function parseDictation(raw: string): Dictation | null {
   const mentions: string[] = []
   let rest = text
   for (;;) {
-    const m = /^@([\w.-]+)[\s,:]*/.exec(rest)
+    const m = /^@([\p{L}\p{M}\p{N}_.-]+)[\s,:]*/u.exec(rest)
     const name = m?.[1]
     if (!m || !name) break
     mentions.push(name)
@@ -118,7 +119,7 @@ export function parseDictation(raw: string): Dictation | null {
     return { targets: mentions, text: rest.trim() }
   }
   // spoken: "at Maya, …" / "to Maya, …" / "Maya, …" / "Maya 2: …" / "hey Maya, …"
-  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\w][\w .'-]{0,40}?)\s*[,:]\s*(.+)$/is.exec(text)
+  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\p{L}\p{N}_][\p{L}\p{M}\p{N}_ .'-]{0,40}?)\s*[,:]\s*(.+)$/isu.exec(text)
   if (!m) return null
   const [, addressed = '', body = ''] = m
   const who = addressed.replace(/\s+(\d+|one|two|three|four|five|six|seven|eight|nine)$/i, (_x, n) => ` ${NUMBER_WORDS[n.toLowerCase()] ?? n}`)
@@ -450,6 +451,8 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!got?.body) return null
   const targets = targetsOf(got.who)
   if (!refsOrNull(targets)) return null
+  // "get build to work on Windows", "make build, lint and test pass": a goal, and a shell of that name would run the rest
+  if (/^(have|get|make|let)$/.test(verb) && recipients({ type: 'send', targets, text: got.body, submit: true }).ids.some(isShell)) return null
   return { actions: [{ type: 'send', targets, text: ownWords(original, got.body), submit: true }], say: '' }
 }
 
@@ -642,12 +645,12 @@ const QUIET: Action['type'][] = ['zoom', 'focus', 'openPanel']
 
 async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
-  const before = new Set(allConsoles().map((c) => c.id))
+  const made = new Set<string>()
   const results: ActionResult[] = []
   for (const a of actions) {
     if (a.type === 'say') continue
     try {
-      results.push(await runAction(a, before))
+      results.push(await runAction(a, made))
     } catch (e: any) {
       results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
     }
@@ -703,12 +706,14 @@ export function cancelPending() {
 }
 
 /** Run board actions, or park them behind a spoken / clicked confirm when they need one. */
-export async function plan(actions: Action[], sayText: string, userText: string, fromPlanner: boolean) {
-  if (!actions.length) {
+export async function plan(said: Action[], sayText: string, userText: string, fromPlanner: boolean) {
+  if (!said.length) {
     reply(sayText || "I'm not sure what to do with that.")
     return
   }
-  const steps = actions.filter((a) => a.type !== 'say').map(describe)
+  // what is asked about is what runs, whatever comes to the board or leaves it meanwhile
+  const actions = freezeTargets(said)
+  const steps = describeAll(actions)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
   // a model's words, which nobody has read yet
   if (fromPlanner && !(await mayRunIn(actions))) return reply('Cancelled.')
@@ -716,7 +721,7 @@ export async function plan(actions: Action[], sayText: string, userText: string,
   if (reasons.length) {
     const prompt = confirmPrompt(actions)
     const project = useApp.getState().project
-    setVoice({ pending: { id: uid('plan'), actions: freezeTargets(actions), steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
+    setVoice({ pending: { id: uid('plan'), actions, steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
     thread().add('system', prompt)
     speak(prompt)
     return
@@ -849,7 +854,7 @@ export async function runCommand(raw: string, source: Source) {
 
   // 3. local rules
   const local = parseLocal(text)
-  if (local) return plan(local.actions, local.say, text, false)
+  if (local) return plan(source === 'voice' ? local.actions.map((a) => (a.type === 'send' ? { ...a, spoken: true } : a)) : local.actions, local.say, text, false)
 
   // 4. Helm reads the whole board and suggests the best route
   let helmFailed = false

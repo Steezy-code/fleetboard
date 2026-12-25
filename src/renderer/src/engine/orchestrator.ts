@@ -32,7 +32,7 @@ export function resolveMention(word: string): string[] {
 }
 
 // "@word" after a space, comma or bracket; not "@types/node" (a path) and not "bob@example.com"
-const MENTION_RE = /(^|[\s,(])@([\w.-]+)(?![\w/@])/g
+const MENTION_RE = /(^|[\s,(])@([\p{L}\p{M}\p{N}_.-]+)(?![\p{L}\p{M}\p{N}_/@])/gu
 
 /**
  * Split a command into the @mentions that name consoles (taken out of the text) and the rest. Any

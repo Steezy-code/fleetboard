@@ -137,3 +137,12 @@ test('what the Orchestrator counts is who a command without a name reaches, and 
   useCommandLog.getInitialState().logs = useCommandLog.getState().logs
   assert.match(drawn(createElement(OrchestratorView, { scope: 'drawer' })), /not sent[\s\S]*Left out build-shell, which would run it as a command\. To send it there, name it\./)
 })
+
+test('a name in another script is one', () => {
+  const { project, live } = useApp.getState()
+  const ws = project!.workspaces[0]!
+  const con = (id: string, name: string) => ({ ...ws.nodes[0]!, id, groupId: undefined, data: { name, agentId: 'shell' } })
+  useApp.setState({ live: { ...live, k: true, t: true }, project: { ...project!, workspaces: [{ ...ws, nodes: [...ws.nodes, con('k', '構築'), con('t', 'テスト')] }] } as never })
+  assert.deepEqual(dispatchCommand('@構築 npm test').sent.map((s) => s.id), ['k'])
+  assert.deepEqual(parseMentions('@構築, @テスト npm test, mail a@構築.jp').mentions, ['構築', 'テスト'])
+})

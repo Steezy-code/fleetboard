@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../workbench/markdown'
 import { ArrowRight, Check, RefreshCw, Send, Square } from 'lucide-react'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel } from '../engine/consoles'
+import { agentColor, agentLabel, isShell } from '../engine/consoles'
 import { handoff, writeBrief } from '../engine/handoff'
 import { Modal, Seg } from '../ui/Modal'
 import { STATUS_TEXT, statusOf, useFleet, useInstalledAgents } from '../orchestration/fleet'
@@ -15,13 +15,14 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
   const fleet = useFleet()
   const statuses = useApp((s) => s.statuses)
   const live = useApp((s) => s.live)
-  const installed = useInstalledAgents()
+  // no terminal takes over work (engine/handoff.ts)
+  const installed = useInstalledAgents().filter((a) => a !== 'shell')
   const [sources, setSources] = useState<string[]>(() => from ?? useApp.getState().selection.filter((id) => fleet.consoles.some((c) => c.id === id)))
   const firstAgent = fleet.consoles.find((c) => c.id === sources[0])?.agentId
   const defaultTarget =
     initialAgent && installed.includes(initialAgent)
       ? initialAgent
-      : installed.find((a) => a !== firstAgent && a !== 'shell') ?? installed.find((a) => a !== 'shell') ?? 'shell'
+      : installed.find((a) => a !== firstAgent) ?? installed[0] ?? ''
   const [mode, setMode] = useState<Mode>('agent')
   const [toAgent, setToAgent] = useState(defaultTarget)
   const [toIds, setToIds] = useState<string[]>([])
@@ -34,7 +35,7 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
 
   useEffect(() => () => cancelRef.current?.(), [])
 
-  const others = fleet.consoles.filter((c) => !sources.includes(c.id))
+  const others = fleet.consoles.filter((c) => !sources.includes(c.id) && !isShell(c.id))
   // the brief is an agent's streamed output: it goes through the app's one allowlist sanitizer.
   // marked has no sanitizer of its own, and this re-renders on every chunk, so raw HTML here used
   // to run mid-stream.
@@ -103,7 +104,7 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
   }
 
   const canSend = sources.length > 0 && (mode === 'agent' ? !!toAgent : toIds.length > 0) && phase !== 'writing' && phase !== 'sending'
-  const targetName = mode === 'agent' ? `a new ${agentLabel(toAgent)}` : toIds.length === 1 ? fleet.consoles.find((c) => c.id === toIds[0])?.name : `${toIds.length} consoles`
+  const targetName = mode === 'agent' ? toAgent && `a new ${agentLabel(toAgent)}` : toIds.length === 1 ? fleet.consoles.find((c) => c.id === toIds[0])?.name : `${toIds.length} consoles`
 
   return (
     <Modal
@@ -113,7 +114,7 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
       width={860}
       footer={
         <>
-          {error ? <span className="ho-error small">{error}</span> : <span className="muted small">{sources.length ? `From ${sources.length === 1 ? fleet.consoles.find((c) => c.id === sources[0])?.name : `${sources.length} consoles`} → ${targetName ?? '…'}` : 'Pick a console to hand off'}</span>}
+          {error ? <span className="ho-error small">{error}</span> : <span className="muted small">{sources.length ? `From ${sources.length === 1 ? fleet.consoles.find((c) => c.id === sources[0])?.name : `${sources.length} consoles`} → ${targetName || '…'}` : 'Pick a console to hand off'}</span>}
           <span className="spacer" />
           <button className="btn ghost" onClick={() => useApp.getState().closePanel()}>
             Cancel
@@ -164,6 +165,7 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
           />
           {mode === 'agent' ? (
             <div className="ho-agents">
+              {!installed.length && <div className="dim small">No agent is installed.</div>}
               {installed.map((a) => (
                 <button key={a} className={`ho-agent ${toAgent === a ? 'on' : ''}`} onClick={() => setToAgent(a)}>
                   <span className="agent-badge" style={{ background: agentColor(a), width: 20, height: 20, fontSize: 10, borderRadius: 6 }}>
@@ -175,7 +177,7 @@ export default function HandoffPanel({ from, toAgentId: initialAgent }: { from?:
             </div>
           ) : (
             <div className="ho-list scrollable" style={{ maxHeight: 150 }}>
-              {!others.length && <div className="dim small">No other consoles.</div>}
+              {!others.length && <div className="dim small">No other agents.</div>}
               {others.map((c) => {
                 const on = toIds.includes(c.id)
                 return (

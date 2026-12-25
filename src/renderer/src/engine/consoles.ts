@@ -369,9 +369,9 @@ export const agentColor = (agentId: string) => agentById(agentId, useApp.getStat
  * How a console, group or agent name is compared, everywhere a name is resolved (here, @mentions in
  * orchestrator.ts, voice in voice/actions.ts): case, spaces and punctuation aside, so "Maya 2", "maya-2",
  * "@maya_2" and "maya2" are one name. Each place used to have its own, and a name one of them matched
- * another did not.
+ * another did not. The letters of every script count: with those of a to z alone "構築" and "テスト" were one name.
  */
-export const nameKey = (s: string) => s.toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]+/g, '')
+export const nameKey = (s: string) => s.toLowerCase().replace(/^@/, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
 /**
  * Resolve a spoken / typed name ("maya", "Maya 2", "codex", "backend") to console ids. "all" here is
