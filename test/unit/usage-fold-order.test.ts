@@ -15,6 +15,8 @@ process.env.TZ = 'America/Chicago'
 delete process.env.CLAUDE_CONFIG_DIR
 delete process.env.CODEX_HOME
 
+const { look, newLimit } = await import('../../src/shared/limit')
+
 const DAY = 24 * 3600_000
 const cacheFile = path.join(home, 'fb', 'usage-cache.json')
 const projects = path.join(home, '.claude', 'projects')
@@ -49,6 +51,7 @@ const start = async () => {
   return {
     claude: async (force = false) => (await on['usage:tokens']!(null, { force })).agents.claude,
     limits: () => on['usage:limits']!(null, 'claude'),
+    used: (...ids: string[]) => on['usage:sessions']!(null, ids),
     spent: async () => (await on['usage:spentIn']!(null, ['/p']))['/p'].total
   }
 }
@@ -141,4 +144,60 @@ test('nothing is folded or saved while the clock shows another zone than the one
   const { zone, files } = readCache()
   assert.equal(zone, 'America/Chicago')
   assert.ok(files[later])
+})
+
+// ---- a conversation's total, which its token limit is measured by ----
+
+const foldedMessages = () => Object.values<any>(readCache().files).reduce((n, f) => n + (f.ids?.length ?? 0), 0)
+
+test('a conversation’s total is the same before and after its old messages are folded, subagents included', async () => {
+  put('s1.jsonl', line('m1', now - 40 * DAY, 1000) + line('m2', now - DAY, 20))
+  put(path.join('s1', 'subagents', 'agent-a.jsonl'), line('m3', now - 40 * DAY, 300))
+  put('s2.jsonl', line('m4', now - 40 * DAY, 5, 's2'))
+  ahead = -10 * DAY
+  assert.deepEqual(await (await start()).used('s1', 's2', 'nobody'), { s1: 1320, s2: 5 })
+  assert.equal(foldedMessages(), 0)
+  ahead = 0
+  put('new.jsonl', line('n', now, 1, 's3')) // something new, so the cache is saved
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await (await start()).used('s1', 's2', 'nobody'), { s1: 1320, s2: 5 })
+    assert.equal(foldedMessages(), 3)
+  }
+})
+
+test('and so is that of one resumed into a log that repeats the old messages', async () => {
+  const old = line('m1', now - 40 * DAY, 1000) + line('m2', now - 39 * DAY, 300)
+  put('a.jsonl', old)
+  ahead = -10 * DAY
+  await (await start()).claude()
+  put('b.jsonl', old + line('m3', now - DAY, 20))
+  assert.deepEqual(await (await start()).used('s1'), { s1: 1320 })
+  assert.equal(foldedMessages(), 0)
+  ahead = 0
+  // each start folds what it can; the third has a copy appearing after the messages were folded
+  for (const name of ['n1.jsonl', 'n2.jsonl', 'c.jsonl']) {
+    put(name, name === 'c.jsonl' ? old : line(name, now, 1, 's3'))
+    assert.deepEqual(await (await start()).used('s1'), { s1: 1320 })
+    assert.equal(foldedMessages(), 2)
+  }
+  // the log that counted them is gone: the copies do
+  fs.rmSync(path.join(projects, '-p', 'a.jsonl'))
+  assert.deepEqual(await (await start()).used('s1'), { s1: 1320 })
+})
+
+test('a token limit is reached at the same message whether or not old ones were folded meanwhile', async () => {
+  const log = put('s1.jsonl', line('m1', now - 40 * DAY, 5000))
+  let limit = newLimit(1000)
+  const next = async (id: string, days: number, tokens: number) => {
+    ahead = days * DAY
+    if (tokens) fs.appendFileSync(log, line(id, now + ahead, tokens))
+    limit = look(limit, 's1', (await (await start()).used('s1')).s1)
+    return [limit.used, !!limit.hit]
+  }
+  assert.deepEqual(await next('', -10, 0), [0, false], 'what came before the limit is not counted')
+  assert.deepEqual(await next('m2', -9, 400), [400, false])
+  assert.equal(foldedMessages(), 0)
+  assert.deepEqual(await next('m3', 0, 500), [900, false], 'not early')
+  assert.equal(foldedMessages(), 1)
+  assert.deepEqual(await next('m4', 1, 100), [1000, true], 'nor late')
 })

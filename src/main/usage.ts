@@ -104,10 +104,12 @@ export interface FileEntry extends Parsed {
   ids?: string[]
   /** and when each session was active */
   runs?: Record<string, Run[]>
+  /** and the tokens of each session (see weight), which a console's token limit is measured by */
+  used?: Record<string, number>
 }
 
 const CACHE_FILE = path.join(dirs.root, 'usage-cache.json')
-const CACHE_VERSION = 5
+const CACHE_VERSION = 6
 const HOUR = 3600_000
 const DAY = 24 * HOUR
 /** a session's active time leaves out pauses this long */
@@ -178,8 +180,8 @@ function joinRuns(runs: Run[]): Run[] {
 
 /**
  * Move a log's events older than KEEP into its daily totals. Nothing shown needs them one by one any
- * more, except for three things kept next to the totals: which messages they were, when their sessions
- * were active, and (the ends of those runs) when the agent was first and last used.
+ * more, except for what is kept next to the totals: which messages they were, when their sessions were
+ * active (the ends of those runs: when the agent was first and last used), and what each session used.
  *
  * `taken`: messages that another log counts. A copy of one stays an event, which is skipped while the
  * other log is there and counts once it is not; inside a sum it could not be told apart. All of it is
@@ -200,6 +202,7 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
   const own = new Set(entry.ids)
   const daily = new Map(Object.entries(entry.daily ?? {}).map(([day, models]) => [day, new Map(Object.entries(models))]))
   const runs = new Map(Object.entries(entry.runs ?? {}).map(([session, r]) => [session, [...r]]))
+  const used = new Map(Object.entries(entry.used ?? {}))
   const events: Ev[] = []
   for (const e of entry.events) {
     if (e[0] >= cut) {
@@ -222,6 +225,7 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
     const n = models.get(model) ?? [0, 0, 0, 0]
     models.set(model, [n[0] + e[2], n[1] + e[3], n[2] + e[4], n[3] + e[5]])
     const session = entry.sessions[e[6]] ?? ''
+    used.set(session, (used.get(session) ?? 0) + weight(e))
     const active = runs.get(session)
     if (active) active.push([e[0], e[0]])
     else runs.set(session, [[e[0], e[0]]])
@@ -231,7 +235,8 @@ export function fold(entry: FileEntry, now: number, taken?: ReadonlySet<string>)
     events,
     daily: Object.fromEntries([...daily].map(([day, models]) => [day, Object.fromEntries(models)])),
     ids: [...own],
-    runs: Object.fromEntries([...runs].map(([session, r]) => [session, joinRuns(r)]))
+    runs: Object.fromEntries([...runs].map(([session, r]) => [session, joinRuns(r)])),
+    used: Object.fromEntries(used)
   }
 }
 
@@ -635,7 +640,7 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
     const size = (await fh.stat()).size
     let offset = 0
     let parsed: Parsed | undefined
-    let folded: Pick<FileEntry, 'daily' | 'ids' | 'runs'> = {}
+    let folded: Pick<FileEntry, 'daily' | 'ids' | 'runs' | 'used'> = {}
     if (cached?.agent === f.agent && cached.offset !== undefined && cached.fp !== undefined && cached.offset <= size) {
       const from = Math.max(0, cached.offset - FP_BYTES)
       const before = Buffer.alloc(cached.offset - from)
@@ -644,7 +649,7 @@ export async function readLog(f: { agent: UsageAgent; file: string; mtime: numbe
         offset = cached.offset
         // copies: a read that fails midway must leave the cached entry as it was
         parsed = { models: [...cached.models], sessions: [...cached.sessions], events: [...cached.events], state: cached.state && { ...cached.state } }
-        folded = { daily: cached.daily, ids: cached.ids, runs: cached.runs }
+        folded = { daily: cached.daily, ids: cached.ids, runs: cached.runs, used: cached.used }
       }
     }
     parsed ??= parse('', f.file)
@@ -719,6 +724,8 @@ interface AgentLog {
   events: FlatEv[]
   daily: { day: string; model: string; n: Counts }[]
   runs: { session: string; run: Run }[]
+  /** tokens per session, of both */
+  used: Map<string, number>
 }
 
 const flat = new Map<UsageAgent, { generation: number; log: AgentLog }>()
@@ -755,17 +762,22 @@ function buildLog(agent: UsageAgent): AgentLog {
   const out: FlatEv[] = []
   const daily: AgentLog['daily'] = []
   const runs: AgentLog['runs'] = []
+  const used: AgentLog['used'] = new Map()
+  const use = (session: string, tokens: number) => used.set(session, (used.get(session) ?? 0) + tokens)
   for (const [file, f] of files) {
     for (const [day, models] of Object.entries(f.daily ?? {})) for (const [model, n] of Object.entries(models)) daily.push({ day, model, n })
     for (const [session, list] of Object.entries(f.runs ?? {})) for (const run of list) runs.push({ session, run })
+    for (const [session, tokens] of Object.entries(f.used ?? {})) use(session, tokens)
     for (const e of f.events) {
       if (!first(agent, e)) continue
-      out.push({ t: e[0], model: f.models[e[1]] ?? 'unknown', session: f.sessions[e[6]] ?? file, e })
+      const session = f.sessions[e[6]] ?? file
+      out.push({ t: e[0], model: f.models[e[1]] ?? 'unknown', session, e })
+      use(session, weight(e))
     }
   }
   out.sort((a, b) => a.t - b.t)
   daily.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
-  return { events: out, daily, runs }
+  return { events: out, daily, runs, used }
 }
 
 /** when an agent was last used, folded events included */
@@ -1002,9 +1014,11 @@ const SLUG_MAX = 200
 /** Tokens each of these conversations has used so far, its subagents' included; none for one with no log yet. */
 export async function spentBy(ids: string[]): Promise<Record<string, number>> {
   await scan(false)
-  const want = new Set(ids)
   const out: Record<string, number> = {}
-  for (const agent of USAGE_AGENTS) for (const x of eventsOf(agent)) if (want.has(x.session)) out[x.session] = (out[x.session] ?? 0) + weight(x.e)
+  for (const agent of USAGE_AGENTS) {
+    const { used } = logOf(agent)
+    for (const id of new Set(ids)) if (used.has(id)) out[id] = (out[id] ?? 0) + used.get(id)!
+  }
   return out
 }
 

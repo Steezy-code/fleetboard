@@ -266,11 +266,11 @@ test('a folded log that grows is read on from where it stopped, and keeps what w
   const grown = await readLog(stat('claude', file), folded)
   assert.equal(grown.events.length, 1)
   assert.ok(folded.daily)
-  assert.deepEqual([grown.daily, grown.ids, grown.runs], [folded.daily, folded.ids, folded.runs])
+  assert.deepEqual([grown.daily, grown.ids, grown.runs, grown.used], [folded.daily, folded.ids, folded.runs, folded.used])
   // rewritten: read from the start, so nothing folded before may be added to it
   fs.writeFileSync(file, claudeLine('msg_only', 0, 5, 6) + '\n')
   const rewritten = await readLog(stat('claude', file), folded)
-  assert.deepEqual([rewritten.events.length, rewritten.daily, rewritten.ids, rewritten.runs], [1, undefined, undefined, undefined])
+  assert.deepEqual([rewritten.events.length, rewritten.daily, rewritten.ids, rewritten.runs, rewritten.used], [1, undefined, undefined, undefined, undefined])
 })
 
 // ---- through the app: files on disk, resumed sessions, plan-limit windows ----

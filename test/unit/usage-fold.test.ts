@@ -82,7 +82,7 @@ test('a v4 cache is discarded and rebuilt', async () => {
   const r = await (await start(1)).tokens()
   assert.equal(r.agents.claude.lifetime.total, allOld + newTotal)
   const saved = readCache()
-  assert.equal(saved.v, 5)
+  assert.equal(saved.v, 6)
   assert.equal(Object.keys(saved.files).length, 6)
 })
 
