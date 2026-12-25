@@ -20,7 +20,8 @@ import { shownText } from '@shared/ansi'
 import { dayKey } from '@shared/time'
 
 /**
- * `at` is who a step is for and `starts` the consoles it starts, both as read when the plan was made (freezeTargets).
+ * `at` is who a step is for (of a handoff, whose work it is; `takes` is who gets it) and `starts` the consoles it
+ * starts, all as read when the plan was made (freezeTargets).
  * `spoken`: said aloud, so in a shell the Enter is left to the user, as a word misheard would run.
  */
 export type Action =
@@ -35,7 +36,7 @@ export type Action =
   | { type: 'deleteTeam'; team: string; id?: string; at?: string[] }
   | { type: 'wire'; from: string; to: string }
   | { type: 'orchestrator' }
-  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; starts?: string[] }
+  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; takes?: string[]; starts?: string[] }
   | { type: 'openPanel'; name: string }
   | { type: 'focus'; target: string; at?: string[] }
   | { type: 'zoom'; mode: 'in' | 'out' | 'fit' }
@@ -374,11 +375,12 @@ export function freezeTargets(actions: Action[]): Action[] {
       }
       case 'handoff': {
         const at = handsOff(said(a.from))
-        const to = resolveRefs(a.to ?? []).ids
+        const takes = resolveRefs(said(a.to ?? [])).ids.filter((id) => !at.includes(id))
         const agentId = agentFromWord(a.toAgent ?? '')
-        const starts = !to.length && agentId && agentId !== 'shell' && installed(agentId) ? [newId()] : []
-        them = to.length ? to : starts
-        return { ...a, at, starts }
+        const starts = !takes.length && agentId && agentId !== 'shell' && installed(agentId) ? [newId()] : []
+        them = takes.length ? takes.filter((id) => !isShell(id)) : starts
+        // by the names they have now, for when they are gone
+        return { ...a, from: at.length ? at.map(nameOf) : a.from, to: takes.length ? takes.map(nameOf) : a.to, at, takes, starts }
       }
       case 'kill': {
         // "all", a team or an agent's kind is not said of what the plan itself has just started
@@ -540,8 +542,11 @@ export function describe(a: Action, full = false): string {
       return `wire ${refLabel(a.from)} → ${refLabel(a.to)}`
     case 'orchestrator':
       return 'add an orchestrator'
-    case 'handoff':
-      return `hand off ${namesOf(a.at ?? resolveRefs(a.from).ids) || 'the current console'} → ${a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ')}${a.note ? ` with “${clip(a.note)}”` : ''}`
+    case 'handoff': {
+      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from.join(', ') : 'the current console')
+      const to = namesOf(there(a.takes ?? []).filter((id) => !isShell(id)))
+      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', '))}${a.note ? ` with “${clip(a.note)}”` : ''}`
+    }
     case 'openPanel':
       return `open ${a.name}`
     case 'focus':
@@ -830,10 +835,12 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       return { ok: true, line: `Wired ${nameOrKind(from)} → ${nameOrKind(to)}` }
     }
     case 'handoff': {
+      const gone = (names: string[] = []) => ({ ok: false, line: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} no longer there, so nothing was handed off.` })
       const fromIds = a.at ? there(a.at, made) : handsOff(a.from)
-      if (!fromIds.length) return { ok: false, line: 'Select the console to hand off first.' }
+      if (!fromIds.length) return a.at?.length ? gone(a.from) : { ok: false, line: 'Select the console to hand off first.' }
       const toAgentId = a.toAgent ? agentFromWord(a.toAgent) : null
-      const toIds = a.to?.length ? resolveRefs(a.to).ids : []
+      const toIds = a.takes ? there(a.takes, made) : resolveRefs(a.to ?? []).ids
+      if (a.takes?.length && !toIds.length) return gone(a.to)
       if (!toAgentId && !toIds.length) return { ok: false, line: `I don't know who should take it.` }
       if (toAgentId && !installed(toAgentId)) return { ok: false, line: `${agentLabel(toAgentId)} isn't installed.` }
       try {

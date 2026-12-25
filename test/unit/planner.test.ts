@@ -1051,3 +1051,54 @@ test('part of a name is nobody’s name, and signs are not one name', async () =
   await runCommand('tell ⚙ to stop', 'typed')
   assert.deepEqual(typedTo(), ['c0', 'dev'])
 })
+
+// ---------------------------------------------------------------- handoffs
+
+const BRIEF = 'A brief that says enough to go on with the work.'
+const lines = () => useThread.getState().entries.map((e) => e.text)
+
+test('who hands off and who takes over are those the question names, whoever has their names when it runs', async () => {
+  const kill = { type: 'kill', targets: ['web'] }
+  const over = (to: string[], more = {}) => ({ type: 'handoff', from: ['Maya'], to, note: 'and push', ...more })
+  /** another one gets the name of a console that is there no more, or that never was */
+  const named = (name: string, ...gone: string[]) => {
+    useApp.getState().removeNodes(gone)
+    const id = opens('claude')
+    useApp.getState().updateNodeData(id, { name })
+    useApp.setState((s) => ({ live: { ...s.live, [id]: true } }))
+  }
+  const cases: [object, string, () => void, string[], string][] = [
+    [over(['Rafa']), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa'],
+    [over(['Rafa']), 'Maya → Rafa', () => useApp.getState().updateNodeData('c1', { name: 'Dev' }), ['c1'], 'Handed Maya → Dev'],
+    [over(['Rafa']), 'Maya → Rafa', () => named('Rafa', 'c1'), [], 'Rafa is no longer there, so nothing was handed off.'],
+    [over(['Zoe']), 'Maya → Zoe', () => named('Zoe'), [], "I don't know who should take it."],
+    [over(['Rafa']), 'Maya → Rafa', () => named('Maya', 'c0'), [], 'Maya is no longer there, so nothing was handed off.'],
+    [over(['Rafa'], { from: ['this'] }), 'Maya → Rafa', () => useApp.getState().removeNodes(['c0']), [], 'Maya is no longer there, so nothing was handed off.'],
+    // those who are there already come before a new one, and that is what is said
+    [over(['Rafa'], { toAgent: 'claude' }), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa'],
+    [over(['Rafa'], { toAgent: 'claude' }), 'Maya → Rafa', () => named('Rafa', 'c1'), [], 'Rafa is no longer there, so nothing was handed off.'],
+    // nobody takes over from himself, and a terminal cannot
+    [over(['all']), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa. Left out build-shell, web: a terminal cannot take over work.']
+  ]
+  for (const [step, says, meanwhile, to, line] of cases) {
+    withShells(['c0'])
+    ipc.handle('pty:kill', () => {})
+    await withBrief('close web when the work is handed on', [step, kill])
+    assert.equal(prompt(), `web, about to hand off ${says} with “and push”, then close 1 console, say confirm`, JSON.stringify(step))
+    const before = nodes().length
+    meanwhile()
+    const opened = nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id)).length
+    await runCommand('confirm', 'typed')
+    assert.deepEqual(typedTo(), to, JSON.stringify([step, lines()]))
+    assert.ok(lines().includes(line), JSON.stringify([line, lines()]))
+    assert.equal(nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id)).length, opened, `${before} before: nobody new for it`)
+  }
+
+  // to one that the plan starts
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  await withBrief('close web, start a claude and hand the work on', [kill, { type: 'spawn', agent: 'claude', count: 1 }, over(['them'])])
+  assert.equal(prompt(), 'web, about to close 1 console, then spawn 1 Claude Code, then hand off Maya → the new Claude Code with “and push”, say confirm')
+  await runCommand('confirm', 'typed')
+  assert.ok(lines().includes('Handed Maya → Zoe'), JSON.stringify(lines()))
+})
