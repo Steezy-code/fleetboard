@@ -2,9 +2,9 @@ import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, Te
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
 import { useApp } from '../state/store'
-import { invoke, request } from '../lib/api'
+import { request } from '../lib/api'
 import { useNow } from '../lib/useNow'
-import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, type Timed } from '@shared/live'
+import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
 import type { FleetState } from '@shared/fleet'
 
 const ICON = {
@@ -61,7 +61,7 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
           title={off ? 'Check again (merged work waits for you to run it)' : 'Stop running this check'}
           onClick={(e) => {
             e.stopPropagation()
-            invoke('fleet:checkOff', fleet.projectId, !off)
+            request('fleet:checkOff', fleet.projectId, !off)
           }}
         >
           {off ? <Play size={12} /> : <Pause size={12} />}
@@ -82,6 +82,7 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const now = useNow()
   // the job's own clock runs from the Lead's start to the Ready card, against the charter's estimate
   const job: Timed | null = lead ? { startedAt: lead.createdAt, endedAt: fleet?.ready?.leadId === lead.id ? fleet.ready.at : undefined, estimate: fleet?.charter?.estimate } : null
+  const ranWithout = withheldLine(fleet?.check?.runs.at(-1))
   return (
     <div className="plan-body scrollable">
       {lead?.task && <div className="plan-goal">{lead.task}</div>}
@@ -91,6 +92,7 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
         </div>
       )}
       {fleet && <DoneWhen fleet={fleet} />}
+      {ranWithout && <div className="plan-meta">{ranWithout}</div>}
       {tasks.length > 0 && (
         <div className="plan-progress">
           <div style={{ width: `${(done / tasks.length) * 100}%` }} />

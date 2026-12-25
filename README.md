@@ -33,7 +33,7 @@ npm run test:e2e   # the built app driven end to end under Xvfb, with a scripted
 FB_E2E_HEADLESS=1 npm run bench # opt-in 20/50-terminal responsiveness benchmark
 npm run test:linux # on Windows: the Linux unit + e2e suites in a container (needs Docker)
 #   npm run test:linux -- unit    the quick half
-#   29 of the 32 e2e files and 8 unit files never run on Windows; this is that ground, before CI sees it
+#   30 of the 35 e2e files and 8 unit files never run on Windows; this is that ground, before CI sees it
 # by hand, with the real CLIs (see docs/ARCHITECTURE.md, Testing):
 #   FLEETBOARD_REAL_CLAUDE_CONFIG=~/.claude   test/e2e/real/{team,console,sessions,handoff}.test.ts
 #   FLEETBOARD_REAL_CODEX=$(which codex)      test/e2e/real/codex-*.test.ts   (local mock model, no account)
@@ -44,11 +44,13 @@ npm run test:linux # on Windows: the Linux unit + e2e suites in a container (nee
 
 Grab **Fleetboard-Setup-<version>.exe** from the [Releases](https://github.com/Steezy-code/fleetboard/releases) page and run it. It installs for your user only, with Start-menu and desktop shortcuts. The installer isn't code-signed, so SmartScreen may warn: **More info → Run anyway**. Each release carries `SHA256SUMS.txt`; `Get-FileHash Fleetboard-Setup-<version>.exe` should print the same hash.
 
+Releases after v0.2.1 also carry a build attestation, which shows the installer was built by this repository's own GitHub Actions: `gh attestation verify Fleetboard-Setup-<version>.exe --repo Steezy-code/fleetboard --signer-workflow Steezy-code/fleetboard/.github/workflows/release.yml`.
+
 Then install your agent CLIs in Windows as usual (Claude Code, Codex, Gemini…) and sign in to each once in a terminal. Fleetboard finds them on your PATH, including ones npm installed as `.cmd` wrappers. Git for Windows and the GitHub CLI (`gh`) are needed for teams, the git card and the CI watcher.
 
 What's different on Windows:
 - Shell consoles are PowerShell (PowerShell 7 when installed, else Windows PowerShell).
-- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and it is a real freeze: a paused agent is not quietly still working. Closing a console ends everything it started, paused or not.
+- **Pause** freezes the console's whole process tree through Windows' own suspend, since there is no `SIGSTOP` there. It takes about a second to take effect, and several while the computer is very busy. Pause freezes the agent and every process still linked to it. Something it started through a program that has since ended is not found: it keeps running, and the tile does not say so. Closing a console has the same limit. If something it started will not freeze (a program run as administrator, for example), the rest stays frozen and the tile says "paused in part".
 - The window uses the system's own minimize / maximize / close buttons, with Snap Layouts.
 - Claude Code's status hooks run through a small script (with Node when it's installed, else PowerShell).
 - Teams link dependencies into their worktrees with junctions, which need no admin rights.
@@ -112,7 +114,7 @@ Under the hood each team console is connected to a local MCP server (`fleet_plan
 
 ## Working with single agents
 
-- **Sessions** (in the chip row): every Claude Code, Codex and Gemini CLI conversation on this computer, whether the desktop app, a terminal, an editor or this board started it. Search what was said, then **Resume** it on the board or **Fork** it: a copy that leaves the original as it is. Fork a conversation that is still open in another app, since the two would not see each other's turns. A running console has a Fork button too. Gemini CLI has no fork, and resumes a conversation only in the folder it was had in.
+- **Sessions** (in the chip row): every Claude Code, Codex and Gemini CLI conversation on this computer, whether the desktop app, a terminal, an editor or this board started it. Search what was said, then **Resume** it on the board or **Fork** it: a copy that leaves the original as it is. Fork a conversation that is still open in another app, since the two would not see each other's turns. A running console has a Fork button too. Gemini CLI has no fork, and resumes a conversation only in the folder it was had in. A conversation from a folder you have never opened in Fleetboard is listed but does not start: open that folder once with **Open folder…** first.
 - **New console** sets Claude Code's model, effort and permissions (Ask, Accept edits, Plan, Auto, Skip all prompts) for that console.
 - **Own worktree** gives a console a copy of your last commit on its own `solo/…` branch, under `~/.fleetboard/worktrees/`. Closing the console keeps it. When the project is next opened, a worktree no console uses is removed only if it holds nothing: no edits, no new or ignored files (dependency folders aside), no unmerged commits.
 - **Finish** (the merge button on such a console) shows what the branch did, commits what is not committed yet, then merges it into the branch you are on or opens a draft pull request. After a merge it closes the console and removes the worktree, unless you switch that off.
@@ -125,7 +127,7 @@ Under the hood each team console is connected to a local MCP server (`fleet_plan
 
 ## The Inbox on your phone
 
-Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), and a read-only view of each console. Scan the QR code to open it.
+Agents wait while you're away from the desk. **Settings → Phone Inbox** serves the Inbox to your phone: approvals with the same buttons as on the board, the Lead's questions, the Ready card (Merge asks first), a read-only view of each console, and **Pause all** (resume from the computer). Scan the QR code to open it.
 
 - **Off until you turn it on.** While it is on, the top bar shows a **Phone** badge.
 - **Tailscale** (recommended): listens on this computer's Tailscale address only; the connection is encrypted and works from anywhere on your tailnet. **Wi-Fi**: your local network address, plain HTTP (anyone who can see that network's traffic could copy the link). **This PC**: 127.0.0.1, to try it. It follows the address: when Tailscale connects after the app started, or Wi-Fi hands out a new one, it moves there (the QR code in Settings updates).
@@ -202,6 +204,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 | Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything", typed in the bar or spoken, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The board or a window of consoles needs the focus, and the shortcut does not fire while a web tile has it |
 | <kbd>V</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>T</kbd> <kbd>E</kbd> | Select, pen, shapes, text, eraser |
 | <kbd>Delete</kbd> | Remove selection (live consoles ask first) |
 | Double-click a node header | Focus / back to board |

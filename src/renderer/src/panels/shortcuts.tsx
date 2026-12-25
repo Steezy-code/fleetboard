@@ -4,6 +4,7 @@ const SHORTCUTS: [string, string][] = [
   ['1 – 9 (empty bar)', 'Answer the Inbox card in front'],
   ['Tab / Shift+Tab', 'Next / previous Inbox item (in the command bar)'],
   ['Ctrl+I', 'Show all Inbox items'],
+  ['Ctrl + Shift + .', 'Pause every running console on the board, in every workspace (Resume is in the top bar)'],
   ['Ctrl + Shift + K', 'Go to any console, workspace, panel, file or session'],
   ['?', 'What you know from Claude Code, and these shortcuts'],
   ['Shift+Tab (in the bar)', 'Switch the bar between Claude and Team, when the Inbox is empty'],

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Modal } from '../ui/Modal'
-import { invoke, errorText } from '../lib/api'
+import { errorText, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
 import { DiffLines, ReviewBar } from '../workbench/DiffView'
@@ -22,7 +22,7 @@ export function FleetDiffPanel({ projectId }: { projectId?: string }) {
     if (!id) { setDiff('Open a board to review team changes.'); return }
     let active = true
     setDiff(null)
-    invoke<string>('fleet:diff', id).then((text) => { if (active) setDiff(text) }, (e) => { if (active) setDiff(errorText(e)) })
+    request('fleet:diff', id).then((text) => { if (active) setDiff(text) }, (e) => { if (active) setDiff(errorText(e)) })
     return () => { active = false }
   }, [id])
   return (
@@ -36,7 +36,7 @@ export function FleetDiffPanel({ projectId }: { projectId?: string }) {
           <div className="scrollable">
             <DiffLines text={diff} review={review} />
           </div>
-          <ReviewBar review={review} to={lead && { id: lead.id, name: lead.name, send: (text) => invoke<boolean>('fleet:userMessage', lead.id, text) }} />
+          <ReviewBar review={review} to={lead && { id: lead.id, name: lead.name, send: (text) => request('fleet:userMessage', lead.id, text) }} />
         </div>
       )}
     </Modal>

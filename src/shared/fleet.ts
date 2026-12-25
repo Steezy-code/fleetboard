@@ -68,6 +68,9 @@ export interface FleetAsk {
   answer?: string
 }
 
+/** The team a member is on, by its Lead's id. */
+export const teamIdOf = (m: Pick<FleetMember, 'id' | 'role' | 'leadId'>): string | null => (m.role === 'lead' ? m.id : (m.leadId ?? null))
+
 export interface FleetReady {
   leadId: string
   branch: string
@@ -87,6 +90,18 @@ export interface FleetReady {
   hasRemote?: boolean
   /** set once the user opened a PR from the Ready card */
   prUrl?: string
+}
+
+/** fleet:startLead */
+export interface StartLeadRequest {
+  projectId: string
+  projectPath: string
+  goal: string
+  agentId?: string
+  /** short display name (playbooks pass one; the goal is the full brief) */
+  title?: string
+  /** what the user agreed the job is; without one the Lead is given `goal` as typed */
+  charter?: Charter
 }
 
 export interface FleetState {

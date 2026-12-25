@@ -1,8 +1,10 @@
+import { shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { MainContext } from './context'
 import { dirs } from './paths'
 import { logError } from './errors'
+import type { PauseResult } from '@shared/stop'
 import { dayKey } from '@shared/time'
 
 // What happened while nobody was watching.
@@ -10,7 +12,7 @@ import { dayKey } from '@shared/time'
 // Loops type into consoles on a schedule or whenever one goes idle, the CI watcher spawns a fixer
 // console when a run goes red, a team merges branches and removes worktrees, and the phone Inbox can
 // answer an agent's question from anywhere. All of that reported itself through toasts, which live
-// 4200 ms — so a night of unattended work left no trace beyond its consequences. This is the trace.
+// a few seconds — so a night of unattended work left no trace beyond its consequences. This is the trace.
 //
 // One line per event, appended. The line is the point: the question this exists to answer is "what did
 // it do while I was asleep, and what did it say yes to on my behalf", and that has to be readable in
@@ -33,7 +35,8 @@ const DIR = path.join(dirs.root, 'journal')
 const MAX_BYTES = 2 * 1024 * 1024
 const KEEP_DAYS = 30
 const MAX_TEXT = 500
-const MAX_DETAIL = 2000
+/** the most JSON a detail may be: a longer one is dropped whole */
+export const MAX_DETAIL = 2000
 
 const fileFor = (at: number) => path.join(DIR, `${dayKey(at)}.jsonl`)
 
@@ -161,7 +164,11 @@ export function read(opts: { days?: number; limit?: number } = {}): JournalEntry
 export function register(ctx: MainContext) {
   ctx.ipc.handle('journal:append', (_e, entry: Omit<JournalEntry, 'at'>) => append(entry))
   ctx.ipc.handle('journal:read', (_e, opts?: { days?: number; limit?: number }) => read(opts ?? {}))
-  ctx.ipc.handle('journal:dir', () => DIR)
+  // a channel of its own: the folder is one of the app's private parts, which shell:openPath refuses
+  ctx.ipc.handle('journal:open', () => {
+    fs.mkdirSync(DIR, { recursive: true })
+    return shell.openPath(DIR)
+  })
 
   // a console starting and ending is the frame everything else sits in
   ctx.ptys.onSpawn((req) => append({ kind: 'console.start', text: `${req.agentId} started in ${req.cwd}`, detail: { id: req.id, agentId: req.agentId, resume: !!req.resume } }))
@@ -171,6 +178,10 @@ export function register(ctx: MainContext) {
     append({ kind: 'console.exit', text: code === 0 ? `a console ended normally` : `a console ended with exit ${code ?? 'unknown'}`, detail: { id, code } })
   })
 }
+
+/** Every console of the board paused at once, from the phone. */
+export const pausedAll = (by: string, r: PauseResult, notes: string[]) =>
+  append({ kind: 'console.pause', text: [`${by} paused ${r.paused.length} console${r.paused.length === 1 ? '' : 's'}`, ...notes].join('; '), detail: { by, ...r } })
 
 /** A prompt answered on the user's behalf: the entry that matters most for trusting the rest. */
 export const answered = (by: string, consoleId: string, what: string) =>

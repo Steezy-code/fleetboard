@@ -3,7 +3,7 @@ import { ChevronDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Group } from '@shared/types'
 import { ROLES, ROLE_TINT } from '@shared/types'
 import { activeWs, connectClick, useApp } from '../state/store'
-import { killConsoles, pauseAll, resumeAll } from '../engine/consoles'
+import { killConsoles, pauseConsoles, resumeAll } from '../engine/consoles'
 import { snap } from './geometry'
 import { GAP, GROUP_HEAD_H, findFreeSpot, occupied } from './place'
 import { AttentionBeacon } from '../ui/AttentionBeacon'
@@ -147,7 +147,7 @@ export const GroupFrame = memo(function GroupFrame({ group, selected }: { group:
                 Fit to members
               </button>
             )}
-            <button className="menu-item" onClick={() => (pauseAll(ids), setMenu(false))}>
+            <button className="menu-item" onClick={() => (pauseConsoles(ids), setMenu(false))}>
               Pause team
             </button>
             <button className="menu-item" onClick={() => (resumeAll(ids), setMenu(false))}>

@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { HEAVY_DIRS, LINKED_DIRS, type FleetMember, type FleetState } from '@shared/fleet'
-import { AGENTS_CODE, type CheckReason, type CheckRun, failingCount, liveDiff, mayRun, sameDiff, withRun } from '@shared/live'
+import { AGENTS_CODE, type CheckReason, type CheckRun, failingCount, liveDiff, mayRun, type NotPassed, reasonOf, sameDiff, verdictOf, withRun } from '@shared/live'
+import { duration } from '@shared/time'
 import type { MainContext } from './context'
 import { runGoalCheck } from './goal'
+import { append as journal, MAX_DETAIL } from './journal'
 import { readRegularText } from './paths'
 import { git } from './run'
 
@@ -183,7 +185,7 @@ export async function runCheck(s: FleetState, reason: CheckReason): Promise<void
   s.check = { ...check, running: Date.now() }
   live.changed(s)
   try {
-    const run = await observeCheck(lead.cwd, command, head, ac.signal)
+    const run = await observeCheck(s, lead.cwd, command, head, ac.signal)
     // a new team's charter meanwhile: this answer is about a job nobody is doing any more
     if (s.check?.command !== command) return
     // stopped (dismissed, switched off): not a result, and a run started since then is not this one's to clear
@@ -196,15 +198,45 @@ export async function runCheck(s: FleetState, reason: CheckReason): Promise<void
   }
 }
 
-/** Capture process evidence independently of anything an agent reports. */
-export async function observeCheck(cwd: string, command: string, head?: string, signal?: AbortSignal): Promise<CheckRun> {
+/** Whose check it is, for its receipt. */
+type Team = Pick<FleetState, 'projectId' | 'projectPath'>
+
+/** Capture process evidence independently of anything an agent reports, and leave a receipt of it in the Night log. */
+export async function observeCheck(team: Team, cwd: string, command: string, head?: string, signal?: AbortSignal): Promise<CheckRun> {
   const before = await git(cwd, ['status', '--porcelain', '--untracked-files=normal'])
+  const t0 = performance.now()
   const r = await runGoalCheck(cwd, command, CHECK_TIMEOUT_MS, signal)
+  const ms = Math.round(performance.now() - t0)
   const after = await git(cwd, ['status', '--porcelain', '--untracked-files=normal'])
   const endHead = await git(cwd, ['rev-parse', 'HEAD'])
   const stable = !!head && before.code === 0 && after.code === 0 && !before.stdout.trim() && !after.stdout.trim() && endHead.code === 0 && endHead.stdout.trim() === head
   const failing = r.code === 0 ? (failingCount(r.tail) ?? 0) : failingCount(r.tail)
-  return { at: Date.now(), code: r.code, tail: r.tail.slice(-4000), stable, ...(failing !== undefined ? { failing } : {}), ...(head ? { head } : {}), ...(r.error ? { error: r.error } : {}), ...(r.timedOut ? { timedOut: true } : {}) }
+  const run: CheckRun = { at: Date.now(), code: r.code, tail: r.tail.slice(-4000), stable, ...(failing !== undefined ? { failing } : {}), ...(head ? { head } : {}), ...(r.error ? { error: r.error } : {}), ...(r.timedOut ? { timedOut: true } : {}), ...(r.withheld ? { withheld: r.withheld } : {}) }
+  const dirty = [before, after].some((s) => s.code === 0 && !!s.stdout.trim())
+  const moved = !!head && endHead.code === 0 && endHead.stdout.trim() !== head
+  receipt(team, cwd, command, run, ms, reasonOf(run, { dirty, moved }))
+  return run
+}
+
+/** The most withheld names a receipt lists; it always says how many there were. */
+const MAX_NAMES = 30
+
+/** One Night log line per check. Never what it printed, nor its error: a test may have printed a secret. */
+export function receipt(team: Team, cwd: string, command: string, run: CheckRun, ms: number, reason?: NotPassed) {
+  const verdict = verdictOf(run)
+  const withheldCount = run.withheld?.length ?? 0
+  const without = withheldCount ? `ran without ${withheldCount} variable${withheldCount === 1 ? '' : 's'}` : ''
+  const withheld = (run.withheld ?? []).slice(0, MAX_NAMES)
+  const detail = { projectId: team.projectId, command, cwd, head: run.head ?? null, code: run.code, verdict, ...(reason ? { reason } : {}), withheld, withheldCount, ms }
+  // the journal drops a detail that is too long whole, commit and verdict with it: names go first
+  while (withheld.length && JSON.stringify(detail).length > MAX_DETAIL) withheld.pop()
+  journal({
+    at: run.at,
+    kind: 'check',
+    text: [`Check ${verdict}${reason ? `: ${reason}` : ''}`, command, run.head?.slice(0, 7), duration(ms), without].filter(Boolean).join(' · '),
+    project: team.projectPath,
+    detail
+  })
 }
 
 /** End the run in flight for a project (its team was dismissed, or the user switched the check off). */

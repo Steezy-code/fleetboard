@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { AppWindow, ArrowLeft, ArrowUpCircle, Briefcase, ChevronDown, Folder, Minus, Plus, Settings, Smartphone, Square, X } from 'lucide-react'
 import type { UpdateCheck } from '../../../main/update'
+import { PAUSE_REACH } from '@shared/stop'
 import { invoke, on, IS_WIN } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
+import { panicLabel, resumeAfterPanic, usePanic } from '../engine/panic'
 import { UsagePill } from './UsagePill'
 import { closeWorkspaceAsking } from './closeWorkspace'
 import { popOut } from '../engine/popouts'
@@ -132,6 +134,7 @@ export function TopBar() {
       </button>
 
       <div className="spacer drag" />
+      <PanicBar />
       <PhoneInboxChip />
 
       {pendingResume > 0 && (
@@ -238,6 +241,24 @@ export function WindowControls() {
       <button className="icon-btn sm close" onClick={() => invoke('win:close')}>
         <X size={14} />
       </button>
+    </div>
+  )
+}
+
+/** After a panic stop, until what it paused is resumed (here or one by one). */
+function PanicBar() {
+  const panic = usePanic()
+  // a string, so the bar re-renders when its words change and not on every camera frame
+  const label = useApp((s) => panicLabel(panic, s))
+  if (!label) return null
+  return (
+    <div className="resume-banner no-drag" role="status">
+      <span title={PAUSE_REACH}>{label}</span>
+      {panic.paused.length > 0 && (
+        <button className="btn sm primary" title="Resume what the panic stop paused. Consoles you had paused before stay paused." onClick={() => void resumeAfterPanic()}>
+          Resume
+        </button>
+      )}
     </div>
   )
 }

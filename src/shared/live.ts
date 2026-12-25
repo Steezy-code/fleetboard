@@ -158,6 +158,33 @@ export interface CheckRun {
   tail?: string
   /** The worktree was clean before and after the check, with the same HEAD. */
   stable?: boolean
+  /** names of the credential-like variables it ran without (goal.ts checkEnv); never their values */
+  withheld?: string[]
+}
+
+/** It exited 0 and nothing it printed says otherwise. Whether that counts for a commit is `stable`'s to say. */
+export const succeeded = (r: CheckRun) => r.code === 0 && !r.timedOut && !r.error && !r.failing
+
+/** What a run says about the commit it ran against: nothing, when the worktree was not that commit throughout or the run was stopped. */
+export function verdictOf(r: CheckRun): 'passed' | 'failed' | 'unverified' {
+  if (!r.head || r.stable !== true || r.error === 'stopped') return 'unverified'
+  return succeeded(r) ? 'passed' : 'failed'
+}
+
+/** Why a check is not a pass, in the only words its receipt may use: a run's own could hold anything it printed. */
+export type NotPassed = 'stopped' | 'timed out' | 'could not start' | 'uncommitted changes' | 'different commit'
+
+/**
+ * The reason that goes with verdictOf. How the run ended comes before what the worktree looked like.
+ * None for a pass, for a plain failure (its exit code says it), or when git could not say which commit it was.
+ */
+export function reasonOf(r: CheckRun, tree: { dirty?: boolean; moved?: boolean }): NotPassed | undefined {
+  if (verdictOf(r) === 'passed') return undefined
+  if (r.error === 'stopped') return 'stopped'
+  if (r.timedOut) return 'timed out'
+  if (r.error) return 'could not start'
+  if (tree.dirty) return 'uncommitted changes'
+  return tree.moved ? 'different commit' : undefined
 }
 
 /** The charter's done-when, run in the Lead's worktree as the work lands. A progress field: the command itself stays the charter's. */
@@ -224,6 +251,9 @@ export function failingCount(tail: string): number | undefined {
 const describe = (r: CheckRun) =>
   r.code === 0 ? 'passing' : r.code === null ? (r.timedOut ? 'timed out' : r.error ? 'could not run' : 'stopped') : r.failing ? `${r.failing} failing` : 'failing'
 
+/** "Ran without: GH_TOKEN, NPM_TOKEN": a check that needed one fails for that reason, so it is said beside the result. '' when it had them all. */
+export const withheldLine = (r: { withheld?: string[] } | undefined) => (r?.withheld?.length ? `Ran without: ${r.withheld.join(', ')}` : '')
+
 /** "3 failing, down from 11" · "passing, from 11 failing" · "failing" · "running…" · "off" · "not a command, not run" */
 export function checkTrend(c: DoneWhenCheck | undefined, doneWhen: string): string {
   if (!commandLike(doneWhen)) return 'not a command, not run'
@@ -269,7 +299,7 @@ export function mayRun(o: {
   // the integration branch only moves when the Lead merges: the same commit gives the same answer
   if (o.reason === 'tick' && o.head && o.head === o.lastHead) return 'nothing new to check'
   // Merged work is code the agents wrote, tests and package.json scripts included: running the check
-  // on it runs that code, in the user's shell with the user's environment, outside whatever sandbox
+  // on it runs that code, in the user's shell with the user's environment (less its credentials), outside whatever sandbox
   // or approval the agents worked under. That is the user's call to make, so it waits for them.
   if (o.reason === 'merge' || o.reason === 'tick') return AGENTS_CODE
   return true

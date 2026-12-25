@@ -14,24 +14,28 @@ on:
 permissions:
   contents: read
 
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 # a tag push and a manual run for the same tag must not race to create the release
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+# Two jobs, because `npm ci`, the tests and the build run other people's code (any dependency's install
+# script): `build` does that with a read-only token, and `release`, which may sign as this workflow and
+# write releases, runs nothing from the repository or from npm.
 jobs:
-  windows:
-    # a manual run uses master's copy of this file, never a branch's
-    if: github.event_name == 'push' || github.ref == 'refs/heads/master'
+  build:
+    # a manual run uses the copy of this file on master or on a tag, never a branch's
+    if: github.event_name == 'push' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
     # hosted, as ci.yml's jobs are: free on a public repository, and a release no longer waits for our
     # own machine to be awake. A self-hosted runner must not serve a public repository — ci.yml's
     # windows job says why.
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
-      contents: write # only the last step uses it (gh release create)
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+      contents: read
     # bash for every step, not pwsh: pwsh fails a step only on its last command's exit code, so a failed
     # build went unnoticed as long as electron-builder then found something to pack.
     #
@@ -54,6 +58,17 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a vX.Y.Z tag"; exit 1; }
           git merge-base --is-ancestor HEAD origin/master || { echo "::error::$TAG is not on master"; exit 1; }
 
+      # Provenance records the commit the run was started on, not the one checked out above. They differ
+      # when a manual run is started from master after it moved on, and when a tag is moved between its
+      # push and this step (or a re-run): either would attest a commit the installer was not built from.
+      # For a tag push the run's commit is the tag's. ^{commit} so that an annotated tag passes even if
+      # it were given as the tag object.
+      - name: This run is on the tag's own commit
+        run: |
+          head="$(git rev-parse HEAD)"
+          run="$(git rev-parse --verify --quiet "$GITHUB_SHA^{commit}" || echo "$GITHUB_SHA")"
+          [[ "$head" == "$run" ]] || { echo "::error::$TAG is $head, but this run is on $run, which is what the provenance would record. Start a new run from the tag: under Run workflow, Use workflow from, choose $TAG."; exit 1; }
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -73,10 +88,59 @@ jobs:
           npx electron-vite build
           npx electron-builder --win --x64 --publish never
 
-      # a checksum beside the installer: it is not code-signed, so this is how a download can be checked
-      # against what CI built
+      # The signing slot, off until the repository variable SIGNING_ENABLED is 'true'. It signs nothing
+      # itself: electron-builder signs while it builds, so real signing needs a certificate (or an Azure
+      # Trusted Signing account), its settings under `win` in electron-builder.yml, and its secrets as
+      # env on the step above. This step fails the release if the installer still came out unsigned.
+      # When it is on, take the SmartScreen wording out of the release notes below and the README.
+      - name: The installer is signed
+        if: ${{ vars.SIGNING_ENABLED == 'true' }}
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem release/*.exe)
+          if ($exes.Count -eq 0) { throw 'No installer in release/ to check' }
+          foreach ($exe in $exes) {
+            $status = (Get-AuthenticodeSignature $exe.FullName).Status
+            if ($status -ne 'Valid') { throw "SIGNING_ENABLED is on, but the signature on $($exe.Name) is $status. Set up signing in electron-builder.yml." }
+          }
+
+      # a checksum beside the installer, so a download can be checked against what CI built. After
+      # signing, which changes the file.
       - name: Checksums
         run: (cd release && sha256sum *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Hand the installer to the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: |
+            release/*.exe
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # only the last step uses it (gh release create)
+      id-token: write # only the attestation step uses these two: it signs as this workflow
+      attestations: write
+    steps:
+      # no checkout and no npm here: anything this job ran could sign as this workflow
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: release
+
+      # A signed statement, kept by GitHub, that this workflow built this exact file: unlike the checksum,
+      # it can't be replaced along with the installer by someone who can only edit the release. Checked
+      # with `gh attestation verify` (README). Before publishing, so no release goes out without one.
+      - name: Attest the installer's provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.exe
 
       # One call: gh creates it as a draft, uploads, then publishes (which also works with immutable
       # releases on). It fails if a release for this tag exists, so a published installer is never

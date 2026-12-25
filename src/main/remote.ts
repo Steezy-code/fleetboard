@@ -4,14 +4,17 @@ import os from 'node:os'
 import path from 'node:path'
 import type { MainContext } from './context'
 import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/prompt'
-import { approvalFor } from '@shared/approvals'
+import { approvalFor, ASK_COPY } from '@shared/approvals'
 import { closeOnly } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
+import { pauseNotes } from '@shared/stop'
 import { dirs, readJson, writeJsonAtomic } from './paths'
 import { newSecret, sameSecret } from './localserver'
 import { currentProject } from './store'
-import { answered } from './journal'
-import { answerAsk, fleetState, mergeReady } from './fleet'
+import { answered, pausedAll } from './journal'
+import { answerAsk, fleetState, mergeReady, teamOfConsole } from './fleet'
+import { whyAsked } from './teamrules'
+import { stopBoard } from './stop'
 import { PAGE_CSS, PAGE_HTML, PAGE_JS } from './remote-page'
 
 // The Inbox on a phone. Off until the user turns it on in Settings. It then serves a small page and a
@@ -221,7 +224,8 @@ export function remoteState() {
     .filter((c) => c.status === 'needs-you')
     .map((c) => {
       const a = approvalFor(ctx.ptys.screen(c.id)?.prompt ?? null)
-      return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, options: a?.options ?? [] }
+      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id)) : null
+      return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, why: why ? ASK_COPY[why] : undefined, options: a?.options ?? [] }
     })
   const fleet = p ? fleetState(p.id) : undefined
   const memberName = (id: string) => fleet?.members[id]?.name ?? 'Lead'
@@ -233,6 +237,22 @@ export function remoteState() {
     asks: (fleet?.asks ?? []).filter((a) => !a.answer).map((a) => ({ id: a.id, from: memberName(a.from), question: a.question, options: a.options })),
     ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
   }
+}
+
+/**
+ * Pause all, from the phone: every running console of the open board, like Ctrl+Shift+. on it. Done here
+ * rather than asked of the window, which may be what is stuck. It answers once the freezes have landed or
+ * failed. `others` are running and not on that board (another project's), which this leaves alone.
+ */
+async function pauseBoard() {
+  const projectId = currentProject()?.id ?? ''
+  const r = await stopBoard(ctx, projectId)
+  const names = consoleNames()
+  const notes = pauseNotes(r, (ids) => ids.map((id) => names.get(id)?.name ?? 'A console').join(', '))
+  pausedAll('your phone', r, notes)
+  ctx.emit('remote:paused', projectId)
+  const running = ctx.ptys.list().filter((i) => ctx.ptys.status(i.id) !== 'paused' && !r.failed.includes(i.id))
+  return { ok: !notes.length, paused: r.paused.filter((id) => !r.unconfirmed.includes(id)).length, notes, others: running.length }
 }
 
 // ---------------------------------------------------------------- server
@@ -280,6 +300,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       const ok = answerAsk(body.askId, body.answer.trim().slice(0, 500), { fromOptions: true, projectId: currentProject()?.id ?? '' })
       return send(res, ok ? 200 : 409, { ok })
     }
+    if (url.pathname === '/api/pause-all') return send(res, 200, await pauseBoard())
     if (url.pathname === '/api/merge') {
       if (typeof body.projectId !== 'string' || body.confirm !== true) return send(res, 400, { error: 'confirm the merge' })
       // the project the phone was shown, and the card it confirmed

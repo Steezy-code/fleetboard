@@ -5,13 +5,15 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { AppWindow, Copy, FileDiff, Gauge, GitFork, GitMerge, Pause, Play, RotateCcw } from 'lucide-react'
 import type { ConsoleData, SessionContext } from '@shared/types'
 import { agentById } from '@shared/agents'
+import { pauseNotes } from '@shared/stop'
 import { request, errorText, invoke, IS_WIN } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, onConsoleData, spawnConsoles, startConsole } from '../engine/consoles'
+import { agentColor, agentLabel, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
 import type { NodeProps } from './types'
+import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
 import { useActivity } from '../engine/activity'
-import { delivering, restarting, useModels } from '../engine/tune'
+import { delivering, heldRestart, restarting, restarts, useModels } from '../engine/tune'
 import { popIn, popOut, popoutOf, usePopouts, windows } from '../engine/popouts'
 import { diffLabel } from '@shared/live'
 import { currentTerminalTheme } from '../ui/theme'
@@ -142,9 +144,8 @@ export function ConsoleTerminal({ node }: Props) {
         if (node.data.launch !== 'ask') useApp.getState().updateNodeData(node.id, { launch: 'ask' })
         return
       }
-      if (node.data.launch === 'resume') launch(true)
-      else if (node.data.launch === 'ask') setPhase('ask')
-      else launch(false)
+      if (heldRestart(node.id) || node.data.launch === 'ask') setPhase('ask')
+      else launch(node.data.launch === 'resume')
     })()
 
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
@@ -189,8 +190,10 @@ export function ConsoleTerminal({ node }: Props) {
 
   useEffect(() => {
     if (status === 'exited' && phase === 'running') setPhase('exited')
-    // ended to change its model or effort: straight back to the same conversation
-    if (phase === 'exited' && restarting.has(node.id)) launch(true)
+    // ended to change its model or effort: straight back to the same conversation, unless the board was
+    // stopped in between
+    if (phase === 'exited' && restarts(node.id)) launch(true)
+    else if (phase === 'exited' && heldRestart(node.id)) return
     // started again, and what was heard of the last one's end came late
     else if (phase === 'exited' && live && status !== 'exited') setPhase('running')
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,6 +276,7 @@ export function ConsoleTerminal({ node }: Props) {
 export function ConsoleHeader({ node }: Props) {
   const status = useApp((s) => s.statuses[node.id]) ?? (useApp.getState().live[node.id] ? 'idle' : 'exited')
   const [editing, setEditing] = useState(false)
+  const doubt = useApp((s) => (status === 'paused' ? s.doubts[node.id] : undefined))
   // what it is doing, while it works: a CLI whose output does not say keeps the plain status
   const doing = useActivity((s) => (status === 'working' ? s.of[node.id] : undefined))
   // what its process was started with while it runs; what it would be started with otherwise
@@ -301,6 +305,7 @@ export function ConsoleHeader({ node }: Props) {
         </span>
       )}
       <span className="node-sub">{[agentLabel(node.data.agentId), node.data.model !== 'default' && node.data.model, node.data.effort].filter(Boolean).join(' · ')}</span>
+      <VersionChip agentId={node.data.agentId} />
       <FleetBadge id={node.id} />
       {yolo && agentById(node.data.agentId)?.yoloArgs && <span className="pill yolo">yolo</span>}
       {!yolo && node.data.acceptEdits && agentById(node.data.agentId)?.editsArgs && <span className="pill">edits</span>}
@@ -313,9 +318,9 @@ export function ConsoleHeader({ node }: Props) {
       <span className="spacer" />
       <ContextMeter node={node} status={status} />
       <LimitPill node={node} />
-      <span className="status-pill" title={doing}>
+      <span className="status-pill" title={doubt ? pauseNotes({ failed: [], partial: [], unconfirmed: [], [doubt]: [node.id] }, () => 'Paused')[0] : doing}>
         <span className="status-dot" />
-        {doing ? <span className="status-doing">{doing}</span> : STATUS_TEXT[status]}
+        {doing ? <span className="status-doing">{doing}</span> : doubt ? (doubt === 'partial' ? 'paused in part' : 'pause not confirmed') : STATUS_TEXT[status]}
       </span>
     </div>
   )
@@ -402,7 +407,7 @@ export function ConsoleActions({ node }: NodeProps<ConsoleData>) {
         <button
           className="icon-btn sm"
           title={status === 'paused' ? 'Resume' : 'Pause'}
-          onClick={() => invoke(status === 'paused' ? 'pty:resume' : 'pty:pause', node.id)}
+          onClick={() => void (status === 'paused' ? resumeAll : pauseConsoles)([node.id])}
         >
           {status === 'paused' ? <Play size={13} /> : <Pause size={13} />}
         </button>

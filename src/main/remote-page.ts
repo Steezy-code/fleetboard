@@ -116,6 +116,16 @@ export const PAGE_JS = `'use strict'
       else toast(REASONS[r.reason] || 'Not sent.', true)
     })
   }
+  function pauseAll() {
+    toast('Pausing…')
+    return api('/api/pause-all', {}).then(function (r) {
+      if (r.httpStatus !== 200) return toast('Not paused.', true)
+      var said = 'Paused ' + r.paused + '.'
+      r.notes.forEach(function (n) { said += ' ' + n + '.' })
+      if (r.others) said += ' ' + r.others + ' not on this board still running.'
+      toast(said, !r.ok || r.others)
+    })
+  }
   function showTail(c) {
     api('/api/tail?id=' + encodeURIComponent(c.id)).then(function (r) {
       document.getElementById('sheet-title').textContent = c.name
@@ -150,6 +160,8 @@ export const PAGE_JS = `'use strict'
         evidence.appendChild(el('summary', '', r.evidence.command + ' · exit ' + r.evidence.run.code))
         evidence.appendChild(el('pre', '', (r.evidence.run.head || '') + '\\n' + (r.evidence.run.tail || r.evidence.run.error || 'No output captured.')))
         card.appendChild(evidence)
+        var withheld = r.evidence.run.withheld || []
+        if (withheld.length) card.appendChild(el('div', 'muted', 'Ran without: ' + withheld.join(', ')))
       }
       if (r.branch) card.appendChild(el('div', 'muted', r.branch + ' · ' + r.commits + ' commits · ' + r.files + ' files'))
       var acts = el('div', 'actions')
@@ -191,6 +203,7 @@ export const PAGE_JS = `'use strict'
       card.appendChild(who)
       card.appendChild(el('div', 'title', a.title))
       if (a.detail) card.appendChild(el('pre', '', a.detail))
+      if (a.why) card.appendChild(el('div', 'muted', a.why))
       var acts = el('div', 'actions')
       a.options.forEach(function (o) {
         acts.appendChild(button(o.label, o.tone === 'allow' ? 'primary' : o.tone === 'deny' ? 'ghost' : '', function () { return answer(a.consoleId, o.answer) }))
@@ -202,6 +215,8 @@ export const PAGE_JS = `'use strict'
     })
     main.appendChild(el('h2', '', 'Consoles'))
     if (!s.consoles.length) main.appendChild(el('div', 'empty', 'No consoles running.'))
+    // no confirm: it ends nothing, and Resume on the computer undoes it
+    if (s.consoles.some(function (c) { return c.status !== 'paused' })) main.appendChild(button('Pause all', '', pauseAll))
     s.consoles.forEach(function (c) {
       var row = el('div', 'row')
       row.appendChild(el('span', 'name', c.name))

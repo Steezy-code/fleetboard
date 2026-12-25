@@ -6,7 +6,7 @@ import { ipc } from '../support/renderer-env'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadCast, replay } from '../support/casts'
-import { approvalFor, commandOf, teamRuleAllowed } from '../../src/shared/approvals'
+import { approvalFor, ASK_COPY, askReason, commandOf, teamRuleAllowed } from '../../src/shared/approvals'
 import { emptyFleet, type FleetMember, type FleetState } from '../../src/shared/fleet'
 import type { Prompt } from '../../src/shared/prompt'
 
@@ -38,6 +38,8 @@ test('commandOf: the command itself, from each CLI that asks for one', async () 
   assert.equal(commandOf(await promptAt('gemini-session.cast', 'needs-you: shell approval')), 'touch made-by-gemini.txt')
   assert.equal(commandOf(await promptAt('codex-approval.cast', 'needs-you: command approval')), 'touch made-by-codex.txt')
   assert.equal(commandOf(await promptAt('codex-approval.cast', 'needs-you: command approval 2')), 'touch second.txt')
+  assert.equal(commandOf(await promptAt('codex-approval-0.166.cast', 'needs-you: command approval')), 'touch made-by-codex.txt')
+  assert.equal(commandOf(await promptAt('codex-approval-0.166.cast', 'needs-you: command approval 2')), 'touch second.txt')
 })
 
 test('commandOf: nothing for prompts that are not about a shell command', async () => {
@@ -194,4 +196,44 @@ test('commandNote: a plain word only for a single command; the warnings hold any
   assert.equal(commandNote('ls $(cat list)'), null)
   assert.equal(commandNote('npm test && rm -rf dist'), 'Deletes or overwrites things')
   assert.equal(commandNote('npm test | tee out && git push'), 'Sends something off this machine')
+})
+
+// ---------------------------------------------------------------- why a card is asking at all
+
+test('askReason names the one check that kept a rule from answering', () => {
+  const rule = { fingerprint: 'then' }
+  assert.equal(askReason('npm test', { inTeam: false, fingerprintNow: null }), 'outside-team')
+  assert.equal(askReason('npm run deploy', { inTeam: true, fingerprintNow: null }), 'not-allowlisted')
+  assert.equal(askReason('npm run deploy', { inTeam: true, rule, fingerprintNow: 'then' }), 'not-allowlisted', 'even with a rule offered')
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: 'now' }), 'definition-changed')
+  assert.equal(askReason('npm test', { inTeam: true, fingerprintNow: 'now' }), 'no-rule')
+})
+
+test('askReason: when several apply, the first in the order is named', () => {
+  const rule = { fingerprint: 'then' }
+  assert.equal(askReason('npm run deploy', { inTeam: false, rule, fingerprintNow: 'now' }), 'outside-team')
+  assert.equal(askReason('npm test', { inTeam: false, rule, fingerprintNow: 'now' }), 'outside-team')
+  assert.equal(askReason('npm run deploy', { inTeam: true, rule, fingerprintNow: 'now' }), 'not-allowlisted')
+})
+
+test('askReason says nothing rather than something untrue', () => {
+  const rule = { fingerprint: 'then' }
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: 'then' }), null, 'the rule covers it')
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: null }), null, 'a folder nobody could read is not a changed one')
+})
+
+test('askReason agrees with whether "Allow for the team" is offered', () => {
+  for (const id of ['w1', 'lead', 'solo'])
+    for (const c of ['npm test', 'git status', 'rm -rf build', 'npm test && ls', 'npm install'])
+      assert.equal(askReason(c, { inTeam: !!teamOf(team(), id), fingerprintNow: null }) === 'no-rule', canRule(team(), id, c), `${id}: ${c}`)
+})
+
+test('ASK_COPY: the exact sentences', () => {
+  assert.deepEqual(ASK_COPY, {
+    'no-rule': 'No team rule covers this command.',
+    'not-allowlisted': 'Team rules only cover tests, checks, builds and reads.',
+    'definition-changed': 'The files that define this command differ from the ones you allowed it with.',
+    'outside-team': 'This console is not in a team.',
+    'auto-approve-off': 'Auto-approval is off for this console.'
+  })
 })

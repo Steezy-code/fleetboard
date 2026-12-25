@@ -242,6 +242,12 @@
   background: var(--accent);
   border-color: var(--accent);
 }
+.pill.untested {
+  color: var(--warn-text);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  white-space: nowrap;
+  flex: none;
+}
 .title-input {
   height: 22px;
   width: 140px;

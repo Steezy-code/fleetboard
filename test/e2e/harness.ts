@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'node:test'
+import { removeTree } from '../../src/main/platform'
 
 const require = createRequire(import.meta.url)
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -101,7 +102,8 @@ process.once('exit', () => {
   if (KEEP) return
   for (const d of [...passedDirs, ...(anyFailed ? [] : fileLevel)]) {
     try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      // a copied config (test/e2e/real) may hold links to the user's own folders
+      removeTree(d)
     } catch {
       /* still in use (Windows): it is only a temp folder */
     }
@@ -438,6 +440,13 @@ export class App {
       { selector, text }
     )
     if (!ok) throw new Error(`nothing to click: ${selector}${text ? ` "${text}"` : ''}`)
+  }
+
+  /** A real key press, to whatever has the focus. modifiers: 1 Alt, 2 Ctrl, 4 Meta, 8 Shift, added up. */
+  async press(key: string, code: string, keyCode: number, modifiers = 0) {
+    const k = { key, code, windowsVirtualKeyCode: keyCode, modifiers }
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k })
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k })
   }
 
   /** Press, move and release the mouse, as a person dragging does. */

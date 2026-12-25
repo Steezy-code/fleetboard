@@ -6,7 +6,7 @@ import { dirs, writeJsonAtomic } from './paths'
 import { newSecret, refuse, sameSecret } from './localserver'
 import { logError } from './errors'
 import { loginEnv } from './env'
-import { IS_WIN, findExecutable } from './platform'
+import { IS_WIN, systemProgram, findExecutable } from './platform'
 
 // Claude Code reports its own lifecycle through hooks. Each console's CLI gets a settings file
 // (passed with --settings) whose hooks POST to this local server, so the board shows the CLI's
@@ -132,7 +132,7 @@ function hookCommand(event: string, node: string | null): string {
   const slash = (p: string) => p.replace(/\\/g, '/')
   if (node) return `"${slash(node)}" "${slash(path.join(dirs.hooks, 'fb-hook.cjs'))}" ${event}`
   if (!IS_WIN) return `curl -s -m 2 -X POST "http://127.0.0.1:\${FB_HOOK_PORT}/hook/\${FB_HOOK_TOKEN}/\${FB_CONSOLE_ID}/${event}" --data-binary @- -o /dev/null >/dev/null 2>&1 || true`
-  return `powershell -NoProfile -ExecutionPolicy Bypass -File "${slash(path.join(dirs.hooks, 'fb-hook.ps1'))}" ${event}`
+  return `"${slash(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'))}" -NoProfile -ExecutionPolicy Bypass -File "${slash(path.join(dirs.hooks, 'fb-hook.ps1'))}" ${event}`
 }
 
 function writeSettingsFile(node: string | null) {

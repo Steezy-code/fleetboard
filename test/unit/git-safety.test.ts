@@ -70,7 +70,7 @@ test('an external diff driver named by the repo is never run', async (t) => {
   if (!hazard('diff', 'HEAD~1')) return t.skip('this git never ran diff.external, so there is no hazard here to refuse')
 
   // the git drawer's own diff, and the team's Ready diff
-  for (const args of [['diff', 'HEAD~1'], ['diff', '--stat', '-p', 'HEAD~1..HEAD'], ['show', '--patch', 'HEAD']]) {
+  for (const args of [['diff', 'HEAD~1'], ['diff', '--stat', '-p', 'HEAD~1..HEAD'], ['show', '--patch', 'HEAD'], ['-c', 'core.quotepath=off', 'diff', '-p', 'HEAD~1..HEAD']]) {
     const r = await git(repo, args)
     assert.equal(r.code, 0, r.stderr)
     assert.equal(ran(), false, `nothing was run by \`git ${args.join(' ')}\``)
@@ -84,7 +84,7 @@ test('a textconv driver named by the repo is never run — the one that reaches 
 
   if (!hazard('show', 'HEAD')) return t.skip('this git never ran the textconv driver, so there is no hazard here to refuse')
 
-  for (const args of [['show', '--no-color', '--stat', '--patch', 'HEAD'], ['log', '-p', '-1'], ['diff', 'HEAD~1'], ['diff', '--cached']]) {
+  for (const args of [['show', '--no-color', '--stat', '--patch', 'HEAD'], ['log', '-p', '-1'], ['diff', 'HEAD~1'], ['diff', '--cached'], ['-c', 'core.quotepath=off', 'show', '--patch', 'HEAD'], ['-c', 'core.quotepath=off', '-c', 'color.ui=never', 'diff', 'HEAD~1']]) {
     const r = await git(repo, args)
     assert.equal(r.code, 0, r.stderr)
     assert.equal(ran(), false, `nothing was run by \`git ${args.join(' ')}\``)
@@ -97,7 +97,7 @@ test('git is told to ignore a filesystem monitor the repo names, and never to ve
   // most-run command, but a hostile core.fsmonitor did not reproduce on the git here (2.43), so this
   // asserts the argument rather than an outcome it cannot demonstrate.
   // (log.showSignature would run the repo's gpg.program on every log/show; the app never shows signatures)
-  assert.deepEqual(GIT_OPTS, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'])
+  assert.deepEqual(GIT_OPTS, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false'])
   const { repo } = hostileRepo('external')
   execFileSync('git', ['config', 'core.fsmonitor', path.join(repo, 'payload.sh')], { cwd: repo, env: ENV })
   const r = await git(repo, ['status', '--porcelain=v2', '--branch'])

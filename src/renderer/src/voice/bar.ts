@@ -5,6 +5,7 @@ import { isLive, spawnConsoles, typeInto } from '../engine/consoles'
 import { useHelm } from './helm/helm'
 import { useThread } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
+import { onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
 // Who the bar talks to. As in Claude Code, what you type goes to Claude: the console that is selected,
@@ -46,11 +47,19 @@ export function startOne(prompt?: string, keys = false) {
   }, 60)
 }
 
+/** With a question or a charter in front, whether these words answer it: "@name …" does not, nor does the panic stop. */
+export const isReply = (t: string) => !t.startsWith('@') && !onlyStopAll(t)
+
 export async function tellClaude(text: string) {
+  // the board's panic stop, whoever the bar talks to
+  if (saysStopAll(text)) return runCommand(text, 'typed')
   const id = barConsole()
   useThread.getState().add('user', id ? `→ ${nameOf(id)}: ${text}` : text, 'typed', text)
   if (!id) return startOne(text)
-  if (!isLive(id)) return useApp.getState().toast(`${nameOf(id)} is not running. Start it again on its tile, or select nothing to start a new one.`, 'warn')
+  if (!isLive(id)) {
+    const ended = useApp.getState().statuses[id] !== undefined
+    return useApp.getState().toast(`${nameOf(id)} ${ended ? 'is not running' : 'has not started yet'}, so nothing was sent. ${ended ? 'Start it again on its tile, or select nothing to start a new one.' : 'Send it again once it runs.'}`, 'warn')
+  }
   const r = await runAction({ type: 'send', targets: [id], text, submit: true })
   if (!r.ok) useApp.getState().toast(r.line, 'warn')
 }

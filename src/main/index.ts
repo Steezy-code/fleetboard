@@ -1,3 +1,4 @@
+import './startup' // first: see there
 import * as recovery from './recovery'
 import { guardedIpc } from './ipc'
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, powerMonitor, protocol, session, screen, shell, webContents } from 'electron'
@@ -28,6 +29,7 @@ import * as fleet from './fleet'
 import { stopFleetTicks } from './fleet'
 import * as remote from './remote'
 import { dirs } from './paths'
+import * as stop from './stop'
 import { THEMES, themeById, type Theme } from '@shared/themes'
 import { toRendererPath } from './platform'
 import { catchStrayErrors, logError, logRepeated } from './errors'
@@ -35,8 +37,8 @@ import { appPermission, mediaTypesOf, webPermission } from './permissions'
 import * as journal from './journal'
 import { allowed, allowedPath, outsideMessage } from './roots'
 import { endOrphans } from './orphans'
-import { definitionFingerprint } from './teamrules'
-import { teamRuleAllowed } from '@shared/approvals'
+import { definitionFingerprint, ruleHolds, setTeamRules, whyAsked } from './teamrules'
+import { teamRuleAllowed, type RuleBinding } from '@shared/approvals'
 
 let win: BrowserWindow | null = null
 
@@ -219,7 +221,7 @@ function createWindow() {
         type: 'error',
         title: 'Fleetboard keeps crashing',
         message: `The window crashed ${crashes.length} times in a minute (${details.reason}).`,
-        detail: 'Your consoles are still running. Restart Fleetboard to see them again.'
+        detail: 'Your consoles were not closed. Restart Fleetboard to see them again.'
       })
       return
     }
@@ -297,7 +299,12 @@ function printOnly(page: string) {
 }
 
 function registerCore() {
-  ctx.ipc.handle('pty:spawn', (_e, req) => ptys.spawn(req))
+  // a console's folder comes from the board file, and what runs in it reads and writes there
+  ctx.ipc.handle('pty:spawn', (_e, req) => {
+    const cwd = allowedPath(req.cwd, 'pty:spawn')
+    if (!cwd) throw new Error(outsideMessage(req.cwd, true))
+    return ptys.spawn({ ...req, cwd })
+  })
   ctx.ipc.on('app:background', (_e, color: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
     win?.setBackgroundColor(color)
@@ -311,7 +318,7 @@ function registerCore() {
   ctx.ipc.on('pty:resize', (_e, id: string, cols: number, rows: number) => ptys.resize(id, cols, rows))
   ctx.ipc.handle('pty:kill', (_e, id: string) => ptys.kill(id))
   ctx.ipc.handle('pty:pause', (_e, id: string) => ptys.pause(id))
-  ctx.ipc.handle('pty:resume', (_e, id: string) => ptys.resume(id))
+  ctx.ipc.handle('pty:resume', (_e, id: string) => stop.resumeOne(ctx, id))
   ctx.ipc.handle('pty:buffer', (_e, id: string) => ptys.buffer(id))
   ctx.ipc.handle('pty:tail', (_e, id: string, chars?: number) => ptys.tail(id, chars))
   ctx.ipc.handle('pty:prompt', (_e, id: string) => ptys.screen(id)?.prompt ?? null)
@@ -333,13 +340,16 @@ function registerCore() {
     if (!teamRuleAllowed(command)) return { ok: false, reason: 'changed' }
     const cwd = ptys.cwdOf(id)
     if (!cwd) return { ok: false, reason: 'not-live' }
-    const now = definitionFingerprint(cwd)
-    if (!now || now !== fingerprint) return { ok: false, reason: 'redefined' }
+    if (!ruleHolds(cwd, fingerprint)) return { ok: false, reason: 'redefined' }
     const r = await ptys.answer(id, answer, command)
     if (r.ok) journal.append({ kind: 'prompt.answer', text: `Fleetboard allowed \`${command.split('\n')[0]}\` for ${String(who)}, by your rule for its team`, detail: { consoleId: id, by: 'rule', command } })
     return r
   })
+  // and why a command was left to the user instead: the line under it on its card
+  ctx.ipc.handle('pty:teamRules', (_e, rules: RuleBinding[]) => setTeamRules(rules))
+  ctx.ipc.handle('pty:askReason', (_e, id: string, command: string) => whyAsked(command, fleet.teamOfConsole(id), ptys.cwdOf(id)))
   ctx.ipc.handle('pty:deliver', (_e, id: string, text: string) => ptys.deliver(id, String(text)))
+  ctx.ipc.handle('pty:say', (_e, id: string, text: string) => ptys.say(id, text))
   ctx.ipc.handle('pty:list', () => ptys.list())
   ctx.ipc.handle('pty:info', (_e, id: string) => ptys.infoOf(String(id)))
 
@@ -482,7 +492,7 @@ app.whenReady().then(async () => {
   await step('core', registerCore)
   // every module that takes IPC, in one list, so this reads as the map it looks like. skills used to
   // be registered from inside profiles, which made its handlers appear to come from nowhere.
-  const modules = { store, recovery, fsops, cli, agents, git, usage, profiles, skills, goal, knowledge, ci, sweep, starter, journal, update, solo, transcripts }
+  const modules = { store, recovery, fsops, cli, agents, git, usage, profiles, skills, goal, knowledge, ci, sweep, starter, journal, update, solo, transcripts, stop }
   for (const [name, m] of Object.entries(modules)) await step(name, () => m.register(ctx))
   // these two start servers, so they are awaited rather than listed
   await step('teams', () => fleet.register(ctx))
