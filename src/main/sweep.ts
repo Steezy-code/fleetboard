@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { isFailing } from '@shared/ci'
 import type { MainContext } from './context'
-import { which } from './env'
-import { NO_HOOKS, ghEnv, git, programsInRepoConfig, run, type RunOut } from './run'
+import { userEnv, which } from './env'
+import { LFS_OFF, NO_HOOKS, ghEnv, git, programsInRepoConfig, run, type RunOut } from './run'
 import { toRendererPath } from './platform'
 import { dirs, readJson } from './paths'
 
@@ -65,6 +66,8 @@ export interface SweepRepo {
   fetchError?: string
   uncommitted: number
   untracked: number
+  /** files in Git LFS that nobody compared, as it would take too long: they are not in `uncommitted` */
+  unchecked?: number
   /** first 6 changed paths */
   files: SweepFile[]
   /** oldest mtime (ms) among the changed files, when known */
@@ -244,24 +247,80 @@ export function parseSlug(url: string | null): string | null {
   return m ? `${m[1]}/${m[2]}` : null
 }
 
-/** Parse `git status --porcelain=v1 -z`. */
+/**
+ * Parse `git status --porcelain=v2 -z`. `content` has the files of which only the content is changed, and only in the
+ * work tree: path → the object that the index has for it.
+ */
 export function parseStatus(out: string) {
   const parts = out.split('\0')
   const files: SweepFile[] = []
-  let tracked = 0
+  const content = new Map<string, string>()
   let untracked = 0
   for (let i = 0; i < parts.length; i++) {
-    const rec = parts[i]
-    if (!rec || rec.length < 4) continue
-    const xy = rec.slice(0, 2)
-    const p = rec.slice(3)
-    if (xy[0] === 'R' || xy[0] === 'C') i++ // the original path follows as its own entry
-    if (xy === '??') untracked++
-    else if (xy === '!!') continue
-    else tracked++
-    files.push({ code: xy === '??' ? '??' : xy.replace(/ /g, '') || xy.trim(), path: p })
+    const f = parts[i]!.split(' ')
+    if (f[0] === '2') i++ // the original path follows as its own entry
+    // how many fields there are before the path
+    const at = { '?': 1, '1': 8, '2': 9, u: 10 }[f[0]!]
+    if (!at) continue
+    const p = f.slice(at).join(' ')
+    if (at === 1) untracked++
+    files.push({ code: at === 1 ? '??' : f[1]!.replace(/\./g, ''), path: p })
+    // 4 and 5 are the mode in the index and in the work tree
+    if (f[0] === '1' && f[1] === '.M' && f[4] === f[5]) content.set(p, f[7]!)
   }
-  return { files, tracked, untracked }
+  return { files, tracked: files.length - untracked, untracked, content }
+}
+
+/**
+ * How many bytes the sweep reads in one repository to compare files in Git LFS: about a second's worth, at the 600 MB a
+ * second measured. Opening a file takes as long as reading 512 KB, and counts as that. A fresh clone of 360 MB needs
+ * some 220 MB of it, until the user's own git has looked at it.
+ */
+const LFS_LIMIT = 512 * 2 ** 20
+
+/**
+ * Without git-lfs (LFS_OFF) git has only the pointer to compare a file in Git LFS with. So it calls each one changed that
+ * it reads again: some in a fresh clone, all in a copied folder. Here those are compared with what the pointer says.
+ * `content` is parseStatus's. `same` are the files in it that are not changed, or that nobody compared (`unchecked`): they
+ * are over the limit, or were not reached in time, as where a file grows while it is read.
+ *
+ * ponytail: the time limit ends the reading between two reads. One that never answers (a network folder that is gone) is
+ * not ended by it, and the sweep waits for it. Reading in a process of its own, which can be ended, would not.
+ */
+async function compareLfs(cwd: string, content: Map<string, string>, objects: (how: string, ids: string[]) => Promise<string>) {
+  const same = new Set<string>()
+  let unchecked = 0
+  let left = LFS_LIMIT
+  // a pointer is under 1000 bytes: the sizes first, or git would hand over every changed file whole
+  const small = [...(await objects('--batch-check', [...content.values()])).matchAll(/^(\w+) blob \d{1,3}$/gm)].map((m) => m[1]!)
+  // one with more in it (an extension of git-lfs) does not say what the file itself is: that stays what git calls it
+  const pointer = /^(\w+) blob \d+\nversion https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:(\w{64})\nsize (\d+)\n$/gm
+  const text = await objects('--batch', small)
+  // an object may hold what looks like the next one: with more of them than were asked for, none is believed
+  const sure = text.match(/^\w+ blob \d+$/gm)?.length === small.length
+  const pointers = new Map([...(sure ? text : '').matchAll(pointer)].map((m) => [m[1]!, { sha: m[2]!, size: Number(m[3]) }]))
+  const files = [...content].flatMap(([p, id]) => (pointers.has(id) ? [{ p, file: path.join(cwd, p), ...pointers.get(id)! }] : []))
+  const signal = AbortSignal.timeout(CMD_TIMEOUT)
+  // the smallest first, so that as few as can be are over the limit
+  for (const { p, file, sha, size } of files.sort((a, b) => a.size - b.size)) {
+    try {
+      const st = await fs.promises.lstat(file)
+      if (!st.isFile() || st.size !== size) continue
+      left -= size + 512 * 2 ** 10
+      if (left < 0) unchecked++
+      else {
+        const hash = createHash('sha256')
+        for await (const part of fs.createReadStream(file, { signal })) hash.update(part)
+        if (hash.digest('hex') !== sha) continue
+      }
+    } catch {
+      // it cannot be read: it stays what git calls it
+      if (!signal.aborted) continue
+      unchecked++
+    }
+    same.add(p)
+  }
+  return { same, unchecked }
 }
 
 function oldestMtime(root: string, files: SweepFile[]): number | null {
@@ -372,6 +431,7 @@ export function score(r: SweepRepo): void {
     s += Math.min(r.stashes, 4)
     if (r.stashes >= 2) a.push(`${r.stashes} stashes`)
   }
+  if (r.unchecked) a.push(`${r.unchecked} Git LFS file${r.unchecked === 1 ? '' : 's'} not checked for changes: too much to read in a sweep`)
   if (r.fetchError) a.push(`Fetch failed: ${r.fetchError}`)
   r.score = s
   r.attention = a
@@ -384,9 +444,11 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   // These are repos found by walking the user's folders, not ones they opened, so nothing they name is
   // run: through run.ts (no fsmonitor, no signature program), hooks pointed at an empty folder (husky
   // and the like set a hooks path in the repo's own config), and a repo whose config names any other
-  // program for git to run is left alone below.
-  const g = (args: string[], timeout?: number) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS })
+  // program for git to run is left alone below. Nor does git fetch by itself what a partial clone lacks, as it would
+  // for a status: only the fetch the user asked for uses the network, and that one may need such an object. A git from
+  // before GIT_NO_LAZY_FETCH (2.45) tries, but no kind of address is allowed.
+  const g = (args: string[], timeout?: number, input?: string) =>
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, input, gitOpts: [...NO_HOOKS, ...LFS_OFF], env: args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: userEnv().GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),
@@ -432,15 +494,17 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
       r.slug = parseSlug(r.remoteUrl)
     }
     if (opts.fetch && remote) {
-      const f = await g(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote], FETCH_TIMEOUT)
+      const f = await g(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', remote], FETCH_TIMEOUT)
       if (f.code === 0) r.fetched = true
       else r.fetchError = firstLine(f.stderr) || 'fetch failed'
     }
 
+    // git would run in each submodule too, whose own config was not read: a filter named there ran. So uncommitted
+    // work in a submodule is no change of this repository's here; another commit checked out in it still is.
     const [head, up, status, stash, last, branches, originHead] = await Promise.all([
       g(['symbolic-ref', '--short', '-q', 'HEAD']),
       g(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
-      g(['status', '--porcelain=v1', '-z', '--untracked-files=normal']),
+      g(['status', '--porcelain=v2', '-z', '--untracked-files=normal', '--ignore-submodules=dirty']),
       g(['stash', 'list', '--format=%gd']),
       g(['log', '-1', '--format=%s%x1f%cr%x1f%an%x1f%ct']),
       g(['for-each-ref', '--format=%(refname:short)%1f%(committerdate:unix)', 'refs/heads']),
@@ -467,10 +531,17 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
     }
 
     const st = parseStatus(status.stdout)
-    r.uncommitted = st.tracked
+    const { same, unchecked } = await compareLfs(cwd, st.content, async (how, ids) => {
+      const o = ids.length ? await g(['cat-file', how], undefined, ids.join('\n') + '\n') : null
+      // git stops at a damaged object, and then not all of them are there
+      return o?.code === 0 ? o.stdout : ''
+    })
+    const files = st.files.filter((f) => !same.has(f.path))
+    r.uncommitted = st.tracked - same.size
     r.untracked = st.untracked
-    r.files = st.files.slice(0, 6)
-    if (st.files.length) r.dirtySince = oldestMtime(cwd, st.files)
+    r.unchecked = unchecked
+    r.files = files.slice(0, 6)
+    if (files.length) r.dirtySince = oldestMtime(cwd, files)
 
     r.stashes = stash.code === 0 ? stash.stdout.split('\n').filter((l) => l.trim()).length : 0
 
@@ -512,10 +583,11 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
 
     if (opts.gh && r.slug) {
       r.gh = true
+      // gh runs git too, so not in the repository: --repo tells it all it needs
       const [prs, runs] = await Promise.all([
-        exec(opts.gh, ['pr', 'list', '--repo', r.slug, '--state', 'open', '--json', 'number,title,isDraft,reviewDecision,updatedAt,headRefName,author', '--limit', '10'], cwd, ghenv),
+        exec(opts.gh, ['pr', 'list', '--repo', r.slug, '--state', 'open', '--json', 'number,title,isDraft,reviewDecision,updatedAt,headRefName,author', '--limit', '10'], dirs.root, ghenv),
         r.defaultBranch
-          ? exec(opts.gh, ['run', 'list', '--repo', r.slug, '--branch', r.defaultBranch, '--limit', '1', '--json', 'conclusion,status,workflowName,createdAt,url'], cwd, ghenv)
+          ? exec(opts.gh, ['run', 'list', '--repo', r.slug, '--branch', r.defaultBranch, '--limit', '1', '--json', 'conclusion,status,workflowName,createdAt,url'], dirs.root, ghenv)
           : Promise.resolve<RunOut>({ code: 0, stdout: '[]', stderr: '' })
       ])
       const errs: string[] = []

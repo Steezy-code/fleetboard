@@ -115,6 +115,11 @@ test('run.ts is the only module that names git as a program to run', () => {
   assert.deepEqual(spawners, [], 'run git through git() from run.ts: it is where the environment and the arguments are made safe')
 })
 
+test('a git that ends without reading what it was given does not take the app down', async () => {
+  const r = await git(os.tmpdir(), ['version'], { input: 'x'.repeat(16 * 1024 * 1024) })
+  assert.match(r.stdout, /^git version/)
+})
+
 test('the hardening reaches git through the environment too, for the git that gh and submodules start', async () => {
   const { HARDENED_CONFIG_ENV, GIT_OPTS } = await import('../../src/main/run')
   assert.equal(HARDENED_CONFIG_ENV.GIT_CONFIG_COUNT, String(GIT_OPTS.length / 2))

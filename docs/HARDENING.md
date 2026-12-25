@@ -46,6 +46,15 @@ Fleetboard now takes out the link and leaves alone what it leads to. It has no c
 
 The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places.
 
+## Morning sweep
+
+The sweep runs git in repositories that nobody has opened in Fleetboard, so no program that a repository names may run there. It reads the repository's own git config first, which runs nothing. Where a setting names a program (a filter, a credential helper, an ssh command and the like), the sweep leaves the repository alone and its row says why. Two things do not count: git-crypt's own filter, and `filter.lfs.*`, because the sweep switches that filter off. Programs named in your own git config still run, except the filter `lfs`.
+
+- **Files in Git LFS.** The sweep never starts git-lfs, which takes programs from a repository's settings in ways the check cannot see. Without it git calls LFS files changed that are not: some in a fresh clone and all in a copied folder, until your own git has looked at them. So the sweep compares those files with their pointers itself, first the size and then the SHA-256. It reads up to 512 MB in each repository, about a second's worth, and counts 512 KB more for each file. Files beyond that are not counted as changed, and the row says how many there are: "2 Git LFS files not checked for changes: too much to read in a sweep". A pointer written with an extension of git-lfs does not say what the file itself is, so such a file can show as changed.
+- **What that costs.** One sweep of one repository, before and after, on Windows: 0.4 s both times once your own git has looked at it. A fresh clone with 360 MB in 60 files took 1.4 s and takes 2.7 s, a copied folder of it 1.9 s and 2.1 s, and a copied folder with 3,000 small files 5.3 s and 1.7 s, with 1,017 of them compared. Most of it is git reading the files. A copied folder with 3 GB is still too much for git's 8 seconds, and its row says that git timed out.
+- **Fetch remotes** uses only the kinds of address that are git's own: `file`, `git`, `http`, `https` and `ssh`. An `ftp://` remote is refused, and so is one that needs a helper of your own, unless you set `GIT_ALLOW_PROTOCOL` yourself. Without a fetch git may use no address at all.
+- **Known limit.** A repository's config can name a file on a network share (`include.path = //host/...`, `core.excludesFile`, or a `.git` file that points there). Git opens it at nearly every call, the check itself included, and Windows may offer your login to that host. Any git command in that folder does the same.
+
 ## IPC
 
 `shared/ipc.ts` declares separate invoke/send/event surfaces. Both preload and the main boundary validate requests; main additionally accepts only the application's own top frame. Web tiles and child frames cannot invoke privileged handlers. The application renderer now uses Electron's sandbox.
