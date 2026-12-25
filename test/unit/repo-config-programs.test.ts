@@ -300,6 +300,25 @@ for (const [what, make] of [
     assert.deepEqual([repo.error, repo.fetched, !!repo.fetchError], [undefined, false, true])
   })
 
+test('a list of the user’s own is not widened: what it leaves out stays refused, and an empty one allows nothing', async (t) => {
+  // what the login shell said, which every git call of the app is started with
+  const { loginEnv } = await import('../../src/main/env')
+  const env = await loginEnv()
+  const before = env.GIT_ALLOW_PROTOCOL
+  t.after(() => {
+    if (before === undefined) delete env.GIT_ALLOW_PROTOCOL
+    else env.GIT_ALLOW_PROTOCOL = before
+  })
+  for (const list of ['https', '']) {
+    env.GIT_ALLOW_PROTOCOL = list
+    const { repo } = await sweepOf((d) => {
+      dirty(d)
+      origin(d)
+    }, true)
+    assert.deepEqual([repo.error, repo.fetched, repo.fetchError], [undefined, false, "transport 'file' not allowed"], `"${list}"`)
+  }
+})
+
 test('nor one that a submodule names, whose own config nobody has read', async () => {
   const sub = (d: string) => {
     dirty(d)

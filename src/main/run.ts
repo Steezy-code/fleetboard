@@ -144,7 +144,8 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
  * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
  * The part in the middle of a key may be empty and may hold any character, a line separator too.
  * An address can name one as well: for foo::x git runs git-remote-foo, or the repository's alias of that name. So the
- * sweep's fetch allows only the kinds of address that are git's own (GIT_ALLOW_PROTOCOL).
+ * sweep's fetch allows only the kinds of address that are git's own (GIT_ALLOW_PROTOCOL), unless the user has set that
+ * list themselves: a shorter one stays short, and a longer one is how to allow a helper of their own.
  *
  * ponytail: a list of what is known to be dangerous, and it has missed some before. A new git (or git-lfs) can add a
  * key that is not in it, as 2.54 did with hook.<name>.command. After an upgrade, look through `git help config` for
