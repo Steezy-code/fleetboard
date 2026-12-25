@@ -199,6 +199,12 @@ function rulePanel(t: string): LocalPlan | null {
   return { actions: [{ type: 'openPanel', name: asked.replace(/^(the|my)\s+/, '') }], say: `Opening ${asked}.` }
 }
 
+/** Only today's: another day's is not something there is. */
+function ruleDigest(t: string): LocalPlan | null {
+  if (!/^((write|make|create|show|give|get|open) )?((me|the|a|my|today['’]?s|daily|end of day|end-of-day) )*digest( (of|for) (today|the day))?$/.test(t)) return null
+  return { actions: [{ type: 'digest' }], say: '' }
+}
+
 function ruleZoom(t: string): LocalPlan | null {
   if (/^zoom (in|closer)$|^closer$|^bigger$/.test(t)) return { actions: [{ type: 'zoom', mode: 'in' }], say: '' }
   if (/^zoom (out|back)$|^further$|^smaller$/.test(t)) return { actions: [{ type: 'zoom', mode: 'out' }], say: '' }
@@ -466,6 +472,7 @@ function ownWords(original: string, body: string): string {
 const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleStopAll,
   ruleWorkspace,
+  ruleDigest,
   ruleZoom,
   rulePanel,
   ruleHandoff,
@@ -560,6 +567,7 @@ export const ACTION_SCHEMA = `Action schema (use console ids or exact console na
 - {"type":"handoff","from":["<console>"],"toAgent":"<agent id>","note":"<extra instruction>?"}
 - {"type":"openPanel","name":"missionMap|loops|memory|documents|diagrams|code|markdown|usage|settings|presets|composer|orchestrator|git|ci|accounts|skills|chat|journal|sweep"}
 - {"type":"focus","target":"<console or team>"} / {"type":"zoom","mode":"in|out|fit"} / {"type":"newWorkspace","name":"<name>?"}
+- {"type":"digest"} (puts today's digest on the board: what was merged, what waits for the user, checks, tokens)
 - {"type":"say","text":"<answer>"} (for questions about the board; answer from the snapshot)`
 
 function plannerPrompt(text: string): string {

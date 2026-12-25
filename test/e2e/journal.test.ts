@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { App, makeRepo, makeSandbox } from './harness'
+import { App, git, makeRepo, makeSandbox } from './harness'
 
 test('a console starting, and a prompt answered for you, are both in the night log', async () => {
   const sb = makeSandbox()
@@ -92,6 +92,55 @@ test('coming back after a while: the Inbox opens on what happened meanwhile, in 
 
     await app.click('.it-card .it-actions button', 'Got it')
     await app.waitFor(async () => (await app.texts('.it-card[data-kind="approval"]')).length > 0, { label: 'the approval is back in front' })
+    assert.deepEqual(app.rendererErrors, [])
+  } finally {
+    await app.close()
+  }
+})
+
+test('the day as one document: what was merged and checked, on one tile that a second press brings up to date', async () => {
+  const sb = makeSandbox()
+  // a script of the repo's own: `test -f` is not a command on Windows
+  const repo = makeRepo(sb, 'repo', { 'check.js': 'process.exit(0)\n' })
+  const app = await App.launch({ sandbox: sb, scenario: { lead: false } })
+  try {
+    const projectId = await app.openProject(repo)
+    // the goal is the team's title, and it is written to do harm where it is shown
+    const goal = 'Add a.txt ![](https://evil.invalid/p.png) <img src=x onerror=alert(1)> [here](https://evil.invalid)'
+    const charter = { request: goal, understood: goal, assumptions: [], wontTouch: [], doneWhen: 'node check.js', confidence: 50, at: Date.now() }
+    const lead = await app.invoke('fleet:startLead', { projectId, projectPath: repo, goal, charter })
+    await app.waitFor(async () => (await app.invoke('fleet:state', projectId)).check?.runs[0], { label: 'the check has run' })
+    const { url, headers } = await app.waitFor(() => app.fakeLog((e) => e.event === 'mcp-auth')[0] as { url: string; headers: Record<string, string> }, { label: 'the Lead is connected' })
+    fs.writeFileSync(path.join(lead.cwd, 'a.txt'), 'a\n')
+    git(sb, lead.cwd, 'add', 'a.txt')
+    git(sb, lead.cwd, 'commit', '-qm', 'a')
+    // the Lead's tool, called as it would call it
+    await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_finish', arguments: { summary: 'Added a.txt' } } }) })
+    const merged = await app.invoke('fleet:mergeReady', projectId)
+    assert.equal(merged.ok, true, JSON.stringify(merged))
+
+    // back after a while: the digest is one click on the card that says so
+    await app.eval(() => (window as any).__fleetboard.useAway.setState({ summary: { since: Date.now() - 3_600_000, back: Date.now(), lines: ['The team was merged'] } }))
+    // alone in the Inbox: the Ready card goes a moment after the merge
+    await app.waitFor(async () => (await app.texts('.it-count'))[0]?.trim() === '1 in inbox', { label: 'the Ready card is gone' })
+    const press = async () => {
+      await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
+      await app.click('.it-card .it-actions button', 'Write digest')
+    }
+    const page = () => app.eval(() => [...document.querySelectorAll('.docnode .doc-md')].map((e) => e.textContent ?? '').join('\n'))
+    await press()
+    const first = await app.waitFor(async () => /Merged[\s\S]*/.exec(await page())?.[0], { label: 'the digest on the board' })
+    assert.ok(first.includes(`${goal}: 1 file, +1 −0`), first)
+    assert.match(first, /Checks\s+\d+ passed/)
+    assert.doesNotMatch(first, /Waiting on you/, 'the card for coming back waits for nothing')
+    assert.equal(await app.eval(() => document.querySelectorAll('.docnode .doc-md :is(a, img)').length), 0, 'the title is words, not a link or a picture')
+
+    const undone = await app.invoke('fleet:revertMerge', projectId, merged.commit)
+    assert.equal(undone.ok, true, JSON.stringify(undone))
+    await press()
+    await app.waitFor(async () => /Checks/.test(await page()) && !/Merged/.test(await page()), { label: 'the undone merge is gone from it' })
+    const tiles = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).filter((n: any) => n.type === 'doc').length)
+    assert.equal(tiles, 1, 'the same tile')
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()

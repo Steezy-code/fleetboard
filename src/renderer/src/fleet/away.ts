@@ -4,6 +4,7 @@ import { invoke, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
 import { awaySummary, spanMs } from './awaySummary'
+import { writeDigest } from './digest'
 import type { InboxItem } from './inboxModel'
 
 // Noticing that you left and came back, so the Inbox can open with what happened meanwhile
@@ -64,7 +65,8 @@ export function awayItem(): InboxItem | null {
     since: s.back,
     actions: [
       { label: 'Got it', primary: true, run: () => useAway.setState({ summary: null }) },
-      { label: 'Night log', keeps: true, run: () => useApp.getState().openDrawer('journal', {}) }
+      { label: 'Night log', keeps: true, run: () => useApp.getState().openDrawer('journal', {}) },
+      { label: 'Write digest', keeps: true, run: writeDigest }
     ]
   }
 }

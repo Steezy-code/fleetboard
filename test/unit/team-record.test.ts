@@ -20,7 +20,7 @@ const { projectSlug } = await import('../../src/main/usage')
 const { recordTeam } = await import('../../src/main/teamrecord')
 const { read } = await import('../../src/main/journal')
 const { pastTeams } = await import('../../src/shared/estimate')
-const { fleetLaunch, mergeReady, register, startLead, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
+const { fleetLaunch, mergeReady, register, revertMerge, startLead, stateFileFor, stopFleetTicks } = await import('../../src/main/fleet')
 const { ipcMain } = await import('../support/electron-stub')
 
 const cwd = (n: string) => path.join(home, 'wt', n)
@@ -213,6 +213,18 @@ test('merging a team records it; discarding one, or closing it with Done, does n
   assert.deepEqual([detail?.tasks, detail?.plans, detail?.cards], [2, 1, 1])
   assert.equal(recordOf(discarded.projectId), undefined)
   assert.equal(recordOf(done.projectId), undefined)
+})
+
+test('a merge is in the Night log with its title and size, and undoing it is there too', async () => {
+  const t = await startTeam()
+  await t.finish()
+  const { commit } = await mergeReady(t.projectId)
+  const of = (kind: string) => read({ kind }).filter((e) => e.detail?.commit === commit)
+  const [merged] = of('fleet.merge')
+  assert.deepEqual([merged?.detail?.title, merged?.detail?.files, merged?.detail?.added, merged?.detail?.removed], ['add a file', 1, 1, 0])
+  assert.deepEqual(of('fleet.undo'), [])
+  assert.equal((await revertMerge(t.projectId, commit!)).ok, true)
+  assert.deepEqual(of('fleet.undo').map((e) => [e.project, e.text]), [[repo, `the merge ${commit!.slice(0, 7)} was undone`]])
 })
 
 test('a Lead that planned twice did more than its last plan says: recorded so, and left out of the estimate', async () => {
