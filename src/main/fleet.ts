@@ -922,6 +922,69 @@ export async function ignoredInTheWay(cwd: string, incoming: string[], to: strin
   return [r, within].flatMap((x) => x?.stdout.split('\0') ?? []).filter(Boolean)
 }
 
+/**
+ * What would be lost with this folder of a submodule: what is not committed there, ignored or not, and, where the
+ * repository itself is in it (`whole`: a `.git` folder, as a clone has that was added as it is), commits that are on no
+ * remote. Else those stay in the .git/modules of the repository around it. Throws where git cannot say.
+ *
+ * ponytail: a commit that no branch, tag or stash has, and HEAD no more, is not seen. The reflog would name it.
+ */
+async function onlyThere(dir: string, whole = false): Promise<string[]> {
+  const is = fs.lstatSync(dir, { throwIfNoEntry: false })
+  // git takes out a link and nothing behind it
+  if (!is || is.isSymbolicLink()) return []
+  if (!is.isDirectory()) return [path.basename(dir)]
+  // never initialized, or no repository any more: git has no record of what is in there, so all of it counts
+  if (workTree(dir) !== fs.realpathSync.native(dir)) return fs.readdirSync(dir)
+  const ask = async (...args: string[]) => {
+    // a renamed file is then one that is gone and one that is new, each with an entry of its own
+    const r = await runGit(dir, args, { timeout: 60_000, maxBuffer: 1 << 28, gitOpts: ['-c', 'status.renames=false'] })
+    if (r.code !== 0) throw new Error(r.stderr.trim().split('\n')[0])
+    return r.stdout.split('\0').filter(Boolean)
+  }
+  const status = await ask('status', '--porcelain', '-z', '--ignored', '--untracked-files=all', '--ignore-submodules=all')
+  const index = (await ask('ls-files', '-s', '-v', '-z')).map((e) => ({ is: e.slice(0, 8), name: e.slice(e.indexOf('\t') + 1) }))
+  // status says nothing of a file for which git was told not to look (assume-unchanged, skip-worktree)
+  const untold = index.filter((e) => /^[a-zS]/.test(e.is)).map((e) => e.name)
+  const lost = [...status.map((e) => e.slice(3)), ...untold].filter((f) => fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false }))
+  whole ||= fs.statSync(path.join(dir, '.git')).isDirectory()
+  if (whole && (await ask('rev-list', '-n', '1', 'HEAD', '--all', '--not', '--remotes')).length) lost.unshift('commits that are on no remote')
+  for (const e of index) if (e.is.endsWith(' 160000')) lost.push(...(await onlyThere(path.join(dir, e.name), whole)).map((f) => `${e.name}/${f}`))
+  return lost
+}
+
+/**
+ * Why git must not write these files, or '': a submodule is there in which the user has something that is nowhere else.
+ * Where a file comes in its place, or in that of a folder above it, git deletes the submodule's folder with all that is in
+ * it, and does not ask, not even with `read-tree -n`. A file that comes into it goes over one that the submodule ignores.
+ * A submodule that is clean, or was never initialized, is in nobody's way, and nothing in it is touched by another commit
+ * of it or by a merge that takes it out.
+ */
+export async function submoduleInTheWay(cwd: string, incoming: string[], to: string): Promise<string> {
+  const top = workTree(cwd)
+  const list = async (...args: string[]) => {
+    const r = await runGit(top, args, { timeout: 60_000, maxBuffer: 1 << 28 })
+    if (r.code !== 0) throw new Error(r.stderr.trim().split('\n')[0])
+    return r.stdout.split('\0').map((e) => ({ mode: e.slice(0, 6), name: e.slice(e.indexOf('\t') + 1) }))
+  }
+  const same = (f: string) => (process.platform === 'linux' ? f : plain(f).toLowerCase())
+  try {
+    const subs = (await list('ls-files', '-s', '-z')).filter((e) => e.mode === '160000')
+    if (!subs.length) return ''
+    const files = new Set((await list('ls-tree', '-r', '-z', to)).flatMap((e) => (/^1[02]/.test(e.mode) ? [e.name] : [])))
+    const comes = incoming.filter((f) => files.has(f))
+    for (const { name } of subs) {
+      const over = comes.some((f) => `${same(name)}/`.startsWith(`${same(f)}/`))
+      const into = comes.filter((f) => same(f).startsWith(`${same(name)}/`) && fs.existsSync(path.join(top, plain(f)))).map((f) => f.slice(name.length + 1))
+      const lost = over ? await onlyThere(path.join(top, name)) : into
+      if (lost.length) return `the folder of the submodule ${name} is in the way, and git would delete or overwrite ${lost.slice(0, 5).join(', ')}${andMore(lost)} there. Move that folder aside, then try again.`
+    }
+    return ''
+  } catch (e) {
+    return `whether a submodule is in the way could not be checked (${(e as Error).message}).`
+  }
+}
+
 /** Whether `name` in the folder `dir` is a link to another folder. One to a file is not meant: git sees that as what it is. */
 function leadsElsewhere(dir: string, name: string): boolean {
   const at = path.join(dir, name)
@@ -2007,6 +2070,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (refusal) return { ok: false, error: refusal }
       const link = await linkInTheWay(s.projectPath, d.files, d.tree || at)
       if (link) return { ok: false, error: `Not merged: ${link} The work stays on ${lead.branch}.` }
+      const sub = await submoduleInTheWay(s.projectPath, d.files, d.tree || at)
+      if (sub) return { ok: false, error: `Not merged: ${sub} The work stays on ${lead.branch}.` }
       const local = await ignoredInTheWay(s.projectPath, d.files, d.tree || at).catch((e: Error) => e)
       if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
@@ -2096,6 +2161,8 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
   const link = await linkInTheWay(s.projectPath, d.files, d.tree)
   if (link) return { ok: false, error: `Not undone: ${link}` }
+  const sub = await submoduleInTheWay(s.projectPath, d.files, d.tree)
+  if (sub) return { ok: false, error: `Not undone: ${sub}` }
   const local = await ignoredInTheWay(s.projectPath, d.files, d.tree, 'Not undone').catch((e: Error) => e)
   if (local instanceof Error) return { ok: false, error: local.message }
   if (local.length) return { ok: false, error: `Not undone: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then undo the merge.` }

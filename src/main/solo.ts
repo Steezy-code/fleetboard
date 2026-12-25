@@ -5,7 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { andMore, beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { andMore, beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -168,6 +168,8 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
   const link = await linkInTheWay(projectPath, d.files, d.tree || head)
   if (link) throw new Error(`Not merged: ${link}`)
+  const sub = await submoduleInTheWay(projectPath, d.files, d.tree || head)
+  if (sub) throw new Error(`Not merged: ${sub}`)
   const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
   if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
   const here = await uncommitted(projectPath, d)

@@ -22,6 +22,8 @@ Where work of yours that is not committed is in the way, the merge is refused be
 
 Files that git ignores count as nothing to a merge: it writes over them, takes away a folder that has only such files in it where the branch has a file of its name, and takes away such a file where the branch has a folder. Undoing a merge does the same with a file that the merge took out of the repository. So Fleetboard looks for them first, and refuses the merge or the Undo with their names.
 
+Where a file takes the place of a submodule, or of a folder above it, git deletes the submodule's folder with everything in it, and does not ask. So Fleetboard refuses that merge or Undo while there is something in the folder that would be lost: files that are changed, new or ignored, any file where the submodule was never initialized, and, where the repository itself is in the folder, commits that are on no remote. Commits in a submodule that git set up stay in `.git/modules`, and stop nothing. Nor does a submodule with nothing of the kind.
+
 Finish and the Ready card show what the merge changes on your branch, also where the two were merged into each other before and git has more than one commit to measure from: a change of yours that the agent's branch has undone since is in there. A team's card is made for the branch that you have checked out then. Where the same work would change a file on another branch that the card does not show, it is not merged there, and the team has to finish again.
 
 What this does not cover:
@@ -29,9 +31,9 @@ What this does not cover:
 - A link that is made between that look and the merge, or in a new worktree before its files are there.
 - On Windows, a merge that fails while git writes, as when another program holds one of the files open. Git then puts back every file of the last commit, those behind a junction too, and after that what you had changed in them. That it leaves out where git was told not to look for changes (`git update-index --assume-unchanged`), which an agent can do. To close this, every merge would have to be refused while a file behind a link is not as it was committed, which it may well be in a package that npm has linked.
 - A file that a team's card does show, and that the merge changes further on another branch than the card was made for: the files are compared by name.
-- A submodule in whose place the branch has a file. Git takes the submodule's folder away, with what is not committed in there.
+- In a submodule that has its whole repository in its folder, as a clone has that was added as it is: a commit that no branch, tag or stash has, and that is not checked out. With a merge that puts a file in its place it goes, unless something else in there stops the merge.
 - A git before 2.38 cannot say what a merge will change. With one, a file that you moved behind a junction is changed there, nobody looks for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`, and a merge that cannot start puts all files back, unless what stops it is staged.
-- Pull and Checkout in the Git card do not look for links, and a `core.worktree` that is set after their question counts.
+- Pull and Checkout in the Git card do not look for links, for files that git ignores or for submodules, and a `core.worktree` that is set after their question counts.
 - A worktree's own `.git` file says which repository it belongs to. Where an agent has it name another one, what Fleetboard commits in that worktree goes there. The files stay where they are.
 - A project that lies inside another repository, whose own `.git` is taken away for just that moment: the folder of the outer one is named then.
 

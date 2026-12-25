@@ -31,7 +31,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
-const { linkInTheWay } = fleet
+const { linkInTheWay, submoduleInTheWay } = fleet
 const { read } = await import('../../src/main/journal')
 const { declareProject } = await import('../../src/main/roots')
 const { git, strayFolder, workTree } = await import('../../src/main/run')
@@ -200,6 +200,12 @@ await team('stray', anew)
 for (const id of ['undoes', 'elsewhere']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 await team('names', (top) => commit(top, 'work', { ' first.md': 'a\n', 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
 for (const id of ['old', 'back', 'reports']) await team(id, work)
+const fileForSub = (top: string) => {
+  g(top, 'rm', '-q', '--cached', 'sub')
+  fs.rmSync(path.join(top, 'sub'), { recursive: true, force: true })
+  commit(top, 'work', { sub: 'by an agent' })
+}
+await team('sub', fileForSub, { mine: submodule, project: '' })
 /** the worktree of a worker in that team */
 const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
 {
@@ -527,6 +533,107 @@ test('an undo writes over nothing that git ignores since the merge, and does not
     assert.deepEqual(['key.env', 'cache', 'conf/b', 'other.log'].map((f) => fs.readFileSync(path.join(d, f), 'utf8')), ['TEMPLATE', 'a file', 'b', 'x'])
     fs.rmSync(path.join(d, 'other.log'))
   }
+})
+
+const subInTheWay = (sub: string, what: string) => `the folder of the submodule ${sub} is in the way, and git would delete or overwrite ${what} there. Move that folder aside, then try again.`
+
+test('what is only in the folder of a submodule is found, and one with nothing of the kind is in nobody’s way', async () => {
+  const from = repo().d
+  submodule(from)
+  /** what a merge makes: a file of that name, or else what the mode says */
+  const tree = (d: string, name: string, mode = '100644') => {
+    const own = { cwd: d, env: { ...process.env, GIT_INDEX_FILE: path.join(d, '.git', 'other') }, encoding: 'utf8' } as const
+    execFileSync('git', ['read-tree', '--empty'], own)
+    execFileSync('git', ['update-index', '--add', '--cacheinfo', `${mode},${mode === '160000' ? head(d) : g(d, 'rev-parse', 'HEAD:.gitignore')},${name}`], own)
+    return execFileSync('git', ['write-tree'], own).trim()
+  }
+  const inside = (make: (sub: string, d: string) => void) => {
+    const d = fs.mkdtempSync(path.join(ALL, 'd-'))
+    fs.cpSync(from, d, { recursive: true })
+    put(d, { '.git/modules/sub/info/exclude': '*.log\n' })
+    make(path.join(d, 'sub'), d)
+    return d
+  }
+  const empty = (sub: string) => fs.readdirSync(sub).forEach((f) => fs.rmSync(path.join(sub, f), { recursive: true }))
+  /** with its repository in it, as a clone has that was added as it is */
+  const whole = (sub: string, d: string) => {
+    fs.rmSync(path.join(sub, '.git'))
+    fs.renameSync(path.join(d, '.git', 'modules', 'sub'), path.join(sub, '.git'))
+    const config = path.join(sub, '.git', 'config')
+    fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/^\s*worktree = .*$/m, ''))
+  }
+  const commits = 'commits that are on no remote'
+  for (const [what, make, lost] of [
+    ['clean', () => {}, ''],
+    ['never initialized', empty, ''],
+    ['not there', (sub) => fs.rmSync(sub, { recursive: true }), ''],
+    ['a file deleted', (sub) => fs.rmSync(path.join(sub, 's')), ''],
+    ['a commit that stays in .git/modules', (sub) => commit(sub, 'mine', { s: 'mine' }), ''],
+    ['changed, new and ignored', (sub) => put(sub, { s: 'mine', n: 'n', 'in/k.log': 'k' }), 's, n, in/k.log'],
+    ['renamed', (sub) => g(sub, 'mv', 's', 'other'), 'other'],
+    ['staged', (sub) => (put(sub, { n: 'n' }), g(sub, 'add', 'n')), 'n'],
+    ['git told not to look', (sub) => (put(sub, { s: 'mine' }), g(sub, 'update-index', '--assume-unchanged', 's')), 's'],
+    ['no repository', (sub) => (empty(sub), put(sub, { 'my/notes.txt': 'mine', s: 's' })), 'my, s'],
+    ['a file in its place', (sub) => (fs.rmSync(sub, { recursive: true }), fs.writeFileSync(sub, 'mine')), 'sub'],
+    ['whole and pushed', whole, ''],
+    ['whole, with a commit', (sub, d) => (whole(sub, d), commit(sub, 'mine', { s: 'mine' })), commits],
+    ['one in it', (sub) => {
+      pointsTo(sub, 'more', head(sub))
+      g(sub, 'commit', '-q', '-m', 'one in it')
+      put(sub, { 'more/notes.txt': 'mine' })
+    }, 'more/notes.txt']
+  ] as [string, (sub: string, d: string) => void, string][]) {
+    const d = inside(make)
+    assert.equal(await submoduleInTheWay(d, ['sub', 'a'], tree(d, 'sub')), lost && subInTheWay('sub', lost), what)
+  }
+
+  // where the file comes, or what comes instead
+  const d = inside((sub, d) => {
+    put(sub, { s: 'mine', 'k.log': 'k' })
+    pointsTo(d, 'libs/x', head(d))
+    put(d, { 'libs/x/notes.txt': 'mine' })
+  })
+  const says = (name: string, mode?: string, incoming = [name]) => submoduleInTheWay(d, incoming, tree(d, name, mode))
+  assert.equal(await says('libs'), subInTheWay('libs/x', 'notes.txt'))
+  assert.equal(await says('sub/k.log'), subInTheWay('sub', 'k.log'))
+  if (!windows.skip) assert.equal(await says('SUB'), subInTheWay('sub', 's, k.log'))
+  assert.deepEqual([await says('sub', '160000'), await says('sub/new'), await says('subs'), await says('other', undefined, ['sub', 'other'])], ['', '', '', ''], 'another commit, a file beside, or none')
+  fs.rmSync(path.join(d, 'sub', '.git'))
+  put(d, { 'sub/.git': 'gitdir: nowhere' })
+  assert.match(await says('sub'), /^whether a submodule is in the way could not be checked \(.+\)\.$/)
+})
+
+test('no merge puts a file in the place of a submodule in which the user has work, and no Undo does', async () => {
+  const at = await solo(fileForSub, submodule, '')
+  const p = await at.look()
+  /** refused with the user's file kept, until that is gone or the folder is moved aside */
+  const refused = async (d: string, go: () => Promise<string>, sentence: RegExp, then: (sub: string) => void) => {
+    const before = head(d)
+    const sub = path.join(d, 'sub')
+    put(sub, { n: 'mine' })
+    assert.match(await go(), sentence)
+    assert.deepEqual([head(d), fs.readFileSync(path.join(sub, 'n'), 'utf8'), g(d, 'status', '--porcelain')], [before, 'mine', 'M sub'])
+    then(sub)
+    assert.equal(await go(), '')
+    assert.equal(fs.readFileSync(sub, 'utf8'), 'by an agent')
+  }
+  const clean = (sub: string) => fs.rmSync(path.join(sub, 'n'))
+  const says = (failed: string, more = '') => new RegExp(`^${failed}: ${subInTheWay('sub', 'n').replaceAll('.', '\\.')}${more}$`)
+  await refused(at.d, () => at.merge(p), says('Not merged'), clean)
+
+  const crew = await teamOf('sub')
+  await refused(crew.d, crew.merge, says('Not merged', ` The work stays on ${crew.branch}\\.`), (sub) => fs.renameSync(sub, `${sub}-mine`))
+  assert.equal(fs.readFileSync(path.join(crew.d, 'sub-mine', 'n'), 'utf8'), 'mine')
+
+  // the merge that puts a submodule where a file was, and work in it since
+  const { d, undo } = undoOf((d) => {
+    commit(d, 'a file', { sub: 'by an agent' })
+    g(d, 'branch', '-q', '-f', 'main')
+    g(d, 'rm', '-q', 'sub')
+    submodule(d)
+  })
+  g(d, 'submodule', '--quiet', 'update', '--init')
+  await refused(d, undo, says('Not undone'), clean)
 })
 
 test('the folder that git is told is the one of the repository git finds, in whatever form that is there, and no outer one', async () => {
