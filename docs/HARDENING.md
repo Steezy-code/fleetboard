@@ -86,7 +86,7 @@ Median of five runs, lowest to highest in brackets. Three were planned; p95 fram
 | 20 | 17.6 ms (16.1–19.7) | 28.8 ms (22.6–61.0) | 528 ms (520–652) | 19 MiB (14–24) | 4.8 ms (4.0–5.3) | 2.7 ms (2.5–3.1) | 0 (0–0) | 1694 ms (1631–1958) |
 | 50 | 28.4 ms (22.3–30.3) | 49.6 ms (32.6–54.2) | 570 ms (534–682) | 33 MiB (25–40) | 5.3 ms (4.5–7.5) | 3.2 ms (3.1–3.5) | 0 (0–0) | 1677 ms (1600–2048) |
 
-To reproduce: `npm run bench`, five times, and take the median of each figure. The start is the exception: on Windows the app under test no longer finds the installed agent CLIs, which it asked for their versions when the starts here and in the next section were measured, so the benchmark now times another start.
+To reproduce: `npm run bench`, five times, and take the median of each figure. The start is the exception: on Windows the app asked each installed agent CLI for its version when the starts here were measured. The app under test no longer finds them, so the benchmark now times another start.
 
 Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles, which load the user's own PowerShell profile. The printing loop runs in a Windows PowerShell 5.1 nested in each of them, without a profile.
 
@@ -95,9 +95,23 @@ Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti
 - No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
 - Echo response includes the pause the app leaves between typing a line and pressing Enter.
 
+### After the speed work (Windows, 2026-12-25)
+
+The table above was measured on screen and with an older harness. So the version from before Phase 2 (23fc576) was measured again, off screen on the same machine, five runs in turn with five of the one after it (90f4d5b), at a machine load of 11–31%. Median, lowest to highest in brackets:
+
+| Terminals | p95 frame interval | Worst frame | Echo response | Renderer JS heap | Save p95 | Save median | Saves during pan | Start to board |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20, before, measured again | 12.5 ms (12.2–15.9) | 19.3 ms (17.5–36.9) | 525 ms (511–540) | 15 MiB (13–20) | 2.69 ms (2.67–3.15) | 2.15 ms (2.13–2.49) | 0 (0–0) | 1406 ms (1366–1469) |
+| 20, after | 14.1 ms (12.3–15.4) | 21.2 ms (18.6–22.0) | 528 ms (512–652) | 17 MiB (15–23) | 2.62 ms (2.50–2.88) | 2.03 ms (1.96–2.11) | 0 (0–0) | 1486 ms (1368–1511) |
+| 50, before, measured again | 23.1 ms (19.9–24.2) | 30.3 ms (28.4–34.4) | 565 ms (558–578) | 31 MiB (26–33) | 3.57 ms (3.49–3.97) | 2.83 ms (2.69–2.95) | 0 (0–0) | 1599 ms (1555–1864) |
+| 50, after | 20.8 ms (18.9–22.4) | 29.4 ms (24.2–30.5) | 556 ms (549–578) | 39 MiB (24–44) | 3.10 ms (2.92–3.45) | 2.44 ms (2.35–2.52) | 0 (0–0) | 1525 ms (1485–1756) |
+
+- Saves are shorter: the median in 10 of 10 rounds, by 0.02 to 0.54 ms. The benchmark's board is small. What large boards gain is under "Board saves hold main for about half as long" below.
+- Frames, echo, memory and start: no difference shown. The ranges overlap.
+
 ### Phase 2 did not make the start or the frames measurably slower
 
-Five benchmark runs of each version in turn had the end of Phase 2 (c8f9711) at 19.1 ms p95 at 50 terminals, against 16.9 ms before it (da7b4a6), and its start about 100 ms later. More launches do not confirm it. Median and range of the launches; the difference is taken within a round, with a 95% bootstrap range over the rounds:
+Five earlier benchmark runs of each version in turn had Phase 2 as it was then (c8f9711) at 19.1 ms p95 at 50 terminals, against 16.9 ms before it (da7b4a6), and its start about 100 ms later. More launches do not confirm it. Median and range of the launches; the difference is taken within a round, with a 95% bootstrap range over the rounds. In the launches timed for the start, stand-ins that print a version took the place of the installed agent CLIs:
 
 | | Launches of each | Before | After | After minus before |
 |---|---:|---:|---:|---:|
@@ -237,6 +251,7 @@ Runs of the real `PtyManager` in plain Node, each in a process of its own, with 
 - A console that ends while it waits is left alone: node-pty knows of the end by its own handle, a second before it reports it, and from then on the process number can be another program's. What is left is the time `taskkill` takes to start and look the number up, 0.2 to 0.7 s: the console would have to end in that time and its number be given out again.
 - One that waits to be ended still counts as running, because it is. Quitting does not ask about it, and ends it. Replacing the board from a backup is refused until it has ended, the phone lists it, and the message after a window crash counts it.
 - One that `taskkill` could not end and that still runs two seconds later does not count as closed: the user is told, a quit asks about it, and a panic stop still pauses and counts it though its tile is gone. Closing it again tries again, but that takes a tile, which only the Undo after Delete or after closing a workspace brings back. Tried with programs that refuse to be ended: the `taskkill` at quit is refused as well, but once the app is gone Windows closes its consoles, and all three had ended within 8 s, two of them with a program that ignores the closing. One that refuses to be suspended too could not be paused, which the bar then says.
+- One that has ended while something it started (`start /b` in cmd) prints on does not go away either: node-pty tells of an end only a second after the last output. Two seconds after it was closed the user is told that it cannot be paused or ended from here and that quitting ends it. The bar no longer counts it, and replacing the board from a backup stays refused.
 
 ### Board saves hold main for about half as long; they are still synchronous
 
