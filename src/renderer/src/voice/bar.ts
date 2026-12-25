@@ -36,7 +36,7 @@ export function barConsole(): string | null {
 /** Put text in the bar, for the user to change and send. */
 export const draftInBar = (text: string, team = false) => useHelm.setState((s) => ({ draft: { text, team, n: (s.draft?.n ?? 0) + 1 } }))
 
-/** Start a console, select it (so the next message goes to it) and show it. */
+/** Start a console, select it (so the next message goes to it) and show it. Its id, or undefined with no project open. */
 export function startOne(prompt?: string, keys = false, agentId = useApp.getState().settings.defaultAgent) {
   const { newTune } = useApp.getState().settings
   const [id] = spawnConsoles({ agentId, initialPrompt: prompt || undefined, ...(agentById(agentId)?.tune && newTune) })
@@ -45,6 +45,7 @@ export function startOne(prompt?: string, keys = false, agentId = useApp.getStat
     useApp.getState().focusItem(id)
     if (keys) typeInto(id)
   }, 60)
+  return id
 }
 
 /** With a question or a charter in front, whether these words answer it: "@name …" does not, nor does the panic stop. */

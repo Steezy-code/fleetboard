@@ -70,7 +70,7 @@ test('home readiness, goals from the repo, and a tip shown once', async () => {
       return t.length ? t : null
     }, { label: 'goal ideas' })
     assert.deepEqual(ideas, GOALS)
-    assert.deepEqual(await offers(app), [...GOALS, 'Open a terminal', 'What can this do?'], 'three things, the first of them the bar with these goals')
+    assert.deepEqual(await offers(app), [...GOALS, 'Start Claude Code', 'What can this do?'], 'three things, the first of them the bar with these goals')
     assert.equal(await note(app), undefined)
     await look(app, 'with-cli')
     // by the keyboard in the order they are read, each with what it does
@@ -79,11 +79,11 @@ test('home readiness, goals from the repo, and a tip shown once', async () => {
       await app.press('Tab', 'Tab', 9)
       heard.push(await app.eval(() => `${(document.activeElement as HTMLElement).innerText.split('\n')[0]}: ${(document.activeElement as HTMLElement).title}`))
     }
-    assert.deepEqual(heard, [...GOALS.map((g) => `${g}: Put it in the bar`), 'Open a terminal: A plain terminal in this folder', 'What can this do?: Ask Oracle, or open the help when no agent can answer'])
+    assert.deepEqual(heard, [...GOALS.map((g) => `${g}: Put it in the bar`), 'Start Claude Code: A new conversation in this folder', 'What can this do?: Ask Oracle, or open the help when no agent can answer'])
     // a bar that talks to a team brings no guide over it: the goals here are what the guide would offer
     await app.click('.cb-to')
     await app.waitFor(async () => (await app.texts('.cb-to'))[0]?.trim() === 'Team', { label: 'the bar on Team' })
-    assert.deepEqual(await offers(app), [...GOALS, 'Open a terminal', 'What can this do?'])
+    assert.deepEqual(await offers(app), [...GOALS, 'Start Claude Code', 'What can this do?'])
     await app.click('.cb-to')
     await app.click('.eb-idea', '--dry-run')
     await app.waitFor(async () => (await app.eval(() => (document.querySelector('.command-bar input') as HTMLInputElement)?.value)) === 'Add a --dry-run flag that prints what would change', { label: 'the goal is in the bar' })
@@ -111,8 +111,12 @@ test('home readiness, goals from the repo, and a tip shown once', async () => {
 /** The agents installed in one sandbox, installed in another. */
 const install = (from: Sandbox, to: Sandbox) => fs.cpSync(from.bin, to.bin, { recursive: true })
 
-test('without an agent the board gives the install line, looks again when asked, and opens a terminal and the help', async () => {
+test('without an agent the board gives the install line, leaves it to the user to run, looks again when asked, and opens the help', async () => {
   const sb = makeSandbox({ fake: false })
+  // what the terminal finds as npm: it installs nothing, and writes down what it was asked for
+  const asked = path.join(sb.dir, 'npm-asked.txt')
+  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'npm.cmd'), `@echo npm %*> "${asked}"\r\n`)
+  else fs.writeFileSync(path.join(sb.bin, 'npm'), `#!/bin/sh\necho "npm $*" > "${asked}"\n`, { mode: 0o755 })
   const app = await App.launch({ sandbox: sb })
   try {
     await app.openProject(makeRepo(sb, 'repo', FILES))
@@ -125,17 +129,29 @@ test('without an agent the board gives the install line, looks again when asked,
     await help(app)
     await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 
+    await app.click('.empty-board button', 'Open a terminal')
+    const [shell] = await app.waitFor(async () => {
+      const all = await app.invoke<{ id: string; agentId: string }[]>('pty:list')
+      return all.length ? all : null
+    }, { label: 'the terminal' })
+    assert.equal(shell!.agentId, 'shell')
+    await app.waitFor(async () => (await app.invoke<string>('pty:tail', shell!.id, 2000)).includes(INSTALL), { label: 'the install line, typed' })
+    await app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.xterm')), { label: 'the keyboard is in it' })
+    if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'first-run-without-cli-terminal.png'))
+    await new Promise((r) => setTimeout(r, 2000))
+    assert.equal(fs.existsSync(asked), false, 'the app did not run it')
+    await app.press('Enter', 'Enter', 13)
+    await app.waitFor(() => fs.existsSync(asked) && !!fs.readFileSync(asked, 'utf8').trim(), { label: 'the user’s own Enter runs it' })
+    assert.equal(fs.readFileSync(asked, 'utf8').trim(), INSTALL)
+    await app.eval((id) => (window as any).__fleetboard.killConsoles([id], { confirm: false }), shell!.id)
+
+    await app.waitFor(() => note(app), { label: 'the empty board again' })
     await app.click('.empty-board button', 'Check again')
     await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.startsWith('Still none found.')), { label: 'what it found' })
     install(makeSandbox(), sb)
     await app.click('.empty-board button', 'Check again')
     await app.waitFor(async () => (await app.texts('.toast')).includes('Found Claude Code.'), { label: 'what it found now' })
-    await app.waitFor(async () => (await offers(app)).join() === [...GOALS, 'Open a terminal', 'What can this do?'].join(), { label: 'the goals in its place' })
-
-    await app.click('.empty-board button', 'Open a terminal')
-    await app.waitFor(async () => (await app.invoke('pty:list')).length === 1, { label: 'the terminal' })
-    assert.deepEqual(await app.eval(() => (window as any).__fleetboard.activeWs().nodes.map((n: any) => n.data.agentId)), ['shell'])
-    await app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.xterm')), { label: 'the keyboard is in it' })
+    await app.waitFor(async () => (await offers(app)).join() === [...GOALS, 'Start Claude Code', 'What can this do?'].join(), { label: 'the goals in its place' })
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()
@@ -154,6 +170,7 @@ test('an agent that is installed and does not run is named, with what it said', 
     const said = await app.waitFor(() => note(app), { label: 'what is wrong' })
     assert.equal(said, `Claude Code is installed, but it does not run: Error: Cannot find module 'yoga.wasm'. Installing it again often helps: ${INSTALL} Check again`)
     await app.waitFor(async () => (await app.texts('.eb-idea-text')).length === 3, { label: 'the goals' })
+    assert.deepEqual(await offers(app), ['Copy', 'Check again', ...GOALS, 'Open a terminal', 'What can this do?'], 'nothing that starts what does not run')
     await look(app, 'broken-cli')
     await app.click('.empty-board button', 'What can this do?')
     await help(app)
@@ -174,16 +191,18 @@ test('where another agent is installed than the one the bar starts, one click ta
   try {
     await app.openProject(makeRepo(sb, 'repo', FILES))
     assert.equal(await app.waitFor(() => note(app), { label: 'what is missing' }), 'The bar starts Claude Code, which is not installed. Codex is installed. Use Codex')
+    assert.ok((await offers(app)).includes('Open a terminal'))
     await app.click('.empty-board button', 'Use Codex')
     await app.waitFor(async () => (await app.texts('.cb-to'))[0]?.trim() === 'New Codex', { label: 'the bar starts it' })
     assert.equal(await note(app), undefined)
+    assert.ok((await offers(app)).includes('Start Codex'))
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()
   }
 })
 
-test('What can this do? is answered by Oracle, on its card', async () => {
+test('What can this do? is answered by Oracle, on its card, and one click starts a conversation', async () => {
   const sb = makeSandbox()
   const app = await App.launch({ sandbox: sb, scenario: { print: [{ match: 'What can this do', reply: '{"reply":"It runs coding agents side by side on this folder.","options":[{"kind":"panel","label":"See the presets","detail":"Work you do often, as one click.","panel":"presets"}],"auto":0}' }] } })
   try {
@@ -192,6 +211,11 @@ test('What can this do? is answered by Oracle, on its card', async () => {
     await app.waitFor(async () => (await app.texts('.helm-reply'))[0] === 'It runs coding agents side by side on this folder.', { label: 'the answer' })
     if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'first-run-what-can-this-do.png'))
     assert.equal(await app.eval(() => (window as any).__fleetboard.useApp.getState().panel), null, 'nothing opens by itself')
+    await app.click('.empty-board .btn.primary', 'Start Claude Code')
+    const id = await app.waitFor(() => app.eval(() => (window as any).__fleetboard.activeWs().nodes[0]?.id as string), { label: 'its console' })
+    await app.waitStatus(id, 'idle')
+    assert.equal((await app.invoke<{ agentId: string }[]>('pty:list'))[0]!.agentId, 'claude')
+    await app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.xterm')), { label: 'the keyboard is in it' })
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()

@@ -4,6 +4,7 @@ import type { SessionSummary, Workspace } from '@shared/types'
 import { readOnlyAgent } from '@shared/agents'
 import { errorText, request } from '../lib/api'
 import { useApp } from '../state/store'
+import { agentLabel, sendToConsole } from '../engine/consoles'
 import { draftInBar, startOne } from '../voice/bar'
 import { askHelm, showHelm, useHelm } from '../voice/helm/helm'
 import { useThread } from '../voice/thread'
@@ -36,10 +37,23 @@ export async function whatCanThisDo() {
   }
 }
 
+/** A plain shell. The install line is typed in it once it waits for input, and only typed: Enter is the user's. */
+function openTerminal(install?: string) {
+  const id = startOne(undefined, true, 'shell')
+  if (!id || !install) return
+  const stop = useApp.subscribe(({ statuses }) => {
+    const status = statuses[id]
+    if (!status || status === 'starting' || status === 'working') return
+    stop()
+    if (status === 'idle') sendToConsole(id, install, false)
+  })
+}
+
 /**
- * An empty board offers three things: the bar, with up to three to put in it (the last conversation had in
- * this folder, then goals taken from the repo), a terminal, and an answer to "What can this do?". Where no
- * agent can take a goal, what is missing stands in place of the goals.
+ * An empty board offers three things: up to three rows (the last conversation had in this folder, then goals
+ * taken from the repo for the bar), a conversation with the agent that the bar starts, and an answer to "What
+ * can this do?". While an agent is missing or does not run, a card says so, and the second is a plain
+ * terminal to put that right in.
  */
 export function EmptyBoard() {
   const app = useApp.getState()
@@ -48,6 +62,7 @@ export function EmptyBoard() {
   const agents = useApp((s) => s.agents)
   const bar = useApp((s) => s.settings.defaultAgent)
   const trouble = agentTrouble(agents, bar)
+  const install = trouble && trouble.kind !== 'other' ? trouble.agent.install : undefined
   const [last, setLast] = useState<SessionSummary | null>(null)
   useEffect(() => {
     let alive = true
@@ -62,12 +77,12 @@ export function EmptyBoard() {
       <div className="empty-title">
         What do you want to <em>work on?</em>
       </div>
-      {trouble && <AgentTrouble t={trouble} />}
+      {trouble && <AgentTrouble t={trouble} install={install} />}
       {trouble?.kind !== 'missing' && (last || ideas.length > 0) && (
         <div className="eb-ideas">
           {last && (
             // through Sessions, which says when it may still be open somewhere else, and has the others
-            <button className="eb-idea" title={`Continue “${last.title}”`} onClick={() => app.openPanel('sessions')}>
+            <button className="eb-idea" title={`Open Sessions to resume “${last.title}”`} onClick={() => app.openPanel('sessions')}>
               <span className="eb-idea-text" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Continue “{last.title}”</span>
               <span className="eb-idea-why">your last conversation here</span>
             </button>
@@ -78,13 +93,19 @@ export function EmptyBoard() {
               <span className="eb-idea-why">{g.why}</span>
             </button>
           ))}
-          <div className="dim eb-note">Pick one or type your own in the bar below, then press Enter.</div>
+          <div className="dim eb-note">Pick a goal to put it in the bar below, or type your own there, then press Enter.</div>
         </div>
       )}
       <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
-        <button className="btn" title="A plain terminal in this folder" onClick={() => startOne(undefined, true, 'shell')}>
-          Open a terminal
-        </button>
+        {trouble ? (
+          <button className="btn" title={`A plain terminal in this folder${install ? ', with the install line typed for you to run' : ''}`} onClick={() => openTerminal(install)}>
+            Open a terminal
+          </button>
+        ) : (
+          <button className="btn primary" title="A new conversation in this folder" onClick={() => startOne(undefined, true)}>
+            Start {agentLabel(bar)}
+          </button>
+        )}
         <button className="btn" title="Ask Oracle, or open the help when no agent can answer" onClick={whatCanThisDo}>
           {QUESTION}
         </button>
@@ -94,7 +115,7 @@ export function EmptyBoard() {
 }
 
 /** What is missing or broken, and the one step that helps. */
-function AgentTrouble({ t }: { t: Trouble }) {
+function AgentTrouble({ t, install }: { t: Trouble; install?: string }) {
   const [busy, setBusy] = useState(false)
   const again = async () => {
     // not disabled meanwhile: that would take the keyboard focus away from it
@@ -108,7 +129,7 @@ function AgentTrouble({ t }: { t: Trouble }) {
       setBusy(false)
     }
   }
-  const { name, install } = t.agent
+  const { name } = t.agent
   return (
     <div className="eb-ideas">
       <div className={`ar-row eb-trouble ${t.kind}`}>
@@ -117,7 +138,7 @@ function AgentTrouble({ t }: { t: Trouble }) {
           {t.kind === 'missing' && 'Claude Code is not installed, and neither is another agent that Fleetboard is built for.'}
           {t.kind === 'broken' && `${name} is installed, but it does not run: ${t.why.replace(/\.$/, '')}.`}
           {t.kind === 'other' && `The bar starts ${name}, which is not installed. ${t.instead.name} is installed.`}
-          {t.kind !== 'other' && install && (
+          {install && (
             <Hint text={t.kind === 'missing' ? 'Install it in a terminal, start it once to sign in, then check again:' : 'Installing it again often helps:'} command={install} />
           )}
         </div>

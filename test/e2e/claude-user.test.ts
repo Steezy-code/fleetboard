@@ -33,11 +33,14 @@ const starts = () => app.fakeLog((e) => e.event === 'start')
 const prompts = () => app.fakeLog((e) => e.event === 'prompt').map((e) => e.prompt as string)
 const to = async () => (await app.texts('.cb-to'))[0]?.trim()
 
-test('an empty board starts the way a terminal does: a new conversation in the bar, or the last one here', async () => {
+test('an empty board starts the way a terminal does: a new conversation, or the last one here', async () => {
   app = await App.launch({ sandbox: sb })
   await app.openProject(repo)
   const last = 'Continue “Why is the parser slow?”'
   await app.waitFor(async () => (await app.texts('.eb-idea-text'))[0] === last, { label: 'the last conversation, before any goal' })
+  assert.deepEqual(await app.texts('.empty-board .btn.primary'), ['Start Claude Code'])
+  assert.equal(await app.eval(() => document.querySelector<HTMLElement>('.eb-idea')!.title), 'Open Sessions to resume “Why is the parser slow?”')
+  assert.deepEqual(await app.texts('.eb-note'), ['Pick a goal to put it in the bar below, or type your own there, then press Enter.'], 'said of the goals: the first row is not one')
   assert.equal(await to(), 'New Claude Code')
   await shot('empty')
   await app.click('.eb-idea', last)

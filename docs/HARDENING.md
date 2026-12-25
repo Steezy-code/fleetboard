@@ -60,7 +60,7 @@ Fleetboard now takes out the link and leaves alone what it leads to. It has no c
 
 The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places. It stays away from an empty board, which offers first goals itself.
 
-An empty board also says when no agent can take a goal. "Not installed" means that none of the agents Fleetboard is built for is on the PATH. "It does not run" means that `--version` ended with an error or could not be started, and the reason is the line of its output that names the error. A CLI that is only slow to answer (4 seconds) is called neither. Fleetboard shows the install line and never runs it. **Check again** looks once more, but the PATH is read when Fleetboard starts, so a CLI in a folder that is new on the PATH is found after a restart.
+An empty board also says when no agent can take a goal. "Not installed" means that none of the agents Fleetboard is built for is on the PATH. "It does not run" means that `--version` ended with an error or could not be started, and the reason is the line of its output that names the error. A CLI that is only slow to answer (4 seconds) is called neither. Fleetboard shows the install line and never runs it: **Open a terminal** types it into a new shell, once that waits for input, and leaves Enter to you. **Check again** looks once more, but the PATH is read when Fleetboard starts, so a CLI in a folder that is new on the PATH is found after a restart.
 
 ## Morning sweep
 
