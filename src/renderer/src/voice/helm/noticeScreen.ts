@@ -10,10 +10,10 @@ const ERROR_WORDS = [
 const ERROR = new RegExp(`(?:${ERROR_WORDS.join('|')})(?<![./\\\\-][\\w!]*)s?(?![\\w(/\\\\-]|\\.\\w)`, 'i')
 const NO_ERROR = /\b(?:0|no|zero|without)\s+(?:errors?|fail(?:ed|ures?)|exceptions?)\b|\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0\b/gi
 /**
- * The same words for another error each time: what the user typed, how Claude Code heads any command that
- * failed, a line that only announces what follows (it ends in ":" or as code does), a field with one word in it.
+ * The same words for another error each time: what the user typed, a line of a diff, how Claude Code heads any
+ * command that failed, a line that only announces what follows (it ends in ":" or as code does), a field with one word in it.
  */
-const NOT_ONE = /^[❯›>]\s|^error: exit code \d+\W*$|[:;{(,]$|\|-$|^\w+: '\w+'$/i
+const NOT_ONE = /^[❯›>+-]\s|^error: exit code \d+\W*$|[:;{(,]$|\|-$|^\w+: '\w+'$/i
 
 const timeless = (s: string) =>
   s
@@ -69,7 +69,7 @@ export interface Watched {
 /**
  * Take in what a working console shows. Lines have no time on them, so an error that is there more often
  * than at the last reading came after that reading, and what is there at the first one is history.
- * ponytail: one that arrives as another leaves the 200 lines is not counted.
+ * ponytail: one that arrives as another leaves the 200 lines is not counted, and an old one that comes back into them is.
  */
 export function read(w: Watched, lines: string[], now: number) {
   const print = fingerprint(lines)

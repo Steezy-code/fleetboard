@@ -6,7 +6,7 @@ import { stripAnsi } from '@shared/ansi'
 import type { TokenLimit } from '@shared/limit'
 import type { ConsoleStatus } from '@shared/types'
 import { fmtTokens } from '../../continuity/format'
-import { consoleTail, pauseConsoles, sendToConsole, showConsole } from '../../engine/consoles'
+import { consoleTail, pauseConsoles, showConsole } from '../../engine/consoles'
 import { activeLead, delivered, useFleet } from '../../engine/fleet'
 import { stopHolds } from '../../engine/panic'
 import { frontItem, useInbox } from '../../fleet/inboxModel'
@@ -69,7 +69,8 @@ export function signals(now: number, { consoles, team }: NoticeSnapshot): Signal
   for (const c of consoles) {
     if (c.status !== 'working' || now - c.held < STUCK_MS) continue
     const found = { key: `stuck:${c.id}`, kind: 'stuck' as const, consoleIds: [c.id] }
-    const error = c.errors.find((e) => e.times >= SAME_ERROR && e.looks > 1 && now - e.at <= STUCK_MS)
+    // ponytail: an agent that gets from five of them to three to one, run by run, is called stuck too
+    const error = c.errors.find((e) => e.times >= SAME_ERROR && e.looks >= SAME_ERROR && now - e.at <= STUCK_MS)
     // a Lead whose workers are at work waits for them, and says the same about it again and again
     const waits = c.id === team?.lead && team.changed.length > 0
     if (error) out.push({ ...found, detail: `${name(c.id)} has printed the same error ${error.times} times.`, said: plain(error.line) })
@@ -109,7 +110,7 @@ export const nextNotice = (sigs: Signal[], shown: Record<string, number>, now: n
 
 const watched = new Map<string, Watched>()
 let last = 0
-let looking = false
+let looks = Promise.resolve()
 /** the last key or click in this window */
 let hands = 0
 // ponytail: in memory, so the half hour starts again with the app
@@ -172,27 +173,25 @@ function inFront() {
   return !!(app.panel || app.drawer || app.focusedNode || app.confirms.length || voice.pending || voice.phase !== 'idle' || helm.thinking || helm.card || frontItem() || useBar.getState().filled)
 }
 
-/** Look over the board once: put a notice up, or take the one that is up away when its cause is gone. */
-export async function look() {
+/** Look over the board once, after a look that is under way: what changed since that one began may not be in it. */
+export const look = () => (looks = looks.then(lookNow, lookNow))
+
+/** Put a notice up, or take the one that is up away when its cause is gone. */
+async function lookNow() {
   const { project, settings } = useApp.getState()
-  if (!project || looking || settings.helm === false || settings.oracleSpeaksFirst === false) return
-  looking = true
-  try {
-    const now = Date.now()
-    const snap = await snapshot(now)
-    // another board, or switched off, while main was asked for a screen
-    if (last !== now) return
-    const sigs = stopHolds() ? [] : signals(now, snap)
-    const { up } = useNotice.getState()
-    if (up) {
-      if (!sigs.some((s) => s.key === up.signal.key)) settle(up.signal, "Oracle's notice went by itself")
-      return
-    }
-    const s = nextNotice(sigs, shown, now)
-    if (s && !inFront() && Date.now() - hands >= HANDS_MS) show(s)
-  } finally {
-    looking = false
+  if (!project || settings.helm === false || settings.oracleSpeaksFirst === false) return
+  const now = Date.now()
+  const snap = await snapshot(now)
+  // another board, or switched off, while main was asked for a screen
+  if (last !== now) return
+  const sigs = stopHolds() ? [] : signals(now, snap)
+  const { up } = useNotice.getState()
+  if (up) {
+    if (!sigs.some((s) => s.key === up.signal.key)) settle(up.signal, "Oracle's notice went by itself")
+    return
   }
+  const s = nextNotice(sigs, shown, now)
+  if (s && !inFront() && Date.now() - hands >= HANDS_MS) show(s)
 }
 
 function show(s: Signal) {
@@ -239,16 +238,17 @@ const ASK_IDLE = 'Everyone on the team is ready, and the plan still has a task t
 
 /**
  * Into its own terminal and at once: a team's messages wait until a console is idle, which a stuck one is not.
- * One that asks something itself by now is shown instead, for the words and Enter would answer it.
+ * Main types nothing into one that has ended, is paused or asks something itself, where the words and Enter
+ * would answer it. That last one is shown instead.
  */
 async function askNow(id: string, name: string, text: string) {
-  const app = useApp.getState()
-  if (app.statuses[id] === 'needs-you' || (await request('pty:prompt', id))) {
+  const typed = await request('pty:say', id, text)
+  const { statuses, toast } = useApp.getState()
+  if (!typed && (statuses[id] === 'needs-you' || (await request('pty:prompt', id)))) {
     showConsole(id)
-    return app.toast(`${name} is asking you something, so nothing was typed. Answer that first.`, 'warn')
+    return toast(`${name} is asking you something, so nothing was typed. Answer that first.`, 'warn')
   }
-  sendToConsole(id, text)
-  app.toast(`Asked ${name}`, 'ok')
+  if (delivered(typed, name)) toast(`Asked ${name}`, 'ok')
 }
 
 function routesOf(s: Signal): Route[] {
@@ -319,6 +319,8 @@ export function watchNotices() {
         w.since = now
         w.print = undefined
         if (was.statuses[id] === 'paused') w.held = now
+        // it may be over, and its buttons would not be true until the next look
+        if (useNotice.getState().up?.signal.consoleIds.includes(id)) void look()
       }
     check()
   })

@@ -38,10 +38,11 @@ test('stuck: working for 10 minutes with nothing new to show, and not a second l
   for (const status of ['idle', 'needs-you', 'paused', 'done', 'exited'] as const) assert.deepEqual(kinds({ consoles: [maya({ status, since: NOW - 60 * MIN })] }), [], status)
 })
 
-test('stuck: the same error line three times, in two looks or more, the last of them within 10 minutes', () => {
-  const error = (times: number, at: number, looks = 2) => ({ consoles: [maya({ errors: [{ line: 'Error: no such table', times, looks, at }] })] })
+test('stuck: the same error line three times, in three looks, the last of them within 10 minutes', () => {
+  const error = (times: number, at: number, looks = 3) => ({ consoles: [maya({ errors: [{ line: 'Error: no such table', times, looks, at }] })] })
   assert.deepEqual(kinds(error(2, NOW)), [])
   assert.deepEqual(kinds(error(9, NOW, 1)), [], 'one burst')
+  assert.deepEqual(kinds(error(9, NOW, 2)), [], 'run, fixed, run again')
   assert.deepEqual(kinds(error(3, NOW - 10 * MIN)), ['stuck'])
   assert.deepEqual(kinds(error(3, NOW - 10 * MIN - SEC)), [])
   const [s] = signals(NOW, board(error(4, NOW)))
@@ -103,7 +104,7 @@ test('a key is shown at most once in 30 minutes, and the next signal has its tur
 })
 
 test('what a console printed is one plain line of at most 140 characters', () => {
-  const said = (line: string) => signals(NOW, board({ consoles: [maya({ errors: [{ line, times: 3, looks: 2, at: NOW }] })] }))[0]!.said!
+  const said = (line: string) => signals(NOW, board({ consoles: [maya({ errors: [{ line, times: 3, looks: 3, at: NOW }] })] }))[0]!.said!
   assert.equal(said('Error:\u0007 \u001b[31mbad\u001b[0m\tthing\r\nhappened \u202egnp.exe'), 'Error: bad thing happened gnp.exe')
   assert.equal([...said(`Error: ${'x'.repeat(500)}`)].length, 140)
   const file = `src/${'y'.repeat(300)}.ts`
@@ -134,6 +135,7 @@ beforeEach(() => {
   ipc.sent.length = 0
   ipc.handle('pty:tail', (id: string) => [...(busy ? [`compiled ${++lines} files`] : []), ...(screen[id] ?? [])].join('\n'))
   ipc.handle('pty:prompt', () => null)
+  ipc.handle('pty:say', () => true)
   ipc.handle('fleet:userMessage', () => true)
   ipc.handle('pty:pause', () => 'ok')
   useFleet.setState({ state: null })
@@ -175,7 +177,7 @@ let clock = NOW
 const card = () => useNotice.getState().up
 const labels = () => card()?.routes.map((r) => r.label)
 const night = () => ipc.callsTo('journal:append').map(([e]) => (e as { text: string }).text)
-const typed = () => ipc.sent.filter((s) => s.channel === 'pty:paste').map((s) => s.args)
+const typed = () => ipc.callsTo('pty:say')
 const toasts = () => useApp.getState().toasts.map((x) => x.text)
 const ERROR = 'Error: connect ECONNREFUSED 127.0.0.1:5432'
 /** Once more the same error, and the look that sees it. */
@@ -265,8 +267,8 @@ test('a stuck console is asked in its own terminal at once, also one of a team, 
   const row = card()!.routes[0]!.detail
   later(t)
   await pick(0)
-  const [[to, words, enter]] = typed() as [[string, string, boolean]]
-  assert.deepEqual([to, enter], ['a', true])
+  const [[to, words]] = typed() as [[string, string]]
+  assert.equal(to, 'a')
   assert.ok(row.includes(`“${words}”`))
   assert.doesNotMatch(words, /ECONNREFUSED|Maya/)
   assert.deepEqual(ipc.callsTo('fleet:userMessage'), [], 'a team’s messages wait until it is idle, which a stuck one never is')
@@ -274,16 +276,16 @@ test('a stuck console is asked in its own terminal at once, also one of a team, 
   assert.deepEqual(toasts(), ['Asked Maya'])
 })
 
-test('a console that asks something by the time of the pick is shown, and nothing is typed: the words would answer it', async (t) => {
+test('a console that asks something by the time of the pick is shown, and the user is told that nothing was typed', async (t) => {
   let shown = 0
   Object.assign(globalThis, { CSS: { escape: (s: string) => s } })
   document.querySelector = (() => ({ focus: () => shown++ })) as never
   for (const ask of [() => ipc.handle('pty:prompt', () => ({ question: 'Run rm -rf build?', options: [] })), () => useApp.getState().setStatus('a', 'needs-you')]) {
     await stuck(t)
     later(t)
+    ipc.handle('pty:say', () => false)
     ask()
     await pick(0)
-    assert.deepEqual(typed(), [])
     assert.deepEqual(toasts().slice(-1), ['Maya is asking you something, so nothing was typed. Answer that first.'])
     assert.equal(card(), null)
     await new Promise((r) => setTimeout(r, 100))
@@ -292,6 +294,36 @@ test('a console that asks something by the time of the pick is shown, and nothin
     t.mock.timers.reset()
     useApp.getState().setStatus('a', 'working')
     ipc.handle('pty:prompt', () => null)
+    screen = {}
+  }
+})
+
+test('"Asked Maya" is said only when main typed the words: she may have ended while a question was open', async (t) => {
+  await stuck(t)
+  later(t)
+  ipc.handle('pty:say', () => false)
+  await pick(0)
+  assert.deepEqual(toasts(), ['Maya is not running, so nothing was sent.'])
+})
+
+test('it goes at once when its console is paused or ends, also in the middle of a look', async (t) => {
+  const gone: [string, () => unknown][] = [
+    ['paused', () => useApp.getState().setStatus('a', 'paused')],
+    ['ended', () => (useApp.getState().setLive('a', false), useApp.getState().setStatus('a', 'exited'))],
+    ['paused in a look', () => {
+      ipc.handle('pty:tail', () => (useApp.getState().setStatus('a', 'paused'), screen.a!.join('\n')))
+      return look()
+    }]
+  ]
+  for (const [what, go] of gone) {
+    await stuck(t)
+    await go()
+    await new Promise((r) => setImmediate(r))
+    assert.equal(card(), null, what)
+    assert.match(night().at(-1)!, /^Oracle's notice went by itself: /)
+    t.mock.timers.reset()
+    useApp.getState().setLive('a', true)
+    useApp.getState().setStatus('a', 'working')
     screen = {}
   }
 })
@@ -399,6 +431,17 @@ test('the same command that fails in three looks is a loop', async (t) => {
   assert.match(card()?.signal.said ?? '', /^psql: error: connection to server/)
 })
 
+test('run, fix, run again is no loop, however often the first run had it', async (t) => {
+  const pass = await watch(t)
+  await pass(11)
+  const tsc = (line: number) => `src/db.ts(${line},5): error TS2322: Type 'string' is not assignable to type 'number'.`
+  screen.a = ['● Bash(npx tsc)', tsc(12), tsc(31), tsc(48)]
+  await pass(0.5)
+  screen.a = [...screen.a, '● Bash(npx tsc)', tsc(48)]
+  await pass(0.5)
+  assert.equal(card(), null)
+})
+
 test('other failures, run after run, are no loop: what only announces an error is not one', async (t) => {
   const pass = await watch(t)
   await pass(11)
@@ -423,7 +466,7 @@ test('the same error is the same with another time, number at the end of a word 
 test('lines that only mention errors are none', async (t) => {
   const pass = await watch(t)
   await pass(11)
-  for (const line of ['Found 0 errors', '12 passed, 0 failed', 'errors: 0', 'Read(src/error.ts)', 'src/errors/index.ts', '❯ fix the failed build', '⎿  Error: Exit code 1', 'no errors']) {
+  for (const line of ['Found 0 errors', '12 passed, 0 failed', 'errors: 0', 'Read(src/error.ts)', 'src/errors/index.ts', '❯ fix the failed build', '+   log("request failed")', '- error: no such table', '⎿  Error: Exit code 1', 'no errors']) {
     for (let i = 0; i < 4; i++) await again(pass, line)
     assert.equal(card(), null, line)
   }
@@ -434,9 +477,10 @@ test('errors that were on the screen before it was looked at are history', async
   const pass = await watch(t)
   await pass(11)
   await again(pass)
-  assert.equal(card(), null, 'once since')
   await again(pass)
-  assert.match(card()?.signal.detail ?? '', /5 times/)
+  assert.equal(card(), null, 'twice since')
+  await again(pass)
+  assert.match(card()?.signal.detail ?? '', /6 times/)
 })
 
 test('a spinner and its clock are nothing new, and a line of output is', async (t) => {
@@ -477,9 +521,8 @@ test('nothing is stuck on a stopped board, for 10 minutes after Resume, or right
   clock += 8 * 60 * MIN
   t.mock.timers.setTime(clock)
   await look()
-  await again(pass)
-  await again(pass)
-  await pass(8.5)
+  for (let i = 0; i < 3; i++) await again(pass)
+  await pass(8)
   assert.equal(card(), null, 'awake for 9 and a half minutes')
   await pass(0.5)
   assert.ok(card())
@@ -534,8 +577,7 @@ test('switched off with a notice up, or another project opened, the notice goes'
   assert.equal(card(), null)
   useApp.setState((s) => ({ settings: { ...s.settings, oracleSpeaksFirst: true } }))
   await pass(11)
-  await again(pass)
-  await again(pass)
+  for (let i = 0; i < 3; i++) await again(pass)
   assert.ok(card())
   useApp.setState((s) => ({ project: { ...s.project!, id: 'q' } }))
   assert.equal(card(), null)
@@ -548,9 +590,8 @@ test('what was read while the setting went off, or another project opened, is no
   await again(pass)
   screen.a = [...screen.a!, ERROR]
   later(t, 30_000)
-  const looked = look()
-  useApp.setState((s) => ({ project: { ...s.project!, id: 'other' } }))
-  await looked
+  ipc.handle('pty:tail', () => (useApp.setState((s) => ({ project: { ...s.project!, id: 'other' } })), screen.a!.join('\n')))
+  await look()
   assert.equal(card(), null)
 })
 

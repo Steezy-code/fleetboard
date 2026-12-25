@@ -7,7 +7,18 @@ import { notNow, pick, useNotice } from './notice'
  */
 export function NoticeCard() {
   const up = useNotice((s) => s.up)
-  if (!up) return null
+  return (
+    <>
+      {/* always there: a screen reader is told of what is put in it, not of a region that arrives with its text */}
+      <div className="sr-only" role="status">
+        {up && `Oracle noticed: ${up.signal.detail}`}
+      </div>
+      {up && <Card {...up} />}
+    </>
+  )
+}
+
+function Card({ signal, routes }: NonNullable<ReturnType<typeof useNotice.getState>['up']>) {
   return (
     <section className="notice-card" aria-label="Oracle noticed" onPointerDown={(e) => e.stopPropagation()} onMouseDown={(e) => e.preventDefault()}>
       <div className="helm-head">
@@ -19,12 +30,10 @@ export function NoticeCard() {
           <X size={13} />
         </button>
       </div>
-      <div className="helm-reply" role="status">
-        {up.signal.detail}
-      </div>
-      {up.signal.said && <code className="notice-said">{up.signal.said}</code>}
+      <div className="helm-reply">{signal.detail}</div>
+      {signal.said && <code className="notice-said">{signal.said}</code>}
       <div className="helm-options">
-        {up.routes.map((r, i) => {
+        {routes.map((r, i) => {
           const Icon = r.says ? Send : r.label.startsWith('Pause') ? Pause : AppWindow
           return (
             <div key={r.label} className="helm-opt">

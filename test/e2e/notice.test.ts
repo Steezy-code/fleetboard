@@ -62,7 +62,10 @@ test('a command that keeps failing the same way brings up a card, which takes no
   await look()
   maya = await stuck('Maya')
   await app.eval((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"] .xterm-helper-textarea`)!.focus(), maya)
+  // a screen reader is told of what is put in a region it knows, not of one that arrives with its text
+  await app.eval(() => void ((window as any).regions = [...document.querySelectorAll('[role=status]')]))
   const text = await up('the notice')
+  assert.equal(await app.eval(() => (window as any).regions.filter((e: Element) => e.isConnected && e.textContent === 'Oracle noticed: Maya has printed the same error 3 times.').length), 1)
   assert.match(text, /^Oracle noticed\s+Maya has printed the same error 3 times\.\s+Error: connect ECONNREFUSED 127\.0\.0\.1:5432\s/)
   assert.match(text, /Ask it what is blocking\s+Send to Maya: “What is blocking you\? [^”]+”\s+Show it\s+Go to Maya\s+Not now$/)
   assert.equal(await inTerminal(maya), true, 'the keyboard stays where it was')
