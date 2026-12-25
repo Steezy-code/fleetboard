@@ -59,6 +59,7 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
       return resolve(failed(String(e?.message ?? e)))
     }
     if (input != null) {
+      child.stdin?.on('error', () => {})
       child.stdin?.write(input)
       child.stdin?.end()
     }
@@ -128,21 +129,23 @@ export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=
  * it reaches every git process started under it — the ones gh starts, and the ones git starts for a
  * submodule — which -c on the app's own command line does not.
  */
-export const HARDENED_CONFIG_ENV = configEnv(GIT_OPTS.filter((_, i) => i % 2 === 1), 0)
+export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
+  const pairs = GIT_OPTS.filter((_, i) => i % 2 === 1).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)])
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) }
+  pairs.forEach(([k, v], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = k!
+    env[`GIT_CONFIG_VALUE_${i}`] = v!
+  })
+  return env
+})()
 
 /**
- * Switches the filter of Git LFS off, on top of HARDENED_CONFIG_ENV: for the sweep, where nobody has vouched for the
- * repository. git-lfs reads its settings as lines of text, and some of those name a program. So a line break in any
- * value, or an equals sign in a name, was a program to git-lfs that programsInRepoConfig could not see. `required` too:
- * with that on, git takes a filter without a program for one that failed.
+ * Switches the filter of Git LFS off: for the sweep, where nobody has vouched for the repository. git-lfs reads its
+ * settings as lines of text, and some of those name a program. So a line break in any value, or an equals sign in a
+ * name, was a program to git-lfs that programsInRepoConfig could not see. `required` too: with that on, git takes a
+ * filter without a program for one that failed. Not as environment, which a git before 2.31 does not look at.
  */
-export const LFS_OFF = configEnv(['filter.lfs.clean=', 'filter.lfs.smudge=', 'filter.lfs.process=', 'filter.lfs.required=false'], GIT_OPTS.length / 2)
-
-/** Settings as environment, the first of them with the number `at`. */
-function configEnv(settings: string[], at: number): Record<string, string> {
-  const pairs = settings.flatMap((s, i) => [[`GIT_CONFIG_KEY_${at + i}`, s.slice(0, s.indexOf('='))], [`GIT_CONFIG_VALUE_${at + i}`, s.slice(s.indexOf('=') + 1)]])
-  return { ...Object.fromEntries(pairs), GIT_CONFIG_COUNT: String(at + settings.length) }
-}
+export const LFS_OFF = ['-c', 'filter.lfs.clean=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false']
 
 /**
  * Config keys a repository can set to name a program that the sweep's own git calls (status, log,

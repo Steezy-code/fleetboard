@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 
 process.env.SHELL = '/bin/false'
 // everything made here is in one folder, which goes at the end: a git that was stopped may hold on to it for a moment
@@ -281,6 +282,16 @@ test('the sweep runs nothing that a repository gives the filter lfs, and does no
   assert.deepEqual([ran, repo.error, repo.uncommitted], [false, undefined, 0])
 })
 
+test('nor with a git from before 2.31, which does not know settings in the environment', async (t) => {
+  gitStartedBy(t, (real, file, args, opts, done) => real(file, args, { ...opts, env: Object.fromEntries(Object.entries(opts.env).filter(([k]) => !k.startsWith('GIT_CONFIG_'))) }, done))
+  const { ran, repo } = await sweepOf((d) => {
+    dirty(d, 'lfs')
+    run(d, 'config', 'filter.lfs.process', TOUCH)
+    run(d, 'config', 'filter.lfs.required', 'true')
+  })
+  assert.deepEqual([ran, repo.error, repo.uncommitted], [false, undefined, 0])
+})
+
 const noLfs = (() => {
   try {
     execFileSync('git', ['lfs', 'version'], { stdio: 'pipe' })
@@ -355,6 +366,54 @@ test('files in Git LFS that are too much to read are not called changed, and the
   })
   assert.deepEqual([repo.error, repo.files, repo.uncommitted], [undefined, M('resized', 'small'), 2])
   assert.deepEqual(repo.attention, ['1 Git LFS file not checked for changes: too much to read in a sweep'])
+})
+
+test('nor are those that could not be read in time, however long a file is', async (t) => {
+  const limits: number[] = []
+  const timeout = AbortSignal.timeout
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    limits.push(ms)
+    return timeout.call(AbortSignal, 200)
+  })
+  // as a file that grows faster than it is read
+  t.mock.method(fs, 'createReadStream', (_file: string, { signal }: { signal: AbortSignal }) => new Readable({ signal, read() { setImmediate(() => this.push('x')) } }))
+  const { repo } = await sweepOf((d) => {
+    inLfs(d, { endless: pointer('content'), next: pointer('content'), resized: pointer('content') })
+    for (const name of ['endless', 'next']) fs.writeFileSync(path.join(d, name), 'content')
+    fs.writeFileSync(path.join(d, 'resized'), 'content and more')
+  })
+  assert.deepEqual([repo.error, repo.files, repo.uncommitted], [undefined, M('resized'), 1])
+  assert.deepEqual(repo.attention, ['2 Git LFS files not checked for changes: too much to read in a sweep'])
+  assert.deepEqual(limits, [8000], 'one limit for all of them')
+})
+
+test('what git has for one file cannot speak for another', async () => {
+  /** in the place of a pointer: one, and then what git would print before and in that of the file `name` */
+  const forged = (d: string, name: string) => `${pointer('x')}\n${run(d, 'rev-parse', `:${name}`)} blob 130\n${pointer('new')}`
+  const add = (d: string, name: string, text: string) => {
+    fs.writeFileSync(path.join(d, name), text)
+    run(d, 'add', name)
+    run(d, 'commit', '-qm', name)
+  }
+  const plainly = await sweepOf((d) => {
+    inLfs(d, { b: pointer('old') })
+    add(d, 'z', forged(d, 'b'))
+    fs.writeFileSync(path.join(d, 'b'), 'new')
+    fs.writeFileSync(path.join(d, 'z'), 'x')
+  })
+  assert.deepEqual([plainly.repo.error, plainly.repo.files], [undefined, M('b', 'z')])
+  // git stops at an object that is damaged, so the number of them is right without the one for z
+  const damaged = await sweepOf((d) => {
+    inLfs(d, { m: Array.from({ length: 150 }, (_, i) => i).join(' '), z: pointer('old') })
+    add(d, 'b', forged(d, 'z'))
+    const id = run(d, 'rev-parse', ':m')
+    const file = path.join(d, '.git', 'objects', id.slice(0, 2), id.slice(2))
+    const bytes = fs.readFileSync(file)
+    fs.rmSync(file, { force: true })
+    fs.writeFileSync(file, bytes.fill(0, bytes.length / 2))
+    for (const [name, text] of [['b', 'x'], ['m', 'text'], ['z', 'new']] as const) fs.writeFileSync(path.join(d, name), text)
+  })
+  assert.deepEqual([damaged.repo.error, damaged.repo.files], [undefined, M('b', 'm', 'z')])
 })
 
 test('a fresh clone with files in Git LFS has no changes, nor has a copy of it', { skip: noLfs }, async () => {

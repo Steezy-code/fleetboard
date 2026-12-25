@@ -281,7 +281,11 @@ const LFS_LIMIT = 512 * 2 ** 20
 /**
  * Without git-lfs (LFS_OFF) git has only the pointer to compare a file in Git LFS with. So it calls each one changed that
  * it reads again: some in a fresh clone, all in a copied folder. Here those are compared with what the pointer says.
- * `content` is parseStatus's. `same` are the files in it that are not changed, or that are over the limit (`unchecked`).
+ * `content` is parseStatus's. `same` are the files in it that are not changed, or that nobody compared (`unchecked`): they
+ * are over the limit, or were not reached in time, as where a file grows while it is read.
+ *
+ * ponytail: the time limit ends the reading between two reads. One that never answers (a network folder that is gone) is
+ * not ended by it, and the sweep waits for it. Reading in a process of its own, which can be ended, would not.
  */
 async function compareLfs(cwd: string, content: Map<string, string>, objects: (how: string, ids: string[]) => Promise<string>) {
   const same = new Set<string>()
@@ -291,8 +295,12 @@ async function compareLfs(cwd: string, content: Map<string, string>, objects: (h
   const small = [...(await objects('--batch-check', [...content.values()])).matchAll(/^(\w+) blob \d{1,3}$/gm)].map((m) => m[1]!)
   // one with more in it (an extension of git-lfs) does not say what the file itself is: that stays what git calls it
   const pointer = /^(\w+) blob \d+\nversion https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:(\w{64})\nsize (\d+)\n$/gm
-  const pointers = new Map([...(await objects('--batch', small)).matchAll(pointer)].map((m) => [m[1]!, { sha: m[2]!, size: Number(m[3]) }]))
+  const text = await objects('--batch', small)
+  // an object may hold what looks like the next one: with more of them than were asked for, none is believed
+  const sure = text.match(/^\w+ blob \d+$/gm)?.length === small.length
+  const pointers = new Map([...(sure ? text : '').matchAll(pointer)].map((m) => [m[1]!, { sha: m[2]!, size: Number(m[3]) }]))
   const files = [...content].flatMap(([p, id]) => (pointers.has(id) ? [{ p, file: path.join(cwd, p), ...pointers.get(id)! }] : []))
+  const signal = AbortSignal.timeout(CMD_TIMEOUT)
   // the smallest first, so that as few as can be are over the limit
   for (const { p, file, sha, size } of files.sort((a, b) => a.size - b.size)) {
     try {
@@ -302,13 +310,15 @@ async function compareLfs(cwd: string, content: Map<string, string>, objects: (h
       if (left < 0) unchecked++
       else {
         const hash = createHash('sha256')
-        for await (const part of fs.createReadStream(file)) hash.update(part)
+        for await (const part of fs.createReadStream(file, { signal })) hash.update(part)
         if (hash.digest('hex') !== sha) continue
       }
-      same.add(p)
     } catch {
-      /* it cannot be read: it stays what git calls it */
+      // it cannot be read: it stays what git calls it
+      if (!signal.aborted) continue
+      unchecked++
     }
+    same.add(p)
   }
   return { same, unchecked }
 }
@@ -438,7 +448,7 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   // for a status: only the fetch the user asked for uses the network, and that one may need such an object. A git from
   // before GIT_NO_LAZY_FETCH (2.45) tries, but no kind of address is allowed.
   const g = (args: string[], timeout?: number, input?: string) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, input, gitOpts: NO_HOOKS, env: { ...LFS_OFF, ...(args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: userEnv().GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' }) } })
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, input, gitOpts: [...NO_HOOKS, ...LFS_OFF], env: args[0] === 'fetch' ? { GIT_ALLOW_PROTOCOL: userEnv().GIT_ALLOW_PROTOCOL ?? 'file:git:http:https:ssh' } : { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),
@@ -521,7 +531,11 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
     }
 
     const st = parseStatus(status.stdout)
-    const { same, unchecked } = await compareLfs(cwd, st.content, async (how, ids) => (ids.length ? (await g(['cat-file', how], undefined, ids.join('\n') + '\n')).stdout : ''))
+    const { same, unchecked } = await compareLfs(cwd, st.content, async (how, ids) => {
+      const o = ids.length ? await g(['cat-file', how], undefined, ids.join('\n') + '\n') : null
+      // git stops at a damaged object, and then not all of them are there
+      return o?.code === 0 ? o.stdout : ''
+    })
     const files = st.files.filter((f) => !same.has(f.path))
     r.uncommitted = st.tracked - same.size
     r.untracked = st.untracked
