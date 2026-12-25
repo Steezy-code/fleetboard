@@ -43,7 +43,7 @@ test('a well-formed sha gets past the shape check and is refused on the project 
   }
 })
 
-test('a merge finds the ignored files of the user’s it would overwrite (a real .env under a template)', async () => {
+test('a merge finds the ignored files of the user’s it would overwrite (a real .env under a template), and those in a folder or in the place of one', async () => {
   const { execFileSync } = await import('node:child_process')
   const { ignoredInTheWay } = await import('../../src/main/fleet')
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-ignored-'))
@@ -59,5 +59,18 @@ test('a merge finds the ignored files of the user’s it would overwrite (a real
   const incoming = ['.env', 'local/notes.txt', 'readme.md', 'src/new.ts']
   assert.deepEqual((await ignoredInTheWay(repo, incoming)).sort(), ['.env', 'local/notes.txt'], 'tracked, and not here yet, are not in the way')
   assert.deepEqual(await ignoredInTheWay(repo, ['readme.md', 'src/new.ts']), [])
+  // git takes away a folder with nothing in it but what it ignores, for a file of that name, and such a file for a folder
+  for (const f of ['src/a.ts', 'src/.env', 'src/in/.env', 'cache/.env', 'mine/note.txt']) {
+    fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true })
+    fs.writeFileSync(path.join(repo, f), 'x\n')
+  }
+  fs.mkdirSync(path.join(repo, 'empty', 'in'), { recursive: true })
+  sh('add', 'src/a.ts')
+  const finds = async (...files: string[]) => (await ignoredInTheWay(repo, files)).sort()
+  assert.deepEqual(await finds('cache', 'empty', 'mine'), ['cache/.env'])
+  if (process.platform === 'win32') assert.deepEqual(await finds('CACHE'), ['cache/.env'])
+  assert.deepEqual(await finds('src', 'src/a.ts'), ['src/.env', 'src/in/.env'])
+  assert.deepEqual(await finds('local'), ['local/notes.txt'])
+  assert.deepEqual(await finds('.env/a/b.ts', 'cache/new.ts', 'src/a.ts/b.ts'), ['.env'])
   await assert.rejects(ignoredInTheWay(path.join(repo, '.git'), incoming), /^Error: Not merged: whether .* could not be checked \(fatal: /, 'nor is it none where git does not say which folder it is')
 })

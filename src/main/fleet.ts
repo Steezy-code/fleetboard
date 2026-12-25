@@ -879,19 +879,37 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
  * where the team's branch adds a template. git treats ignored files as expendable and overwrites them
  * on a merge without a word, which is the one way a merge could touch the user's own work; so they
  * are found first and the merge is refused. Throws, for the user to read, where git cannot say.
+ *
+ * The same goes for a folder with nothing but such files in it, where the branch has a file of its name, and for such a
+ * file where the branch has a folder.
  */
 export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<string[]> {
   const unknown = (why: string) => new Error(`Not merged: whether that would overwrite files git ignores here could not be checked (${why.trim().split('\n')[0]}).`)
   const { ok, out: top, err } = await git(cwd, ['rev-parse', '--show-toplevel'])
   if (!ok) throw unknown(err)
-  const present = incoming.filter((f) => fs.existsSync(path.join(top, f)))
-  if (!present.length) return []
-  // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are.
-  // ponytail: for that it compares each path with the whole index, so some 10,000 of them in an index of 200,000 may take
-  // longer than this, and the merge is refused. Should that turn up: ask only about the untracked ones (ls-files)
-  const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
-  if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
-  return r.stdout.split('\0').filter(Boolean)
+  const all = { timeout: 60_000, maxBuffer: 1 << 28 }
+  // left out from the start: check-ignore compares each path that it is given with the whole index
+  const index = await runGit(top, ['ls-files', '-z'], all)
+  if (index.code !== 0) throw unknown(index.stderr)
+  const tracked = new Set(index.stdout.split('\0'))
+  const files = new Set<string>()
+  const folders = new Set<string>()
+  for (const file of incoming)
+    // what is there of that name, or else the nearest above it
+    for (let at = tracked.has(file) ? '.' : file; at !== '.'; at = path.posix.dirname(at)) {
+      const here = path.join(top, at)
+      if (!fs.existsSync(here)) continue
+      if (!fs.statSync(here).isDirectory()) files.add(at)
+      else if (at === file) folders.add(at)
+      break
+    }
+  // exit 1 means none are
+  const r = files.size ? await runGit(top, ['check-ignore', '-z', '--stdin'], { ...all, input: [...files].join('\0') + '\0' }) : null
+  if (r && r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
+  // `CACHE` is the folder `cache` on Windows and macOS, but not to a pathspec
+  const within = folders.size ? await runGit(top, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...[...folders].map((f) => `:(literal${process.platform === 'linux' ? '' : ',icase'})${f}`)], all) : null
+  if (within && within.code !== 0) throw unknown(within.stderr)
+  return [r, within].flatMap((x) => x?.stdout.split('\0') ?? []).filter(Boolean)
 }
 
 /** Whether `name` in the folder `dir` is a link to another folder. One to a file is not meant: git sees that as what it is. */
@@ -996,7 +1014,7 @@ const excludedHits = (touched: string[], wontTouch: string[] | undefined, prefix
     return rule ? [`${f} (${how} "${rule}")`] : []
   })
 
-const andMore = (hits: string[]) => (hits.length > 5 ? `, and ${hits.length - 5} more` : '')
+export const andMore = (hits: string[]) => (hits.length > 5 ? `, and ${hits.length - 5} more` : '')
 
 /** Why a worker's branch cannot be merged: it changed files the charter's won't-touch list rules out. Null when it can. */
 export function excludedRefusal(worker: string, touched: string[], wontTouch: string[] | undefined, prefix?: string): string | null {
@@ -1984,8 +2002,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
       if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
-        const list = `${local.slice(0, 5).join(', ')}${local.length > 5 ? `, and ${local.length - 5} more` : ''}`
-        return { ok: false, error: `Not merged: the team's work brings in ${list}, which you have here as ${local.length === 1 ? 'a file' : 'files'} git ignores, so the merge would overwrite ${local.length === 1 ? 'it' : 'them'} without asking. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again; the work stays on ${lead.branch}.` }
+        const list = `${local.slice(0, 5).join(', ')}${andMore(local)}`
+        return { ok: false, error: `Not merged: the team's work would overwrite ${list}, which git ignores here, without asking. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again; the work stays on ${lead.branch}.` }
       }
       const current = await git(s.projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])
       if (!current.ok) return { ok: false, error: `Your checkout is not on a branch (detached HEAD). Check out the branch to merge into, then merge again; the work stays on ${lead.branch}.` }

@@ -5,7 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { andMore, beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -169,7 +169,7 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   const link = await linkInTheWay(projectPath, d.files, d.tree || head)
   if (link) throw new Error(`Not merged: ${link}`)
   const local = await ignoredInTheWay(projectPath, d.files)
-  if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
+  if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
   const here = await uncommitted(projectPath, d)
   if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()

@@ -191,6 +191,12 @@ test('a merge that cannot be made leaves the checkout as it was', async () => {
   await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /would overwrite \.env/)
   assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'KEY=mine')
   fs.rmSync(path.join(repo, '.env'))
+  // nor a folder that has only such a file in it, where the branch has a file of its name
+  commit(w.cwd, 'keep', 'theirs')
+  put(path.join(repo, 'keep', '.env'), 'KEY=mine')
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, (await previewSolo(repo, 'proj', w.cwd)).head, 'main'), /^Error: Not merged: it would overwrite keep\/\.env, which git ignores here\./)
+  assert.equal(fs.readFileSync(path.join(repo, 'keep', '.env'), 'utf8'), 'KEY=mine')
+  fs.rmSync(path.join(repo, 'keep'), { recursive: true })
   commit(repo, 'app/a.txt', 'mine')
   await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was/)
   assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'mine')
