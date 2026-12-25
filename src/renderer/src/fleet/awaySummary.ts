@@ -1,5 +1,5 @@
 import type { FleetState } from '@shared/fleet'
-import type { JournalEntry } from '@shared/types'
+import { LOG_CUT, type JournalEntry } from '@shared/types'
 
 // What happened while you were away, in a handful of lines: the card on top of the Inbox when you
 // come back (away.ts). Read from the Night log (main/journal.ts) and the team's own record, so it
@@ -51,6 +51,7 @@ export function awaySummary({ since, entries, fleet }: { since: number; entries:
   if (fires || ends) lines.push([fires ? `Loops sent ${plural(fires, 'instruction')}` : '', ends ? `${plural(ends, 'loop')} finished` : ''].filter(Boolean).join('; '))
   const crashed = of('console.exit').filter((e) => typeof e.detail?.code === 'number' && e.detail.code !== 0).length
   if (crashed) lines.push(`${plural(crashed, 'console')} ended with an error`)
+  for (const e of of(LOG_CUT)) lines.push(e.text)
 
   return lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES - 1), `and ${plural(lines.length - MAX_LINES + 1, 'more thing')} in the Night log`] : lines
 }

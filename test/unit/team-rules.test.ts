@@ -183,6 +183,12 @@ test('awaySummary: a merge that was undone meanwhile is not one of the things th
   assert.equal(say(merge('a', { commit: 'c1' }), merge('b'), merge('c', { commit: '' }), undo(), undo({ commit: '' })).length, 3)
 })
 
+test('awaySummary: says so when part of the log of that time could not be read', () => {
+  const cut = (at: number) => ({ at, kind: 'journal.cut', text: 'part is missing' })
+  assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE + 1)], fleet: null }), ['part is missing'])
+  assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE - 1)], fleet: null }), [], 'what is missing is from before you left')
+})
+
 test('awaySummary: nothing recorded, nothing to say; too much, and the rest is in the Night log', () => {
   assert.deepEqual(awaySummary({ since: SINCE, entries: [{ at: SINCE - 1, kind: 'loop.fire', text: 'x' }], fleet: team() }), [])
   const many = Array.from({ length: 8 }, (_, i) => ({ at: SINCE + i, kind: 'guard.ceiling', text: `ceiling ${i}` }))

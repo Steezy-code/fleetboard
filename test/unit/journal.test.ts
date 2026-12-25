@@ -3,15 +3,17 @@
 // toasts that live a few seconds. These are the properties the record has to have to be worth keeping: it
 // survives a rotation, it survives a torn line, it cannot be grown without bound by what it records,
 // and it never throws.
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+// a zone where the clocks change, whatever the machine's own is
+process.env.TZ = 'America/Chicago'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-journal-'))
 process.env.FLEETBOARD_HOME = home
-const { append, read } = await import('../../src/main/journal')
+const { append, read, register } = await import('../../src/main/journal')
 const DIR = path.join(home, 'journal')
 const today = () => fs.readdirSync(DIR).filter((n) => n.endsWith('.jsonl'))[0]!
 
@@ -97,4 +99,73 @@ test('entries of one kind are found past any number of others', async () => {
   append({ kind: 'team', text: 'the one' })
   for (let i = 0; i < 50; i++) append({ kind: 'loop.fire', text: 'says "kind":"team" in its text' })
   assert.deepEqual(read({ days: 30, limit: 1, kind: 'team' }).map((e) => e.text), ['the one'])
+})
+
+/** `now` as a local time, for as long as `run` takes */
+const atTime = (now: Date, run: () => void) => {
+  mock.timers.enable({ apis: ['Date'], now })
+  try {
+    run()
+  } finally {
+    mock.timers.reset()
+  }
+}
+
+test('each day is read once, also when the clocks have changed', () => {
+  for (const [now, days] of [
+    [new Date(2026, 10, 1, 23, 30), ['2026-11-01', '2026-10-31', '2026-10-30']], // this day has 25 hours
+    [new Date(2026, 2, 9, 0, 30), ['2026-03-09', '2026-03-08', '2026-03-07']] // the day before had 23
+  ] as const)
+    atTime(now, () => {
+      for (const d of days) append({ at: new Date(`${d}T00:10:00`).getTime(), kind: 'test.day', text: d })
+      assert.deepEqual(read({ days: 3, kind: 'test.day' }).map((e) => e.text), days)
+    })
+})
+
+test('of a day that is too large the newest part is read, and it is said that the rest is missing', () => {
+  const MB = 1024 * 1024
+  const put = (name: string, text: string, size: number) => {
+    const at = new Date(`${name.slice(0, 10)}T10:00:00`).getTime()
+    fs.writeFileSync(path.join(DIR, name), JSON.stringify({ at, kind: 'test.large', text }) + '\n')
+    fs.truncateSync(path.join(DIR, name), size)
+    return at
+  }
+  put('2026-06-10.jsonl', 'newest', MB)
+  const oldestRead = put('2026-06-10.jsonl.2', 'before that', 10 * MB)
+  put('2026-06-10.jsonl.1', 'too much', 10 * MB)
+  put('2026-06-09.jsonl', 'one file, and too much', 17 * MB)
+  put('2026-06-08.jsonl', 'three days back', MB)
+  const cut = (day: string) => `The Night log of ${day} is too large to read in full, so part of that day is missing here.`
+  atTime(new Date(2026, 5, 10, 12), () => {
+    const all = read({ days: 3 })
+    assert.deepEqual(all.map((e) => e.text), ['newest', 'before that', cut('2026-06-10'), cut('2026-06-09'), 'three days back'])
+    // it stands at the time before which entries are missing
+    assert.deepEqual(all.filter((e) => e.kind === 'journal.cut').map((e) => e.at), [oldestRead, new Date(2026, 5, 10).getTime() - 1])
+    assert.deepEqual(read({ days: 3, kind: 'team' }).map((e) => e.kind), ['journal.cut', 'journal.cut'], 'and it is said to who reads one kind')
+    assert.throws(() => read({ days: 1, strict: true }), { message: 'The Night log of 2026-06-10 is too large to read in full.' })
+  })
+})
+
+test('the window is given what was read of one kind for a minute, or until another of that kind is written', () => {
+  const on: Record<string, (...args: unknown[]) => unknown> = {}
+  register({ ipc: { handle: (c: string, f: never) => void (on[c] = f) }, ptys: { onSpawn() {}, onExit() {} } } as never)
+  const ask = (more = {}) => (on['journal:read']!(null, { days: 1, kind: 'team', ...more }) as { text: string }[]).map((e) => e.text)
+  atTime(new Date(2026, 4, 5, 12), () => {
+    const behind = (text: string) => fs.appendFileSync(path.join(DIR, '2026-05-05.jsonl'), JSON.stringify({ at: Date.now(), kind: 'team', text }) + '\n')
+    append({ kind: 'team', text: 'a' })
+    assert.deepEqual(ask(), ['a'])
+    behind('b')
+    append({ kind: 'loop.fire', text: 'x' })
+    assert.deepEqual(ask(), ['a'], 'the files are not read again')
+    assert.deepEqual(ask({ strict: true }), ['b', 'a'], 'but they are for who wants it exact')
+    assert.deepEqual(ask({ limit: 1 }), ['b'], 'and for another question')
+    assert.deepEqual(ask(), ['b', 'a'])
+    behind('c')
+    mock.timers.tick(59_000)
+    assert.deepEqual(ask(), ['b', 'a'])
+    mock.timers.tick(1000)
+    assert.deepEqual(ask(), ['c', 'b', 'a'])
+    append({ kind: 'team', text: 'd' })
+    assert.deepEqual(ask(), ['d', 'c', 'b', 'a'], 'a team that has just finished counts at once')
+  })
 })

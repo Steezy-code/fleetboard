@@ -3,7 +3,7 @@ import { AlertTriangle, CheckCheck, ClipboardCheck, FileText, FolderOpen, GitMer
 import { writeDigest } from '../fleet/digest'
 import { request } from '../lib/api'
 import { useApp } from '../state/store'
-import type { JournalEntry } from '@shared/types'
+import { LOG_CUT, type JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
@@ -20,6 +20,7 @@ const ICONS: Record<string, typeof Repeat> = {
   team: Users,
   guard: AlertTriangle,
   notice: Sparkles,
+  journal: AlertTriangle,
   console: SquareTerminal
 }
 const area = (kind: string) => kind.split('.')[0] ?? ''
@@ -52,7 +53,7 @@ export default function JournalPanel() {
   }, [])
   useEffect(() => void load(), [load])
 
-  const shown = (entries ?? []).filter((e) => GROUPS[group](e.kind))
+  const shown = (entries ?? []).filter((e) => e.kind === LOG_CUT || GROUPS[group](e.kind))
   let last = ''
 
   return (

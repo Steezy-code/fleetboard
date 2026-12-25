@@ -6,7 +6,7 @@ import { dirs } from './paths'
 import { logError } from './errors'
 import type { PauseResult } from '@shared/stop'
 import { dayKey } from '@shared/time'
-import { MAX_PROJECT, type JournalEntry, type JournalQuery } from '@shared/types'
+import { LOG_CUT, MAX_PROJECT, type JournalEntry, type JournalQuery } from '@shared/types'
 
 // What happened while nobody was watching.
 //
@@ -25,6 +25,13 @@ import { MAX_PROJECT, type JournalEntry, type JournalQuery } from '@shared/types
 const DIR = path.join(dirs.root, 'journal')
 const MAX_BYTES = 2 * 1024 * 1024
 const KEEP_DAYS = 30
+/**
+ * The most of one day that is read, newest part first. It is many times a busy day. Reading holds up the main
+ * process, and a whole file at once takes nearly twice its size in memory.
+ */
+const MAX_DAY_BYTES = 16 * 1024 * 1024
+/** how long what was read of one kind is given again (readKept) */
+const KEEP_READ_MS = 60_000
 const MAX_TEXT = 500
 /** the most JSON a detail may be: a longer one is dropped whole */
 export const MAX_DETAIL = 2000
@@ -125,6 +132,7 @@ export function append(entry: Omit<JournalEntry, 'at'> & { at?: number }): void 
       tidy()
     }
     fs.appendFileSync(file, startsOnItsOwnLine(file) + JSON.stringify(line) + '\n')
+    if (kept?.kind === line.kind) kept = null
   } catch (e) {
     logError('journal', e)
   }
@@ -137,15 +145,28 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
   // looked for in the line before it is parsed: a rare kind is read for over many days of others
   const mark = opts.kind === undefined ? '' : `"kind":${JSON.stringify(String(opts.kind))}`
   const out: JournalEntry[] = []
+  const now = new Date()
+  // by the calendar: a day on which the clocks change has 23 or 25 hours, and steps of 24 miss a day or read one twice
+  const daysBack = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n).getTime()
   for (let i = 0; i < days && out.length < limit; i++) {
-    for (const file of partsOf(fileFor(Date.now() - i * 86_400_000), opts.strict)) {
+    const start = daysBack(i)
+    const before = out.length
+    let room = MAX_DAY_BYTES
+    for (const file of partsOf(fileFor(start), opts.strict)) {
       if (out.length >= limit) break
       let text = ''
       try {
-        text = fs.readFileSync(file, 'utf8')
+        room -= fs.statSync(file).size
+        if (room >= 0) text = fs.readFileSync(file, 'utf8')
       } catch (e) {
         skip(e, opts.strict)
         continue // no such day
+      }
+      if (room < 0) {
+        const said = `The Night log of ${dayKey(start)} is too large to read in full`
+        if (opts.strict) throw new Error(`${said}.`)
+        out.push({ at: out.length > before ? out.at(-1)!.at : Math.min(now.getTime(), daysBack(i - 1) - 1), kind: LOG_CUT, text: `${said}, so part of that day is missing here.` })
+        break
       }
       for (const l of text.split('\n').reverse()) {
         if (!l.trim() || out.length >= limit || !l.includes(mark)) continue
@@ -161,9 +182,22 @@ export function read(opts: JournalQuery = {}): JournalEntry[] {
   return out
 }
 
+let kept: { key: string; kind: string; until: number; entries: JournalEntry[] } | null = null
+
+/**
+ * For the window. One kind over many days is what each plan card asks for as it shows, so that answer is kept
+ * for a minute, and dropped when another entry of the kind is written. `strict` always reads.
+ */
+function readKept(opts: JournalQuery): JournalEntry[] {
+  if (!opts.kind || opts.strict) return read(opts)
+  const key = JSON.stringify(opts)
+  if (kept?.key !== key || Date.now() >= kept.until) kept = { key, kind: opts.kind, until: Date.now() + KEEP_READ_MS, entries: read(opts) }
+  return kept.entries
+}
+
 export function register(ctx: MainContext) {
   ctx.ipc.handle('journal:append', (_e, entry: Omit<JournalEntry, 'at'>) => append(entry))
-  ctx.ipc.handle('journal:read', (_e, opts?: JournalQuery) => read(opts ?? {}))
+  ctx.ipc.handle('journal:read', (_e, opts?: JournalQuery) => readKept(opts ?? {}))
   // a channel of its own: the folder is one of the app's private parts, which shell:openPath refuses
   ctx.ipc.handle('journal:open', () => {
     fs.mkdirSync(DIR, { recursive: true })

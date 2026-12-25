@@ -8,6 +8,7 @@ import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
 import { estimate, estimateLabel, estimateNote, pastTeams, type PastTeam } from '@shared/estimate'
 import { overlapLines, overlaps, planClaims, type FleetState } from '@shared/fleet'
+import { LOG_CUT } from '@shared/types'
 
 const ICON = {
   todo: <Circle size={13} className="pl-todo" />,
@@ -76,27 +77,31 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
 /**
  * What a plan this size is likely to take, from the teams merged in the days the Night log keeps
  * (main/teamrecord.ts). Only words: nothing waits on it, and until there are enough teams to go on it
- * is not there.
+ * is not there. When part of the log could not be read, that is said too.
  */
 function Likely({ tasks }: { tasks: number }) {
-  const [teams, setTeams] = useState<PastTeam[]>([])
+  const [past, setPast] = useState<{ teams: PastTeam[]; cut?: string }>({ teams: [] })
   useEffect(() => {
     let alive = true
-    // ponytail: main reads up to 30 days of journal files synchronously each time a plan card mounts,
-    // each file at most 2 MB; keep the team records in a file of their own if that is ever felt
+    // ponytail: main reads up to 30 days of journal files synchronously, at most once a minute and 16 MB
+    // for each day; keep the team records in a file of their own if that is ever felt
     request('journal:read', { days: 30, limit: 5000, kind: 'team' }).then(
-      (entries) => alive && setTeams(pastTeams(entries)),
+      (entries) => alive && setPast({ teams: pastTeams(entries), cut: entries.find((e) => e.kind === LOG_CUT)?.text }),
       () => undefined
     )
     return () => void (alive = false)
   }, [])
-  const e = estimate(teams, tasks)
-  if (!e) return null
+  const e = estimate(past.teams, tasks)
   return (
-    <div className="plan-meta" title={estimateNote(e)}>
-      <span className="plan-est">Estimate</span>
-      <span>{estimateLabel(e)}</span>
-    </div>
+    <>
+      {e && (
+        <div className="plan-meta" title={estimateNote(e)}>
+          <span className="plan-est">Estimate</span>
+          <span>{estimateLabel(e)}</span>
+        </div>
+      )}
+      {past.cut && <div className="plan-meta">{past.cut}</div>}
+    </>
   )
 }
 

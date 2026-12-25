@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../src/shared/time'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 test('a console starting, and a prompt answered for you, are both in the night log', async () => {
@@ -40,9 +41,18 @@ test('a console starting, and a prompt answered for you, are both in the night l
     assert.match(answer.text, /you, on the board answered "Yes"/, 'who answered, not just what')
     assert.equal(answer.detail.consoleId, id)
 
+    // a day that is too large to read, and one entry of the day before it
+    const daysAgo = (n: number) => new Date(new Date().setDate(new Date().getDate() - n)).getTime()
+    fs.writeFileSync(path.join(dir, `${dayKey(daysAgo(1))}.jsonl`), '')
+    fs.truncateSync(path.join(dir, `${dayKey(daysAgo(1))}.jsonl`), 17 * 1024 * 1024)
+    fs.writeFileSync(path.join(dir, `${dayKey(daysAgo(2))}.jsonl`), JSON.stringify({ at: daysAgo(2), kind: 'loop.fire', text: 'the day before that' }) + '\n')
+    const missing = `The Night log of ${dayKey(daysAgo(1))} is too large to read in full, so part of that day is missing here.`
+
     // and it is readable in the app, which is where it will actually be read
     await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
     await app.waitFor(async () => (await app.texts('.journal-row')).some((t) => /answered "Yes"/.test(t)), { label: 'the drawer shows it' })
+    const all = await app.texts('.journal-row')
+    assert.deepEqual([all.at(-2)!.endsWith(missing), all.at(-1)!.endsWith('the day before that')], [true, true], 'in its place, and what is older is still read')
     await app.click('.drawer .seg button', 'Decisions')
     // Narrowing the list is a re-render, so wait for the console rows to go rather than give React a
     // fixed 50 ms to have done it — which is a race, and the one timing assumption left in this file.
@@ -59,6 +69,7 @@ test('a console starting, and a prompt answered for you, are both in the night l
       decisions.some((t: string) => /answered "Yes"/.test(t)),
       'Decisions keeps what was decided for you'
     )
+    assert.ok(decisions.some((t: string) => t.endsWith(missing)), 'and says that a decision may be missing')
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()
