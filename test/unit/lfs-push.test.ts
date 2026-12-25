@@ -37,6 +37,9 @@ const skip = (() => {
   }
 })()
 
+const [major, minor] = g(ALL, '--version').match(/\d+/g)!.map(Number) as [number, number]
+const old = skip || (major < 2 || (major === 2 && minor < 45) ? 'this git cannot be told not to fetch' : false)
+
 /** what the user is told meanwhile, and what the app starts, in the order it comes */
 let calls: { what: string; env?: Record<string, string> }[] = []
 const whats = (which = /./) => calls.map((c) => c.what).filter((w) => which.test(w))
@@ -255,6 +258,84 @@ test('attributes in another folder than the one git runs in count too', { skip }
   started(t)
   assert.equal(await uploadLfs(path.join(d, 'other'), head, say), '')
   assert.equal(calls.at(-1)!.what, 'git-lfs push')
+})
+
+test('nothing is uploaded with settings that the commit does not have', { skip }, async (t) => {
+  const other = '[lfs]\n\turl = https://other.invalid/\n'
+  const theirs = /^Nothing was pushed: \.lfsconfig, .*, is not the one in the commit you looked at\./
+  const write = (d: string, text = other) => fs.writeFileSync(path.join(d, '.lfsconfig'), text)
+  const drop = (d: string) => fs.rmSync(path.join(d, '.lfsconfig'))
+  const commit = (d: string) => void g(d, 'commit', '-qam', 'later')
+  started(t)
+  const made = new Map(['', '[lfs]\n\tfetchexclude = x\n', '[include]\n\tpath = more\n'].map((own) => {
+    const { d, work } = repo()
+    if (own) write(d, own)
+    return [own, { d, head: work(d) }]
+  }))
+  // what the commit has, and what is done after it
+  for (const [what, own, change, says] of [
+    ['not committed', '', write, theirs],
+    ['committed later', '', (d) => (write(d), g(d, 'add', '.'), commit(d)), theirs],
+    // git-lfs takes it from the index, and then from HEAD, where the folder has none
+    ['only in the index', '', (d) => (write(d), g(d, 'add', '.'), drop(d)), theirs],
+    ['only in a later commit', '', (d) => (write(d), g(d, 'add', '.'), commit(d), g(d, 'rm', '-q', '.lfsconfig')), theirs],
+    ['an edit that git was told not to see', '[lfs]\n\tfetchexclude = x\n', (d) => (g(d, 'update-index', '--skip-worktree', '.lfsconfig'), write(d)), theirs],
+    ['another one', '[lfs]\n\tfetchexclude = x\n', (d) => (g(d, 'update-index', '--assume-unchanged', '.lfsconfig'), write(d)), theirs],
+    ['in a file that it names', '[include]\n\tpath = more\n', (d) => fs.writeFileSync(path.join(d, 'more'), other), /^Nothing was pushed: \.lfsconfig, .*, takes settings from another file\. /]
+  ] as [string, string, (d: string) => void, RegExp][]) {
+    const d = path.join(ALL, what)
+    const { d: from, head } = made.get(own)!
+    fs.cpSync(from, d, { recursive: true })
+    change(d)
+    calls = []
+    assert.match(await uploadLfs(d, head, say), says, what)
+    assert.deepEqual(whats(/lfs|info/), [], what)
+  }
+})
+
+test('nor where git cannot say what settings the commit has', { skip }, async (t) => {
+  const { d, work } = repo()
+  const head = work(d)
+  started(t)
+  const real = childProcess.execFile as unknown as Start
+  for (const silent of ['cat-file', 'rev-parse']) {
+    calls = []
+    childProcess.execFile = ((file: string, args: string[], opts: Record<string, any>, done: Done) =>
+      args.includes(silent) ? setImmediate(done, Object.assign(new Error('late'), { killed: true }), '', '') : real(file, args, opts, done)) as never
+    syncBuiltinESMExports()
+    assert.match(await uploadLfs(d, head, say), /^Nothing was pushed: .* could not be checked \(git timed out\)\.$/, silent)
+    assert.deepEqual(whats(/lfs|info/), [], silent)
+  }
+})
+
+test('its own settings are no reason to refuse, with other line endings or not in the folder', { skip }, async (t) => {
+  const { d, work } = repo()
+  const file = path.join(d, '.lfsconfig')
+  fs.writeFileSync(file, '[lfs]\n\tfetchexclude = x\n')
+  const head = work(d)
+  started(t)
+  fs.writeFileSync(file, '[lfs]\r\n\tfetchexclude = x\r\n')
+  assert.equal(await uploadLfs(d, head, say), '')
+  fs.rmSync(file)
+  assert.equal(await uploadLfs(d, head, say), '')
+})
+
+test('the look for LFS files fetches nothing', { skip: old }, async () => {
+  const { d, remote, work } = repo('*.bin -text\n')
+  work(d)
+  g(d, 'push', '-q', 'origin', 'main')
+  g(remote, 'config', 'uploadpack.allowFilter', 'true')
+  const clone = path.join(ALL, 'partial')
+  g(ALL, 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${remote}`, clone)
+  fs.renameSync(remote, `${remote}-away`)
+  assert.equal(await uploadLfs(clone, 'HEAD', say), '')
+})
+
+test('a lock that keeps the push back is named with its file and who has it', { skip }, async (t) => {
+  const { d, work } = repo()
+  const head = work(d)
+  started(t, (_real, _file, _args, _opts, done) => setImmediate(done, Object.assign(new Error('failed'), { code: 2 }), 'Unable to push locked files:\n* art/deep/f.bin - Ada\n', 'Cannot update locked files.\n'))
+  assert.match(await uploadLfs(d, head, say), /git-lfs says: Unable to push locked files: \* art\/deep\/f\.bin - Ada$/)
 })
 
 test('where git-lfs is not on the PATH nothing is asked, and the push goes on', async (t) => {

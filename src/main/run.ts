@@ -2,6 +2,7 @@ import { execFile, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loginEnv } from './env'
+import { readRegularText } from './paths'
 import { GUARDED, findExecutable, killTree, launch, launchOptions, programFile } from './platform'
 
 // One way to run a child process, and one answer to what git's environment and arguments must be.
@@ -259,7 +260,8 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  *   credential.helper, remote.<name>.receivepack and the hooks of a remote that is a folder on this disk;
  * - the programs that connect to a remote: core.gitProxy, the command in an `ext::` address where protocol.ext.allow lets
  *   it, and remote.<name>.uploadpack. Not only on a fetch: a merge fetches too, for an object that a partial clone lacks;
- * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper;
+ * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper, and
+ *   remote.<name>.uploadpack, as it asks origin for its branches;
  * - a config that changes between the question and the call;
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
  *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
@@ -366,8 +368,40 @@ export async function endUpload(cwd: string): Promise<void> {
 
 /** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
 function lfsReason({ stdout, stderr }: RunOut): string {
-  const lines = `${stderr}\n${stdout}`.split(/[\r\n]+/).filter((l) => l.trim() && !/^(Uploading LFS objects|hint:|Remote ".*" does not support|Locking support|\s+\$ git)/.test(l))
+  // stdout first: of a file that someone has locked stderr says only that there is one
+  const lines = `${stdout}\n${stderr}`.split(/[\r\n]+/).filter((l) => l.trim() && !/^(Uploading LFS objects|hint:|Remote ".*" does not support|Locking support|\s+\$ git)/.test(l))
   return (lines[0]?.endsWith(':') ? lines.slice(0, 2) : lines.slice(0, 1)).map((l) => l.trim()).join(' ').slice(0, 300) || 'it gave no reason'
+}
+
+/**
+ * Why git-lfs would not go by the commit's own settings, or ''. They name the server that the files go to (lfs.url), and it
+ * reads them from .lfsconfig in the folder; where there is none, from the index, and then from HEAD. So a change that the
+ * user did not see would send their files elsewhere, and the push would look like any other. The file itself is compared:
+ * git says nothing of an edit that it was told not to look for (update-index --skip-worktree, --assume-unchanged). Throws
+ * where git gives no answer, which is not the same as no such file.
+ */
+async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
+  const it = 'Nothing was pushed: .lfsconfig, which can say what server Git LFS files go to,'
+  const other = `${it} is not the one in the commit you looked at. Undo that change, or commit it and look at the work again.`
+  const ask = async (...args: string[]) => {
+    const r = await git(cwd, args)
+    if (r.code < 0) throw new Error(r.stderr)
+    return r
+  }
+  const own = await ask('cat-file', 'blob', `${commit}:.lfsconfig`)
+  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too
+  if (/\[include/i.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
+  const file = path.join((await ask('rev-parse', '--show-toplevel')).stdout.trim(), '.lfsconfig')
+  if (fs.existsSync(file)) {
+    const lines = (s: string) => s.replaceAll('\r\n', '\n')
+    try {
+      return own.code === 0 && lines(own.stdout) === lines(readRegularText(file, 1024 * 1024)) ? '' : other
+    } catch {
+      return other
+    }
+  }
+  const [seen, index, head] = await Promise.all([commit, '', 'HEAD'].map((at) => ask('rev-parse', '-q', '--verify', `${at}:.lfsconfig`)))
+  return index!.stdout === seen!.stdout && head!.stdout === seen!.stdout ? '' : other
 }
 
 /**
@@ -381,8 +415,10 @@ function lfsReason({ stdout, stderr }: RunOut): string {
  *
  * ponytail: where git-lfs is not on the PATH the push goes on without a word. No console could have put a file into LFS
  * there, but a program with a git-lfs of its own (GitHub Desktop) could have. Nor is this for a file whose line in
- * .gitattributes the commit no longer has, or for one in a submodule. Should one of these turn up: look for the pointers
- * themselves in what is pushed.
+ * .gitattributes the commit no longer has or never had (.git/info/attributes, core.attributesFile), or for one in a
+ * submodule. Should one of these turn up: look for the pointers themselves in what is pushed. A file that an earlier push
+ * left behind stays so: git-lfs takes what is on a branch of origin to be there. And .lfsconfig is looked at once: what
+ * changes it while git-lfs starts gets past.
  */
 export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void): Promise<string> {
   const at = path.resolve(cwd)
@@ -401,11 +437,15 @@ async function upload(cwd: string, commit: string, say: (message: string) => voi
   const env = await gitEnv()
   if (!findExecutable('git-lfs', env)) return ''
   const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
-  const look = await git(cwd, ['grep', '-qF', 'filter=lfs', commit, '--', ':(top,glob)**/.gitattributes'])
+  // in a partial clone it would fetch each .gitattributes that is not here, one by one. Those are of folders that were
+  // never checked out, so nobody has put a file into LFS there
+  const look = await git(cwd, ['grep', '-qF', 'filter=lfs', commit, '--', ':(top,glob)**/.gitattributes'], { env: { GIT_NO_LAZY_FETCH: '1' } })
   if (look.code === 1) return ''
   if (look.code !== 0) return unknown(look.stderr)
   let off: Record<string, string>
   try {
+    const other = await otherLfsConfig(cwd, commit)
+    if (other) return other
     off = await hooksOff(cwd, env, GIT_OPTS)
   } catch (e: any) {
     return unknown(e.message)
