@@ -809,8 +809,8 @@ export async function runCommand(raw: string, source: Source) {
     return plan(stop.actions, stop.say, text, false)
   }
 
-  // what it is to Oracle's card, if one is up
-  const pick = pickHelmOption(light)
+  // what it is to Oracle's card, if one is up. It can be a number, or have a name in any script
+  const pick = pickHelmOption(text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' '))
   const { tried } = useHelm.getState()
 
   // 1. confirmation. With a summary up as well, the words that close it are not for the plan, and a yes may be for its
@@ -856,8 +856,8 @@ export async function runCommand(raw: string, source: Source) {
   if (pick === 'dismiss') {
     dismissHelm()
     stopSpeaking()
-    // Oracle may be thinking about something else beside a summary
-    useVoice.getState().cancelThinking?.()
+    // Oracle may be at a question or a charter beside it: these two words are for that as well, "close it" is not
+    if (/^(cancel|never ?mind)$/.test(light)) useVoice.getState().cancelThinking?.()
     showReply('Okay.', 1500)
     return
   }

@@ -114,14 +114,15 @@ test('words that are for somebody else go there, and it stays', async (t) => {
 test('the words that close a card of Oracle’s close it, also with a question in the Inbox, and are for no agent', async (t) => {
   const front = { key: 'q', kind: 'approval', actions: [{ label: 'Allow', primary: true, run: () => assert.fail('allowed') }] }
   for (const items of [[], [front]])
-    for (const word of ['close it', 'close', 'cancel', 'never mind', "close Oracle's summary", ...(items.length ? [] : ['no'])]) {
+    for (const word of ['close it', 'Close it.', 'close', 'dismiss', 'cancel', 'never mind', 'close the summary', "close Oracle's summary", 'Close Oracle’s summary.', ...(items.length ? [] : ['no'])]) {
       await answered(t)
       useApp.setState({ selection: ['a'] })
       useInbox.setState({ items, front: items[0]?.key ?? null } as never)
       let cancelled = 0
       useVoice.setState({ heardFront: 'q', reply: '', cancelThinking: () => void cancelled++ })
       await runCommand(word, 'voice')
-      assert.deepEqual([useHelm.getState().tried, useVoice.getState().pending, useVoice.getState().reply, cancelled], [null, null, 'Okay.', 1], word)
+      // what Oracle is working on beside it, a question or a charter, ends by the words for that only
+      assert.deepEqual([useHelm.getState().tried, useVoice.getState().pending, useVoice.getState().reply, cancelled], [null, null, 'Okay.', /^(cancel|never mind)$/.test(word) ? 1 : 0], word)
       t.mock.timers.reset()
     }
   assert.ok(ipc.callsTo('cli:run').every(([q]) => (q as { prompt: string }).prompt.includes('seems to be stuck')), 'Oracle was asked for the summaries only')
@@ -131,14 +132,59 @@ test('the words that close a card of Oracle’s close it, also with a question i
 
 test('a yes, a number or what its button says, with nothing in the Inbox: the same line, and Oracle is not asked', async (t) => {
   await answered(t)
-  for (const word of ['yes', 'go ahead', 'option one', 'send it', 'send this to Maya']) {
+  for (const word of ['yes', 'go ahead', 'option one', 'Option 1.', '1', 'send it', 'send this to Maya', 'please send it to Maya now', 'send it to Maia', 'send it to him']) {
+    for (const source of ['voice', 'typed'] as const) {
+      useVoice.setState({ reply: '' })
+      await runCommand(word, source)
+      assert.equal(useVoice.getState().reply, HELD, word)
+    }
+  }
+  // a name in any script, or with a number: without the summary these hand work on
+  for (const name of ['Zoë', '構築', 'Maya 2', 'Agent Two', 'build-shell', '⚙️ Web']) {
+    useApp.getState().updateNodeData('a', { name })
+    useHelm.setState({ tried: { ...tried(), to: { id: 'a', name } } })
     useVoice.setState({ reply: '' })
-    await runCommand(word, 'voice')
-    assert.equal(useVoice.getState().reply, HELD, word)
+    await runCommand(`send it to ${name}`, 'typed')
+    assert.equal(useVoice.getState().reply, HELD, name)
   }
   assert.equal(ipc.callsTo('cli:run').length, 1)
   assert.deepEqual([sent(), ipc.sent], [[], []])
   assert.ok(tried())
+})
+
+test('"send this to" somebody else is for them, as it is without a summary, and that stays up', async (t) => {
+  useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false }, agents: [{ id: 'claude', name: 'Claude Code', path: '/bin/claude' }, { id: 'codex', name: 'Codex', path: '/bin/codex' }] }) as never)
+  const { project } = useApp.getState()
+  const node = (id: string, name: string) => ({ ...project!.workspaces[0]!.nodes[0]!, id, data: { name, agentId: 'claude' } })
+  for (const [word, to] of [['send this to Cy', 'Cy'], ['Send this to Cy, please.', 'Cy'], ['send it to codex', ''], ['send it to Maya and Cy', 'Maya, Cy']] as const) {
+    useApp.setState({ selection: ['c'], live: { a: true, b: true, c: true }, project: { ...project!, workspaces: project!.workspaces.map((w) => ({ ...w, nodes: [node('a', 'Maya'), node('b', 'Cy'), node('c', 'Dax')] })) } } as never)
+    await answered(t)
+    answers('A brief that is long enough to be one, and says what is left to do.')
+    useThread.setState({ entries: [] })
+    await runCommand(word, 'voice')
+    const handed = useThread.getState().entries.map((e) => e.text).find((l) => l.startsWith('Handed Dax → '))
+    assert.ok(to ? handed === `Handed Dax → ${to}` : handed, `${word}: ${JSON.stringify(useThread.getState().entries.map((e) => e.text))}`)
+    assert.equal(tried().next, REPLY.next)
+    t.mock.timers.reset()
+  }
+})
+
+test('a card with routes takes a number as it is typed or transcribed, and closing it ends nothing that Oracle works on', async () => {
+  useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
+  const routes = () => showHelm({ reply: 'Pick one', options: [{ kind: 'panel', label: 'Loops', detail: '', panel: 'loops' }, { kind: 'panel', label: 'Memory', detail: '', panel: 'memory' }], auto: null }, 'what now?', 'typed')
+  for (const [word, panel] of [['1', 'loops'], ['Option 1.', 'loops'], ['2', 'memory'], ['number 2 please', 'memory'], ['The second one.', 'memory']] as const) {
+    useApp.setState({ panel: null })
+    routes()
+    await runCommand(word, 'voice')
+    assert.deepEqual([useApp.getState().panel?.name, useHelm.getState().card], [panel, null], word)
+  }
+  assert.deepEqual(ipc.callsTo('cli:run'), [], 'and Oracle is not asked')
+  let cancelled = 0
+  routes()
+  useVoice.setState({ cancelThinking: () => void cancelled++ })
+  await runCommand('close it', 'typed')
+  assert.deepEqual([useHelm.getState().card, cancelled], [null, 0])
+  useApp.setState({ panel: null })
 })
 
 test('while its button is in view a spoken pick answers nothing in the Inbox, which is said, and goes to nobody else', async (t) => {
