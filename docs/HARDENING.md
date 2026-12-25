@@ -8,6 +8,8 @@ Ready cards label the Lead's prose as **agent-reported**. Fleetboard's own compl
 
 The Ready card's **Run completion check** runs the charter's agreed command again in the integration worktree. It refuses a changed card or a branch that moved. A check does not make a worker's prose independently verified: worker rows say reported and merged. Merge remains a user decision, including when there is no observed check.
 
+Merging, from a team's Ready card or a console's Finish, runs none of the repository's hooks, but git still runs the programs the repository's own configuration names for it: merge drivers, content filters (`clean`, `smudge`, `process`), and `gpg.program` when it is set to sign commits.
+
 Checks can execute repository code, which agents may just have edited, so they run without the shell's credentials: a variable is withheld when its name contains, in any case, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `_AUTH` (unless it is followed by `OR` and that is not followed by `I`: `GIT_AUTHOR_NAME` is kept, `HTTP_AUTHORIZATION` is withheld), `API_KEY` or `APIKEY`, `ACCESS_KEY` or `PRIVATE_KEY`, or is `SSH_AUTH_SOCK` or `GPG_AGENT_INFO`. The Ready card, the plan and the phone name what was withheld ("Ran without: GH_TOKEN"), and so does a loop's note when its goal command fails, since a check that needs one will fail without it.
 
 This goes by name only and is not a sandbox. A credential under any other name (`GITHUB_PAT`, `STRIPE_KEY`, `DB_PASS`, a password inside `DATABASE_URL`) still reaches the check, and a check can still use the network and read files, including credential files. On Linux and macOS the check runs in a login shell, whose profile would export the same names again, so the shell unsets them before the command. That has limits: a variable the profile marks readonly cannot be unset (bash runs the check with it still set; sh stops the check with an error), shells without POSIX `unset` semantics (csh/tcsh, nushell) are not covered, and if reading the login environment failed, names exported only by the profile are neither unset nor listed.
@@ -56,7 +58,8 @@ The JSON line also has:
 
 - `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
 - `savesDuringPan`: board saves during the eight sampled seconds.
-- `saveMs` and `saveMedianMs`: p95 and median time main spends in `store:saveProject`, over at least 100 saves made one after another once everything else is measured, while the terminals still print on Windows. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `saveMs` and `saveMedianMs`: p95 and median time main spends inside `saveProject`, not counting receiving and checking the board, over at least 100 saves made one after another once the frames, echo and heap are measured. On Windows the terminals still print meanwhile; on POSIX their loop may have ended. Main times them only under `FB_BENCH=1`, which the runner sets.
+- `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. A component that runs and leaves its output unchanged is not counted; it shows only as a commit. The counting comes last, so it is in none of the other figures, and goes per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
 - `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
 
 ### Before the speed work (Windows, 2026-12-24)
@@ -70,12 +73,77 @@ Median of five runs, lowest to highest in brackets. Three were planned; p95 fram
 
 To reproduce: `npm run bench`, five times, and take the median of each figure.
 
-Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles.
+Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles, which load the user's own PowerShell profile. The printing loop runs in a Windows PowerShell 5.1 nested in each of them, without a profile.
 
-- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest figure.
+- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest of the save figures.
 - The window was on screen, as a user has it. Off screen (`FB_E2E_HEADLESS=1`) measured the same within the noise: p95 of 16.1 and 19.1 ms at 20 terminals and 21.9 and 24.4 ms at 50, against 17.7 and 21.8 ms and 23.0 and 22.3 ms on screen, in alternating runs.
 - No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
 - Echo response includes the pause the app leaves between typing a line and pressing Enter.
+
+### Measured, not changed: the camera in the board's state
+
+A camera step writes the camera into the open project, so everything that selects the whole project renders again. The plan was to keep cameras apart from the project. The counts say it would win very little, so it was not done. At 50 terminals, 480 camera steps with zoom, three runs:
+
+| Rendered | Times | Why |
+|---|---:|---|
+| All components | 8,388 (8,388–8,575) | about 17 a step; none in 480 frames with the camera still |
+| `Board`, `InkLayer`, `Minimap`, `ZoomControl` | 480 each | they draw the camera: the world's transform, the ink's, the view box, the percentage |
+| The four icons in `ZoomControl` | 3,840 | two components each, 480 times; they render with the percentage beside them, though they do not change |
+| `WirePreview` | 480 | a child of `Board`; draws nothing unless the connector is armed |
+| `FocusBar` | 480 | selects the workspace; draws nothing outside focus mode |
+| Console tiles, all 50 together | 98 (98–109) | a tile renders when it goes off screen or comes back, not on each step |
+
+- About 4,800 of the 8,388 (57%) do not need the camera. 3,840 are the icons: small static SVGs, which moving the camera out of the project would not have stopped, because the percentage beside them still changes. The other 960 (11%) are `WirePreview` and `FocusBar`, which return nothing. Those are the most it could have stopped.
+- A separate probe with 50 idle shells timed `setCamera` until React's microtasks had finished: a median of 1.4–1.6 ms with zoom and 1.2 ms without, p95 at most 2.8 ms. It did not measure later animation-frame, observer and timer callbacks, terminal drawing, style, layout, paint or compositing. The p95 frame with 50 printing terminals was 22.6–25.6 ms in these runs, so about 1.5 ms of it is accounted for, and what takes the rest is not known from this.
+- The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers. The panels had little in them: a large open file or a long memory list was not measured.
+- Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
+
+### Board saves hold main for half as long; they are still synchronous
+
+A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, median and p95:
+
+| Tiles | File before | File after | Before | After | Change |
+|---:|---:|---:|---:|---:|---:|
+| 200 | 1.2 MiB | 0.8 MiB | 20 ms (27) | 11 ms (14) | −45% (−47%) |
+| 500 | 4.0 MiB | 2.4 MiB | 53 ms (67) | 26 ms (35) | −50% (−48%) |
+| 1,000 | 9.2 MiB | 5.3 MiB | 126 ms (165) | 54 ms (65) | −57% (−60%) |
+
+- That was the second set of three rounds of 100, at 24–34% machine load. The first, at 28–34%, gave −56 to −57% for the median at 1,000 tiles and −50 to −61% for the p95, one round of it 0.2 points short of half. The boards are the made-up ones described below.
+- Every save first checks that no newer Fleetboard wrote the file (`schemaOf`). The answer is remembered by the file's size and time, but the save itself changed both, so each save read and parsed the whole of the one before: 100 of 100. A save now remembers the size and time of the file it wrote, taken before the rename puts it in place. A newer version's file that lands at that moment or later does not match, so it is read and refused as before.
+- The board file under `~/.fleetboard/projects` and its regular snapshots are compact. Indented boards and snapshots open as before, and the previous version opens compact ones. Exports, and the backup made before a restore, are still indented.
+- The disk pause remains: usually a few milliseconds, sometimes over 100.
+
+#### Measured, not changed: writing the board asynchronously
+
+The first plan was to write and flush the file asynchronously and to stop indenting it. Measured on the version before the change above, the disk is the small part, and the plan could not have halved the pause.
+
+The boards are made up, from the app's own types: 40% consoles, the rest mostly notes, long text, Kanban, checklists and plans, with groups, wires, pen strokes of 80–150 points, saved documents of 8–20 KB, memory, and the voice thread. `saveProject` itself, 100 saves of each, 400 ms apart, in Electron's Node with nothing else on the thread:
+
+| Tiles | Pen points | Documents | File | Whole save | Read back | Stringify | Encode, write, flush, rename |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 4,800 | 5 | 1.2 MiB | 21 ms (48) | 5 ms (8) | 6 ms (15) | 10 ms (16) |
+| 500 | 24,000 | 15 | 4.0 MiB | 48 ms (114) | 13 ms (39) | 16 ms (33) | 18 ms (46) |
+| 1,000 | 60,000 | 40 | 9.2 MiB | 109 ms (151) | 29 ms (37) | 42 ms (53) | 36 ms (67) |
+
+Medians, p95 in brackets. Saves 20 ms apart gave medians within 5 ms of these and lower p95s for the whole save (20, 56 and 129 ms).
+
+- Most of the last column is turning the text into UTF-8, which stays on main with asynchronous writes too. What they would take away is the disk alone, timed apart in six further rounds of 100 saves: at 1,000 tiles a median of 10–12 ms and a p95 of 14–37 ms, at 500 tiles 6–7 ms and 9–21 ms, at 200 tiles 4 ms and 4–10 ms. The flush (`fsync`) is about half of that median and most of the p95, and single flushes took up to 200 ms.
+
+Adding up the separately timed parts of each save, three rounds of 100 at 1,000 tiles, change against the save as it was:
+
+| Version | Median | p95 |
+|---|---:|---:|
+| Asynchronous write only | −9% | −7 to −14% |
+| The plan: asynchronous write and compact JSON | −43 to −46% | −42 to −49% |
+| No read back, still synchronous | −28 to −30% | −26 to −30% |
+| No read back and compact JSON, still synchronous | −57 to −59% | −58 to −62% |
+| All three | −63 to −65% | −63 to −66% |
+
+- These count the disk as costing main nothing once asynchronous, so the plan's figures are its best case. It had to halve the pause to be kept, and did not in any round.
+- Asynchronous writes would also need strict ordering, and a flush on every way out of the app, to be as safe as synchronous ones.
+- Dropping the read back does more, with no change to how the file is written, so that and compact JSON were built instead. On top of them, asynchronous writes would take away the 7–8 ms median that the disk still costs at 1,000 tiles.
+- A save comes 350 ms after the last change, not during steady typing or dragging. It also copies a snapshot at most every five minutes (2–4 ms, plus clearing old ones) and rewrites `app.json` only when the board's entry in it changes. Receiving the board from the window costs main an estimated 9–18 ms more at 1,000 tiles, which `saveMs` does not include.
+- Same machine as above, not idle (23–54% load in the six rounds). The state folder was on a WD Blue SN570, an NVMe SSD, with NTFS and Defender's real-time protection on. A hard disk or a synced folder was not measured.
 
 Offscreen tile contents skip rendering with `content-visibility: hidden` plus overscan. Nodes remain mounted, so PTYs, subscriptions, and buffers stay alive; returning to the tile shows the ongoing session. Focused nodes always render. Console frames also skip React rerenders for scale changes that do not cross the click-to-focus threshold. The default E2E suite skips the opt-in benchmark.
 

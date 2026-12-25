@@ -1,6 +1,7 @@
 import type { BoardNode, ConsoleData, Role } from '@shared/types'
 import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult } from '@shared/stop'
 import { agentById } from '@shared/agents'
+import { newLimit } from '@shared/limit'
 import { request, on } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
@@ -94,6 +95,16 @@ export interface SpawnOptions {
   profileId?: string
   /** first message typed into each new console once it is ready */
   initialPrompt?: string
+  model?: string
+  effort?: string
+  mode?: string
+  /** tokens each may use before it is paused */
+  limit?: number
+  /** a folder per console instead of the project's own (spawnIsolated, a conversation from the session browser) */
+  places?: { cwd: string; soloBranch?: string }[]
+  /** pick up this conversation / start as a copy of it */
+  sessionId?: string
+  forkFrom?: string
   cols?: number
   at?: { x: number; y: number }
 }
@@ -127,11 +138,18 @@ export function spawnConsoles(opts: SpawnOptions = {}): string[] {
     const data: ConsoleData = {
       agentId,
       name,
-      cwd: project.path,
+      cwd: opts.places?.[i]?.cwd ?? project.path,
+      soloBranch: opts.places?.[i]?.soloBranch,
       autoApprove: opts.autoApprove,
       acceptEdits: opts.acceptEdits,
       profileId: opts.profileId,
-      launch: 'fresh',
+      model: opts.model,
+      effort: opts.effort,
+      mode: opts.mode,
+      sessionId: opts.sessionId,
+      forkFrom: opts.forkFrom,
+      limit: opts.limit ? newLimit(opts.limit) : undefined,
+      launch: opts.sessionId ? 'resume' : 'fresh',
       createdAt: Date.now()
     }
     const id = app.addNode({
@@ -149,6 +167,42 @@ export function spawnConsoles(opts: SpawnOptions = {}): string[] {
   return ids
 }
 
+/** spawnConsoles, each console in a git worktree and on a branch of its own (main/solo.ts). */
+export async function spawnIsolated(opts: SpawnOptions): Promise<string[]> {
+  const project = useApp.getState().project
+  if (!project) return []
+  const names: string[] = []
+  const places: { cwd: string; soloBranch: string }[] = []
+  const taken = allConsoles().map((c) => c.data.name as string)
+  const before = stops
+  for (let i = 0; i < (opts.count ?? 1) && stops === before; i++) {
+    const name = nextName([...taken, ...names])
+    // one at a time: git locks the repository while it adds one
+    const w = await request('solo:create', project.path, project.id, name)
+    names.push(name)
+    places.push({ cwd: w.cwd, soloBranch: w.branch })
+  }
+  // another project was opened meanwhile: the worktrees are empty, and the next sweep clears them
+  if (useApp.getState().project?.id !== project.id) return []
+  // and so they are when the board was stopped: main could not know of consoles that were still to come
+  if (stops !== before) {
+    useApp.getState().toast('The board was stopped meanwhile, so the new consoles were not started.', 'warn')
+    return []
+  }
+  return spawnConsoles({ ...opts, names, places })
+}
+
+/** When a project opens: clear the worktrees closed consoles left behind, if nothing is in them. */
+export function sweepSoloWorktrees() {
+  let last: string | undefined
+  useApp.subscribe((s) => {
+    if (s.project?.id === last) return
+    last = s.project?.id
+    if (!s.project) return
+    void request('solo:sweep', s.project.path, s.project.id, allConsoles().map((c) => c.data.cwd)).catch(() => {})
+  })
+}
+
 /** Build the PTY spawn request for a console node and start it. */
 export async function startConsole(node: BoardNode<ConsoleData>, cols: number, rows: number, resume = false) {
   const app = useApp.getState()
@@ -162,6 +216,10 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
     sessionId: node.data.sessionId,
     autoApprove: node.data.autoApprove,
     acceptEdits: node.data.acceptEdits,
+    model: node.data.model,
+    effort: node.data.effort,
+    mode: node.data.mode,
+    forkFrom: node.data.forkFrom,
     profileId: node.data.profileId,
     extraArgs: node.data.extraArgs,
     command: node.data.command
@@ -177,6 +235,32 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
  */
 export function sendToConsole(id: string, text: string, submit = true) {
   window.fb.send('pty:paste', id, text.trim(), submit)
+}
+
+/** Go to a console, on whichever workspace it is. */
+export function showConsole(id: string) {
+  const app = useApp.getState()
+  const ws = app.project?.workspaces.find((w) => w.nodes.some((n) => n.id === id))
+  if (!ws) return
+  if (ws.id !== app.project?.activeWorkspaceId) app.switchWorkspace(ws.id)
+  setTimeout(() => {
+    useApp.getState().focusItem(id)
+    typeInto(id)
+  }, 60)
+}
+
+/** Put the keyboard in a console's terminal, once it is there (it may be off screen, or just made). */
+export function typeInto(id: string, tries = 10) {
+  const el = document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"] .xterm-helper-textarea`)
+  if (el) el.focus({ preventScroll: true })
+  else if (tries) setTimeout(() => typeInto(id, tries - 1), 100)
+}
+
+/** Files dropped on a console: their paths are typed in it, as a terminal does. */
+export function dropFiles(id: string, files: File[]) {
+  const paths = files.map((f) => window.fb.pathForFile(f)).filter(Boolean).map((p) => (/\s/.test(p) ? `"${p}"` : p))
+  // not sendToConsole: it trims, and the space keeps the next one dropped apart
+  if (paths.length) window.fb.send('pty:paste', id, `${paths.join(' ')} `, false)
 }
 
 export const isLive = (id: string) => !!useApp.getState().live[id]
@@ -221,12 +305,17 @@ export async function resumeAll(ids: string[]): Promise<string[]> {
   return failed
 }
 
+let stops = 0
+/** How often the board was stopped: what was asked for before a stop and starts a console later compares it. */
+export const stopCount = () => stops
+
 /**
  * Pause every running console in every workspace of the open board, once they have all stopped or
  * failed to. Main decides which run (main/stop.ts): the board here can be behind. One already paused is
  * in neither list: whoever paused it decides when it goes on.
  */
 export async function pauseAll(): Promise<PauseResult> {
+  stops++
   const project = useApp.getState().project
   if (!project) return NOTHING_PAUSED
   return request('stop:pauseAll', project.id, allConsoles().map((c) => c.id))

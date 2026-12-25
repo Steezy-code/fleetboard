@@ -2,7 +2,7 @@ import * as pty from 'node-pty'
 import type { WebContents } from 'electron'
 import type { ConsoleStatus, PtyInfo, PtySpawnRequest, Settings } from '@shared/types'
 import type { Doubt, Freeze } from '@shared/stop'
-import { agentById } from '@shared/agents'
+import { agentById, tuneArgs } from '@shared/agents'
 import { loginEnv, shellPath, which } from './env'
 import { findCodexSession, newSessionId, sessionState, validSessionId } from './sessions'
 import { claudeHookArgs, hookEnv } from './hooks'
@@ -92,7 +92,7 @@ export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replac
 export class PtyManager {
   private sessions = new Map<string, Session>()
   /** starts in flight, by console id (spawn) */
-  private starting = new Map<string, Promise<PtyInfo>>()
+  private starting = new Map<string, { cwd: string; done: Promise<PtyInfo> }>()
   private exitListeners = new Set<ExitListener>()
   private spawnListeners = new Set<SpawnListener>()
   /** the app is quitting: consoles exit because of that, not on their own */
@@ -129,12 +129,12 @@ export class PtyManager {
     const existing = this.sessions.get(req.id)
     if (existing) return Promise.resolve(this.info(existing))
     const pending = this.starting.get(req.id)
-    if (pending) return pending
-    const started = this.start(req).finally(() => {
-      if (this.starting.get(req.id) === started) this.starting.delete(req.id)
+    if (pending) return pending.done
+    const done = this.start(req).finally(() => {
+      if (this.starting.get(req.id)?.done === done) this.starting.delete(req.id)
     })
-    this.starting.set(req.id, started)
-    return started
+    this.starting.set(req.id, { cwd: req.cwd, done })
+    return done
   }
 
   private async start(req: PtySpawnRequest): Promise<PtyInfo> {
@@ -169,7 +169,11 @@ export class PtyManager {
         // this console's own conversation: resume it if the CLI saved it, else start it under its id
         const known = validSessionId(req.sessionId) ? req.sessionId : undefined
         const state = known ? sessionState(agent.id, known, env, req.cwd) : 'free'
-        if (req.resume && known && state === 'resumable') {
+        if (req.forkFrom && agent.session.fork) {
+          if (!validSessionId(req.forkFrom) || sessionState(agent.id, req.forkFrom, env, req.cwd) !== 'resumable') throw new Error('The conversation to fork is no longer there.')
+          sessionId = newSessionId()
+          args.push(...agent.session.fork(req.forkFrom, sessionId))
+        } else if (req.resume && known && state === 'resumable') {
           sessionId = known
           args.push(...agent.session.resume(known))
         } else if (req.resume && !known && agent.resumeArgs) {
@@ -190,6 +194,10 @@ export class PtyManager {
       autoApproves = !!yolo
       if (yolo) args.push(...agent.yoloArgs!)
       else if (req.acceptEdits && agent.editsArgs && !isTeamConsole(req.id)) args.push(...agent.editsArgs)
+      const mode = yolo || req.acceptEdits || isTeamConsole(req.id) ? undefined : req.mode
+      args.push(...tuneArgs(agent, { model: req.model, effort: req.effort, mode }))
+      // auto mode answers its own prompts too, so whatever must not feed such a console counts it
+      if (mode === 'auto' && agent.tune) autoApproves = true
       if (agent.id === 'claude') args.push(...claudeHookArgs(req.id))
       // team consoles: MCP connection to the fleet, role prompt and role permissions
       const fleet = fleetLaunch(req, env)
@@ -499,6 +507,20 @@ export class PtyManager {
     else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, false) })
   }
 
+  /**
+   * Type a message and press Enter now, or say that the console cannot take it: it has ended, is paused
+   * or is asking something. Unlike send, nothing is held for later, so a true is a message that was
+   * typed. Only one still starting is waited for, no longer than starting takes.
+   */
+  async say(id: string, text: string): Promise<boolean> {
+    const s = this.sessions.get(id)
+    if (!s || s.tracker.paused || detectPrompt(s.screen.view())) return false
+    if (s.tracker.status === 'starting') return this.deliver(id, text, 20_000)
+    if (s.tracker.status !== 'idle' && s.tracker.status !== 'working') return false
+    this.typeAndSubmit(id, text)
+    return true
+  }
+
   private async whenNoQuestion(id: string, timeoutMs = 30 * 60_000): Promise<boolean> {
     const until = Date.now() + timeoutMs
     while (Date.now() < until) {
@@ -570,10 +592,7 @@ export class PtyManager {
     if (s.agentId === 'freebuff') return Date.now() - s.startedAt > 6000 && !s.screen.busy && freebuffInputReady(s.screen.view()) && !detectPrompt(s.screen.view())
     if (s.tracker.status !== 'idle') return false
     if (s.agentId === 'antigravity' && (s.screen.busy || !antigravityInputReady(s.screen.view()))) return false
-    const quiet = Date.now() - s.tracker.lastOutput
-    // wait for the screen to settle: input typed mid-redraw right after startup can get stuck
-    if (s.tracker.hooked) return s.tracker.ready && quiet > 1200
-    return Date.now() - s.startedAt > 6000 && quiet > 2000
+    return s.tracker.settled(Date.now())
   }
 
   /** Asked to start, and not running yet: it has no status in that gap (see spawn). */
@@ -588,7 +607,7 @@ export class PtyManager {
 
   /** Once a start in flight is over: whether the console runs. */
   async started(id: string): Promise<boolean> {
-    await this.starting.get(id)?.catch(() => {})
+    await this.starting.get(id)?.done.catch(() => {})
     return this.sessions.has(id)
   }
 
@@ -649,6 +668,11 @@ export class PtyManager {
   /** The folder a live console was started in, or null. */
   cwdOf(id: string): string | null {
     return this.sessions.get(id)?.cwd ?? null
+  }
+
+  /** The folders consoles run in, the ones still starting included. */
+  folders(): string[] {
+    return [...this.sessions.values(), ...this.starting.values()].map((s) => s.cwd)
   }
 
   infoOf(id: string): PtyInfo | null {

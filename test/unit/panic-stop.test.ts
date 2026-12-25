@@ -13,8 +13,12 @@ import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
-const { wireConsoleEvents, pauseConsoles, resumeAll } = await import('@/engine/consoles')
-const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, wirePanic } = await import('@/engine/panic')
+const { wireConsoleEvents, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
+const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
+const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
+const { checkLimits } = await import('@/engine/limits')
+const { isReply, tellClaude } = await import('@/voice/bar')
+const { saysStopAll } = await import('@/voice/planner')
 const { parseLocal, runCommand } = await import('@/voice/planner')
 const { confirmReasons } = await import('@/voice/actions')
 const { useVoice } = await import('@/voice/thread')
@@ -313,4 +317,145 @@ test('"stop everything" stops everything even while another plan waits for its c
   assert.deepEqual(paused, ['a', 'member', 'b'])
   assert.equal(useVoice.getState().pending, null, 'and the plan is dropped')
   assert.deepEqual(ipc.callsTo('pty:kill'), [])
+})
+
+// ---------------------------------------------------------------- what came with one agent on its own: the bar, own windows, own worktrees, limits
+
+const nodesOf = () => useApp.getState().project!.workspaces.flatMap((w) => w.nodes) as any[]
+const until = async (ok: () => boolean, ms = 4000) => {
+  for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25))
+}
+
+test('"stop everything" typed while the bar talks to one Claude stops the board, and is not said to that Claude', async () => {
+  const before = nodesOf().length
+  for (const selection of [[], ['a']]) {
+    useApp.setState({ selection } as any)
+    await tellClaude('stop everything')
+    assert.deepEqual(new Set(usePanic.getState().paused), new Set(['a', 'member', 'b']))
+    await resumeAfterPanic()
+  }
+  assert.equal(nodesOf().length, before, 'no console was started for it')
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
+})
+
+test('"stop everything" is the board’s stop with a question or a charter in front as well; words around it make it a reply', () => {
+  const stops = [
+    'stop everything', 'Stop everything!', ' halt all agents. ', 'panic', 'panic stop', 'STOP ALL',
+    'stop everything now', 'stop everything please', 'stop everything, please!', 'please stop everything', 'Please, stop everything now!!',
+    'stop  everything', 'stop\teverything', 'stop everything?', 'stop everything...', 'stop everything ;'
+  ]
+  const replies = [
+    'yes, stop everything', 'ok stop everything', 'no, stop everything now', 'do not stop everything', 'please do not stop everything',
+    'stop everything that writes to the database', 'please stop everything in CI', 'stop everything now that it is merged', 'stop everything right now, then merge',
+    'stop everything. Then merge', 'stop', 'please', 'now', 'no', 'pause the worker', 'stop please'
+  ]
+  for (const t of stops) {
+    assert.equal(isReply(t), false, t)
+    assert.equal(saysStopAll(t), true, `past the reply, it must be the stop: ${t}`)
+  }
+  for (const t of replies) assert.equal(isReply(t), true, t)
+  assert.equal(isReply('@Maya stop everything'), false, 'said to somebody else, as before')
+  // what the bar does with it: past the reply, where both ways on lead to the stop
+  const bar = fs.readFileSync('src/renderer/src/voice/CommandBar.tsx', 'utf8')
+  assert.match(bar, /if \(f\?\.replyTo && isReply\(t\)\) \{/)
+  assert.equal(bar.match(/replyTo\.send\(/g)?.length, 1, 'the only place a reply is sent from')
+})
+
+test('the shortcut works in a window of consoles too: the same handler takes the key there', async () => {
+  let taken = 0
+  const key = (k: object) => ({ ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: '>', code: 'Period', repeat: false, preventDefault: () => taken++, stopPropagation: () => taken++, ...k }) as any
+  onPanicKey(key({ key: 'V', code: 'KeyV' }))
+  await settle()
+  assert.deepEqual([taken, paused], [0, []])
+  onPanicKey(key({}))
+  await settle()
+  assert.deepEqual([taken, new Set(paused)], [2, new Set(['a', 'member', 'b'])])
+  // drawn by this page, but with a window, and so key presses, of its own
+  assert.match(fs.readFileSync('src/renderer/src/chrome/Popouts.tsx', 'utf8'), /w\.addEventListener\('keydown', onPanicKey, \{ capture: true \}\)/)
+})
+
+test('worktrees made for new consoles take a moment: a stop pressed meanwhile starts none of them', async () => {
+  let made!: () => void
+  const git = new Promise<void>((r) => (made = r))
+  ipc.handle('solo:create', async () => (await git, { cwd: '/trees/p/solo-x', branch: 'solo/x' }))
+  const before = nodesOf().length
+  const spawning = spawnIsolated({ agentId: 'claude' })
+  await panicStop()
+  made()
+  assert.deepEqual(await spawning, [])
+  assert.equal(nodesOf().length, before)
+  assert.match(toasts(), /not started/i)
+  // and one started after it is the user's own doing
+  assert.equal((await spawnIsolated({ agentId: 'claude' })).length, 1)
+})
+
+test('a console that is started again for another model is not, once the board is stopped', async () => {
+  const kills = () => ipc.callsTo('pty:kill').flat()
+  // waiting for its moment while the freeze is on its way
+  let land!: () => void
+  gate = new Promise<void>((r) => (land = r))
+  const freeze = ctx.ptys.pauseMany
+  // on Windows a console still reads as idle until the freeze has landed
+  ctx.ptys.pauseMany = async (ids: string[]) => (await gate, freeze(ids))
+  tuneConsole('b', { model: 'opus' })
+  const stopping = panicStop()
+  await new Promise((r) => setTimeout(r, 1300))
+  assert.deepEqual(kills(), [], 'not ended under the stop')
+  land()
+  await stopping
+  gate = null
+  ctx.ptys.pauseMany = freeze
+  await resumeAfterPanic()
+  await until(() => kills().length > 0)
+  assert.deepEqual(kills(), ['b'], 'its turn comes after Resume')
+  assert.equal(restarts('b'), true)
+  // ended, and the stop comes before its terminal has started it again
+  ends('b')
+  await panicStop()
+  assert.equal(restarts('b'), false, 'it stays ended, with Resume on its tile')
+  // its workspace was not on screen: the tile is drawn later, with what the board has for it
+  const launch = () => nodesOf().find((n) => n.id === 'b').data.launch
+  assert.equal(launch(), 'resume', 'as it was asked for before the stop')
+  await resumeAfterPanic()
+  assert.equal(heldRestart('b'), true)
+  assert.equal(launch(), 'ask', 'it waits to be resumed')
+  assert.equal(heldRestart('b'), false, 'once: from here on it is like any console that is asked about')
+  assert.equal(heldRestart('a'), false, 'one that was not ended for this')
+  // the tile asks this first, before it starts what is to be resumed
+  assert.match(fs.readFileSync('src/renderer/src/nodes/ConsoleNode.tsx', 'utf8'), /if \(heldRestart\(node\.id\) \|\| node\.data\.launch === 'ask'\) setPhase\('ask'\)\s+else launch\(node\.data\.launch === 'resume'\)/)
+})
+
+test('a console that used its tokens is only said to be paused when it is, and one that could not be is tried again', async () => {
+  const limited = () => useApp.getState().updateNodeData('a', { sessionId: 's1', limit: { tokens: 10, used: 0, session: 's1', total: 0 } } as any)
+  const limit = () => nodesOf().find((n) => n.id === 'a').data.limit
+  ipc.handle('usage:sessions', () => ({ s1: 12 }))
+  ipc.handle('pty:pause', () => 'failed')
+  limited()
+  await checkLimits()
+  assert.doesNotMatch(toasts(), /is paused/)
+  assert.match(toasts(), /a could not be paused/)
+  assert.ok(!limit().hit, 'or the next look would count it as resumed, with as much again')
+  useApp.setState({ toasts: [] } as any)
+  ipc.handle('pty:pause', () => 'partial')
+  await checkLimits()
+  assert.match(toasts(), /a only in part/)
+  assert.doesNotMatch(toasts(), /and is paused/)
+  assert.equal(limit().hit, true)
+  useApp.setState({ toasts: [] } as any)
+  ipc.handle('pty:pause', () => 'ok')
+  limited()
+  await checkLimits()
+  assert.match(toasts(), /a used its 10 tokens and is paused\. Resume gives it as many again\./)
+})
+
+test('a message for a console that has not started yet is not said to be for one that stopped', async () => {
+  const id = 'late'
+  useApp.setState((s: any) => ({ selection: [id], project: { ...s.project, workspaces: s.project.workspaces.map((w: any, i: number) => (i ? w : { ...w, nodes: [...w.nodes, consoleNode(id)] })) } }))
+  await tellClaude('hello')
+  assert.match(toasts(), /late has not started yet, so nothing was sent/)
+  useApp.setState({ toasts: [] } as any)
+  setStatus(id, 'idle')
+  ends(id)
+  await tellClaude('hello')
+  assert.match(toasts(), /late is not running, so nothing was sent/)
 })

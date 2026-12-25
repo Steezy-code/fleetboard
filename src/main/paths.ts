@@ -48,19 +48,25 @@ function syncDir(dir: string) {
  * the recovery path in store.ts would then set it aside and fall back to a snapshot, so the user
  * loses up to five minutes of work for a write that had already "succeeded" — and a file in the
  * user's own project has no snapshot to fall back to at all.
+ *
+ * Returns the size and time of what was written, taken before the rename: whatever `file` is by the
+ * time the caller looks, these belong to these contents and to nobody else's.
  */
-export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`) {
+export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`): fs.Stats {
+  let written: fs.Stats
   try {
     const fd = fs.openSync(tmp, 'w', mode ?? 0o666)
     try {
       fs.writeFileSync(fd, text)
       fs.fsyncSync(fd)
+      written = fs.fstatSync(fd)
     } finally {
       fs.closeSync(fd)
     }
     if (mode !== undefined) fs.chmodSync(tmp, mode)
     renameRetrying(tmp, file)
     syncDir(path.dirname(file))
+    return written
   } catch (e) {
     // a failed write must not leave its temporary file behind: a full disk would otherwise litter one
     // per save, in the folder that is already out of room
@@ -74,8 +80,8 @@ export function writeDurable(file: string, text: string | Uint8Array, mode?: num
 }
 
 /** writeDurable for state we keep as JSON. `pretty: false` for files nobody reads by hand. */
-export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}) {
-  writeDurable(file, opts.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2), mode)
+export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}): fs.Stats {
+  return writeDurable(file, opts.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2), mode)
 }
 
 /**

@@ -63,7 +63,15 @@ const EXEMPT: Record<string, string> = {
   'journal:append entry': 'the text of an entry; append() picks the file from the date',
   'journal:read opts': '{ days, limit }: numbers, clamped by read()',
   'sweep:run opts': '{ fetch }: a switch',
-  'usage:tokens opts': '{ force }: a switch'
+  'usage:tokens opts': '{ force }: a switch',
+  'usage:sessions ids': 'conversation ids, looked up among logs already read',
+  'sessions:search query': 'the words to look for in the conversations listSessions() found; never part of a path',
+  'sessions:context profileId': 'only compared with the ids of the sign-ins the app has; the folder is the one the match names',
+  'solo:sweep inUse': 'only compared with the folders of this project’s own worktrees, to leave those alone; none is opened',
+  'solo:merge into': 'the branch the user was shown, only compared with the one the checkout is on',
+  'solo:pr into': 'the branch the user was shown, only compared with the one the checkout is on',
+  'solo:pr title': 'the text of the pull request, given to gh after --title',
+  'solo:pr body': 'the text of the pull request, given to gh after --body'
 }
 
 type Node = { type: string; [k: string]: any }
