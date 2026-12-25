@@ -21,7 +21,7 @@ A merge, and undoing one, is refused as well where a folder on the way to one of
 What this does not cover:
 
 - A link that is made between that look and the merge, or in a new worktree before its files are there.
-- On Windows, a junction where no file that comes in leads through it by that name. Git still writes, overwrites or deletes behind it in these cases:
+- On Windows, a junction where no file that comes in leads through it by that name, or in whose place the last commit has a file. An agent can bring each of these about by itself, and when a Lead merges a worker's branch, you are not asked. Git still writes, overwrites or deletes behind it in these cases:
   - Your repository has files under it already, or something of its name. A merge that git cannot start, for one file in its way, puts back every file of the last commit, also those behind the junction, and takes out what is in the place of a file.
   - You have moved a file there since the agent began. Git changes it in its new place.
   - The branch has a file with the junction's own name, and git ignores what is behind it. The same goes for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`.
