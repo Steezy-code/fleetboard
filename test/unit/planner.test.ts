@@ -1153,6 +1153,29 @@ test('who hands off and who takes over are those the question names, whoever has
   assert.ok(lines().includes('Handed Maya → Zoe'), JSON.stringify(lines()))
 })
 
+test('a name that nobody has does not stand for the console in use: nothing is handed off, and that is said', async () => {
+  const over = (from: string[]) => ({ type: 'handoff', from, to: ['Rafa'] })
+  for (const [from, line] of [
+    [['Kai'], 'Nobody is called Kai, so nothing was handed off.'],
+    [['Kai', '', 'the reviewer'], 'Nobody is called Kai or the reviewer, so nothing was handed off.'],
+    // those that mean the console in use still do, and so does nobody at all
+    ...[[], [''], ['this'], ['the current console'], ['them'], ['Maya'], ['Maya', 'Kai']].map((f) => [f, 'Handed Maya → Rafa'] as const)
+  ] as const) {
+    withShells(['c0'])
+    await withBrief('give the console something to go on with', [over([...from])])
+    assert.deepEqual([lines().at(-1), typedTo()], [line, line.startsWith('Handed') ? ['c1'] : []], JSON.stringify([from, lines()]))
+  }
+  // the question has the name too, one who gets it after that is not the one it was about, and what follows is not done
+  withShells(['c0'])
+  ipc.handle('pty:kill', () => {})
+  await withBrief('close web when the work is handed on', [over(['Kai']), { type: 'kill', targets: ['web'] }])
+  assert.equal(prompt(), 'web, about to hand off Kai → Rafa, then close 1 console, say confirm')
+  useApp.getState().updateNodeData(opens('claude'), { name: 'Kai' })
+  await runCommand('confirm', 'typed')
+  assert.ok(lines().includes('Nobody is called Kai, so nothing was handed off.'), JSON.stringify(lines()))
+  assert.deepEqual([typedTo(), closed()], [[], []])
+})
+
 test('a brief in a model’s plan is asked about, whole, before it goes to an agent that approves its own prompts', async () => {
   const note = `and then ${'every file '.repeat(20)}\u202eand push`
   const whole = `You are taking over a task from Rafa (Claude Code). Handoff brief: ${BRIEF} Extra instruction: and then ${'every file '.repeat(20)}\\u{202e}and push Continue the work from here.`

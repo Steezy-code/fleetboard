@@ -140,7 +140,7 @@ const there = (ids: string[], made?: Made) => (ahead ? ids : ids.map((id) => mad
 
 const ALL_WORDS = new Set(['all', 'everyone', 'everybody', 'everything', 'allagents', 'allconsoles', 'allofthem', 'eachagent', 'every agent', 'everyagent', 'theboard', 'allterminals'])
 const THEM_WORDS = new Set(['them', 'these', 'those', 'they', 'thoseagents', 'theseagents', 'thenewones', 'newones', 'thoseconsoles', 'theseconsoles'])
-const THIS_WORDS = new Set(['this', 'it', 'selected', 'selection', 'theselectedone', 'thisone', 'thisconsole', 'thisagent', 'current', 'me'])
+const THIS_WORDS = new Set(['this', 'it', 'selected', 'selection', 'theselectedone', 'thisone', 'thisconsole', 'thisagent', 'current', 'currentconsole', 'me'])
 
 /** Reads the steps of a plan one after another, each as of its turn. `then` is the step to go on from, where reading changes it. */
 function inTurn<T>(actions: Action[], read: (a: Action) => T, then: (got: T, a: Action) => Action = (_, a) => a): T[] {
@@ -311,10 +311,12 @@ const isNamed = (refs: string[], id: string) => {
 
 /** The console a step goes to; a team is on the board in front already. */
 const goesTo = (target: string) => (resolveTeam(target) ? [] : resolveRef(target).slice(0, 1))
-/** Who hands off: those named, else the one in use. */
+/** Of who hands off, the names: not "this" or "them". */
+const byName = (from: string[]) => from.filter((r) => r.trim() && !isPronoun(r) && !THIS_WORDS.has(norm(r.replace(/^the\s+/i, ''))))
+/** Who hands off: those named, or where no name was said the one in use. */
 const handsOff = (from: string[]) => {
   const { ids } = resolveRefs(from)
-  return ids.length ? ids : [currentConsole() ?? []].flat()
+  return ids.length || byName(from).length ? ids : [currentConsole() ?? []].flat()
 }
 
 /**
@@ -562,7 +564,7 @@ export function describe(a: Action, full = false): string {
     case 'orchestrator':
       return 'add an orchestrator'
     case 'handoff': {
-      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from.join(', ') : 'the current console')
+      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from : byName(a.from)).join(', ') || 'the current console'
       const to = namesOf(there(a.takes ?? []).filter((id) => !isShell(id)))
       return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', '))}${a.note ? ` with “${clip(a.note)}”` : ''}`
     }
@@ -865,7 +867,10 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     case 'handoff': {
       const gone = (names: string[] = []) => ({ ok: false, line: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} no longer there, so nothing was handed off.` })
       const fromIds = a.at ? there(a.at, made) : handsOff(a.from)
-      if (!fromIds.length) return a.at?.length ? gone(a.from) : { ok: false, line: 'Select the console to hand off first.' }
+      if (!fromIds.length) {
+        const names = byName(a.from).join(' or ')
+        return a.at?.length ? gone(a.from) : { ok: false, line: names ? `Nobody is called ${names}, so nothing was handed off.` : 'Select the console to hand off first.' }
+      }
       const toAgentId = a.toAgent ? agentFromWord(a.toAgent) : null
       const toIds = a.takes ? there(a.takes, made) : resolveRefs(a.to ?? []).ids
       if (a.takes?.length && !toIds.length) return gone(a.to)
