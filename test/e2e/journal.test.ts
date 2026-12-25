@@ -98,7 +98,7 @@ test('coming back after a while: the Inbox opens on what happened meanwhile, in 
   }
 })
 
-test('the day as one document: what was merged and checked, on one tile that a second press brings up to date', async () => {
+test('the day as one document: what was merged and checked, on one tile that is brought up to date from wherever it is asked for', async () => {
   const sb = makeSandbox()
   // a script of the repo's own: `test -f` is not a command on Windows
   const repo = makeRepo(sb, 'repo', { 'check.js': 'process.exit(0)\n' })
@@ -123,12 +123,9 @@ test('the day as one document: what was merged and checked, on one tile that a s
     await app.eval(() => (window as any).__fleetboard.useAway.setState({ summary: { since: Date.now() - 3_600_000, back: Date.now(), lines: ['The team was merged'] } }))
     // alone in the Inbox: the Ready card goes a moment after the merge
     await app.waitFor(async () => (await app.texts('.it-count'))[0]?.trim() === '1 in inbox', { label: 'the Ready card is gone' })
-    const press = async () => {
-      await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
-      await app.click('.it-card .it-actions button', 'Write digest')
-    }
+    await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
     const page = () => app.eval(() => [...document.querySelectorAll('.docnode .doc-md')].map((e) => e.textContent ?? '').join('\n'))
-    await press()
+    await app.click('.it-card .it-actions button', 'Write digest')
     const first = await app.waitFor(async () => /Merged[\s\S]*/.exec(await page())?.[0], { label: 'the digest on the board' })
     assert.ok(first.includes(`${goal}: 1 file, +1 −0`), first)
     assert.match(first, /Checks\s+\d+ passed/)
@@ -137,8 +134,24 @@ test('the day as one document: what was merged and checked, on one tile that a s
 
     const undone = await app.invoke('fleet:revertMerge', projectId, merged.commit)
     assert.equal(undone.ok, true, JSON.stringify(undone))
-    await press()
+    // the Night log has a button for it too, for a day on which you were never away
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
+    await app.waitFor(() => app.eval(() => !!document.querySelector('.drawer [title="Write today’s digest"]')), { label: 'the button in the drawer' })
+    await app.click('.drawer [title="Write today’s digest"]')
     await app.waitFor(async () => /Checks/.test(await page()) && !/Merged/.test(await page()), { label: 'the undone merge is gone from it' })
+    await app.waitFor(() => app.eval(() => !document.querySelector('.drawer')), { label: 'the drawer is out of the way' })
+
+    // and Oracle takes the word for it, typed with the bar on Team
+    await app.invoke('journal:append', { kind: 'notice.shown', text: 'x', project: await app.eval(() => (window as any).__fleetboard.useApp.getState().project.path) })
+    await app.click('.cb-to')
+    await app.waitFor(async () => (await app.texts('.cb-to'))[0]?.trim() === 'Team', { label: 'the bar on Team' })
+    await app.eval(() => {
+      const el = document.querySelector('.command-bar .command-input') as HTMLInputElement
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, 'digest')
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await app.eval(() => document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    await app.waitFor(async () => /pointed something out once/.test(await page()), { label: 'what was typed brought it up to date' })
     const tiles = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).filter((n: any) => n.type === 'doc').length)
     assert.equal(tiles, 1, 'the same tile')
     assert.deepEqual(app.rendererErrors, [])

@@ -2,9 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
+import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
 import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
@@ -153,8 +155,8 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
   return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
 }
 
-/** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). */
-export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string): Promise<{ into: string }> {
+/** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). `board`: the project's folder as the board names it. */
+export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, board = projectPath): Promise<{ into: string }> {
   const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
   const into = await intoBranch(projectPath, shown)
@@ -164,9 +166,27 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
   const local = await ignoredInTheWay(projectPath, d.files)
   if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
+  const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
   if (!r.ok) throw new Error(await notMerged(projectPath, r.err))
+  await logMerge(projectPath, branch, into, head, before, board)
   return { into }
+}
+
+/** The merge's line in the Night log, of the same kind as a team's (fleet.ts mergeReady). None when the work was in already: that makes no commit. */
+async function logMerge(projectPath: string, branch: string, into: string, head: string, before: string, board: string) {
+  const commit = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
+  if (!commit || commit === before) return
+  const title = (await git(projectPath, ['log', '-1', '--format=%s', head])).stdout.trim().slice(0, 200)
+  const d = await git(projectPath, ['diff', '--numstat', '--ignore-submodules=none', before, commit])
+  const files = d.ok ? numstat(d.stdout) : null
+  journal({
+    kind: 'fleet.merge',
+    text: `the branch ${branch} was merged into ${into}`,
+    // what reads the log compares this with the board's own path, which can have other slashes than ours
+    project: board,
+    detail: { branch, into, commit, title, files: files?.length, added: files?.reduce((n, f) => n + f.add, 0), removed: files?.reduce((n, f) => n + f.del, 0) }
+  })
 }
 
 /** Undo a merge that failed, and what to tell the user. */
@@ -201,7 +221,7 @@ export function register({ ipc, ptys, emit }: MainContext) {
   ipc.handle('solo:create', (_e, projectPath: string, projectId: string, name: string) => createSolo(folder(projectPath, 'solo:create'), projectId, name))
   ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, () => [...inUse, ...ptys.folders()]))
   ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
-  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), branch, head, into))
+  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), branch, head, into, projectPath))
   ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), branch, head, into, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
   ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => {
     const project = folder(projectPath, 'solo:remove')
