@@ -168,7 +168,7 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
   const link = await linkInTheWay(projectPath, d.files, d.tree || head)
   if (link) throw new Error(`Not merged: ${link}`)
-  const local = await ignoredInTheWay(projectPath, d.files)
+  const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
   if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
   const here = await uncommitted(projectPath, d)
   if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)

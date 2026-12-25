@@ -20,7 +20,7 @@ A merge, and undoing one, is refused as well where a link to another folder is i
 
 Where work of yours that is not committed is in the way, the merge is refused before git tries it, and the refusal names your files. Git finds that out by itself too, but then puts back every file of the last commit, and on Windows also those behind a junction, where nothing comes in.
 
-Files that git ignores count as nothing to a merge: it writes over them, takes away a folder that has only such files in it where the branch has a file of its name, and takes away such a file where the branch has a folder. So Fleetboard looks for them first and refuses the merge with their names.
+Files that git ignores count as nothing to a merge: it writes over them, takes away a folder that has only such files in it where the branch has a file of its name, and takes away such a file where the branch has a folder. Undoing a merge does the same with a file that the merge took out of the repository. So Fleetboard looks for them first, and refuses the merge or the Undo with their names.
 
 Finish and the Ready card show what the merge changes on your branch, also where the two were merged into each other before and git has more than one commit to measure from: a change of yours that the agent's branch has undone since is in there. A team's card is made for the branch that you have checked out then. Where the same work would change a file on another branch that the card does not show, it is not merged there, and the team has to finish again.
 
@@ -29,7 +29,6 @@ What this does not cover:
 - A link that is made between that look and the merge, or in a new worktree before its files are there.
 - On Windows, a merge that fails while git writes, as when another program holds one of the files open. Git then puts back every file of the last commit, those behind a junction too, and after that what you had changed in them. That it leaves out where git was told not to look for changes (`git update-index --assume-unchanged`), which an agent can do. To close this, every merge would have to be refused while a file behind a link is not as it was committed, which it may well be in a package that npm has linked.
 - A file that a team's card does show, and that the merge changes further on another branch than the card was made for: the files are compared by name.
-- Undo does not look for files that git ignores. Where a merge took a file out of the repository and git ignores one of that name since, undoing the merge writes the old file over yours.
 - A submodule in whose place the branch has a file. Git takes the submodule's folder away, with what is not committed in there.
 - A git before 2.38 cannot say what a merge will change. With one, a file that you moved behind a junction is changed there, nobody looks for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`, and a merge that cannot start puts all files back, unless what stops it is staged.
 - Pull and Checkout in the Git card do not look for links, and a `core.worktree` that is set after their question counts.

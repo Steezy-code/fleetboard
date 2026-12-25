@@ -874,17 +874,21 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
   return { risks: riskFlags(files), risksPartial: files.some(unread) }
 }
 
+/** `docs\x`, `docs./x` and `docs:x` are in docs to Windows, and git writes there where core.protectNTFS is off. */
+const plain = (file: string) => (process.platform === 'win32' ? file.replaceAll('\\', '/').replace(/(:[^/]*|[. ]+)(?=\/|$)/g, '') : file)
+
 /**
  * Files the merge would bring in that the user already has here, untracked and ignored: a real .env
  * where the team's branch adds a template. git treats ignored files as expendable and overwrites them
- * on a merge without a word, which is the one way a merge could touch the user's own work; so they
- * are found first and the merge is refused. Throws, for the user to read, where git cannot say.
+ * on a merge without a word, so they are found first and the merge is refused. An Undo does the same with a file that the
+ * merge took out of the repository. `to` is what the files are then (Touches.tree). Throws, for the user to read, where git
+ * cannot say.
  *
  * The same goes for a folder with nothing but such files in it, where the branch has a file of its name, and for such a
  * file where the branch has a folder.
  */
-export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<string[]> {
-  const unknown = (why: string) => new Error(`Not merged: whether that would overwrite files git ignores here could not be checked (${why.trim().split('\n')[0]}).`)
+export async function ignoredInTheWay(cwd: string, incoming: string[], to: string, failed = 'Not merged'): Promise<string[]> {
+  const unknown = (why: string) => new Error(`${failed}: whether that would overwrite files git ignores here could not be checked (${why.trim().split('\n')[0]}).`)
   const { ok, out: top, err } = await git(cwd, ['rev-parse', '--show-toplevel'])
   if (!ok) throw unknown(err)
   const all = { timeout: 60_000, maxBuffer: 1 << 28 }
@@ -892,22 +896,28 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
   const index = await runGit(top, ['ls-files', '-z'], all)
   if (index.code !== 0) throw unknown(index.stderr)
   const tracked = new Set(index.stdout.split('\0'))
-  const files = new Set<string>()
-  const folders = new Set<string>()
+  const present = new Map<string, 'file' | 'folder'>()
   for (const file of incoming)
     // what is there of that name, or else the nearest above it
     for (let at = tracked.has(file) ? '.' : file; at !== '.'; at = path.posix.dirname(at)) {
-      const here = path.join(top, at)
+      const here = path.join(top, plain(at))
       if (!fs.existsSync(here)) continue
-      if (!fs.statSync(here).isDirectory()) files.add(at)
-      else if (at === file) folders.add(at)
+      if (!fs.statSync(here).isDirectory()) present.set(at, 'file')
+      else if (at === file) present.set(at, 'folder')
       break
     }
+  if (!present.size) return []
+  // nothing comes where the work has only taken a file out, and a submodule takes a folder as it is
+  const tree = await runGit(top, ['ls-tree', '-r', '-t', '-z', to], all)
+  if (tree.code !== 0) throw unknown(tree.stderr)
+  const comes = new Map(tree.stdout.split('\0').map((e) => [e.slice(e.indexOf('\t') + 1), e.slice(0, 2)]))
+  const files = [...present].flatMap(([at, is]) => (is === 'file' && comes.has(at) ? [at] : []))
+  const folders = [...present].flatMap(([at, is]) => (is === 'folder' && /^1[02]/.test(comes.get(at) ?? '') ? [plain(at)] : []))
   // exit 1 means none are
-  const r = files.size ? await runGit(top, ['check-ignore', '-z', '--stdin'], { ...all, input: [...files].join('\0') + '\0' }) : null
+  const r = files.length ? await runGit(top, ['check-ignore', '-z', '--stdin'], { ...all, input: files.join('\0') + '\0' }) : null
   if (r && r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
   // `CACHE` is the folder `cache` on Windows and macOS, but not to a pathspec
-  const within = folders.size ? await runGit(top, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...[...folders].map((f) => `:(literal${process.platform === 'linux' ? '' : ',icase'})${f}`)], all) : null
+  const within = folders.length ? await runGit(top, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...folders.map((f) => `:(literal${process.platform === 'linux' ? '' : ',icase'})${f}`)], all) : null
   if (within && within.code !== 0) throw unknown(within.stderr)
   return [r, within].flatMap((x) => x?.stdout.split('\0') ?? []).filter(Boolean)
 }
@@ -940,8 +950,6 @@ function leadsElsewhere(dir: string, name: string): boolean {
  */
 export async function linkInTheWay(cwd: string, incoming: string[], to: string): Promise<string> {
   const top = workTree(cwd)
-  // `docs\x`, `docs./x` and `docs:x` are in docs to Windows, and git writes there where core.protectNTFS is off
-  const plain = (file: string) => (process.platform === 'win32' ? file.replaceAll('\\', '/').replace(/(:[^/]*|[. ]+)(?=\/|$)/g, '') : file)
   const isFile = async (at: string, name: string) => /^1[02]/.test((await git(top, ['ls-tree', '-z', at, '--', name])).out)
   // each folder with the names in it that git writes to
   const folders = new Map<string, Set<string>>()
@@ -1999,7 +2007,7 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (refusal) return { ok: false, error: refusal }
       const link = await linkInTheWay(s.projectPath, d.files, d.tree || at)
       if (link) return { ok: false, error: `Not merged: ${link} The work stays on ${lead.branch}.` }
-      const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
+      const local = await ignoredInTheWay(s.projectPath, d.files, d.tree || at).catch((e: Error) => e)
       if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
         const list = `${local.slice(0, 5).join(', ')}${andMore(local)}`
@@ -2088,6 +2096,9 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
   const link = await linkInTheWay(s.projectPath, d.files, d.tree)
   if (link) return { ok: false, error: `Not undone: ${link}` }
+  const local = await ignoredInTheWay(s.projectPath, d.files, d.tree, 'Not undone').catch((e: Error) => e)
+  if (local instanceof Error) return { ok: false, error: local.message }
+  if (local.length) return { ok: false, error: `Not undone: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then undo the merge.` }
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     if (await unfinishedOperation(s.projectPath)) await git(s.projectPath, ['revert', '--abort'])

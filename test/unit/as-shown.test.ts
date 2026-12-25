@@ -199,8 +199,7 @@ const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agen
 await team('stray', anew)
 for (const id of ['undoes', 'elsewhere']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 await team('names', (top) => commit(top, 'work', { ' first.md': 'a\n', 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
-await team('old', work)
-await team('reports', work)
+for (const id of ['old', 'back', 'reports']) await team(id, work)
 /** the worktree of a worker in that team */
 const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
 {
@@ -492,6 +491,42 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
   assert.equal(await tooLate('revert', undo), '')
   assert.deepEqual(log(), [merges + 2, undone + 1, records + 1])
   for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
+})
+
+/** A merge into the user's branch of what `make` commits on another, and the Undo of it. */
+const undoOf = (make: (d: string) => void) => {
+  const { d } = teams.get('back')!
+  g(d, 'checkout', '-q', '-b', 'side')
+  make(d)
+  g(d, 'checkout', '-q', 'main')
+  g(d, 'merge', '-q', '--no-ff', '-m', 'merged', 'side')
+  g(d, 'branch', '-q', '-D', 'side')
+  return { d, undo: async () => (await fleet.revertMerge('back', head(d))).error ?? '' }
+}
+
+test('an undo writes over nothing that git ignores since the merge, and does not take such a folder away', async () => {
+  const { d } = teams.get('back')!
+  commit(d, 'more', { 'key.env': 'TEMPLATE', cache: 'a file', 'conf/a': 'a', 'conf/b': 'b' })
+  for (const [here, name] of [
+    [{ 'key.env': 'KEY=mine' }, 'key.env'],
+    [{ 'cache/key.env': 'KEY=mine' }, 'cache/key.env'],
+    ...(process.platform === 'win32' ? [[{ 'CACHE/in/key.env': 'KEY=mine' }, 'CACHE/in/key.env']] : []),
+    [{ conf: 'KEY=mine' }, 'conf']
+  ] as [Record<string, string>, string][]) {
+    const { undo } = undoOf(() => {
+      g(d, 'rm', '-q', '-r', 'key.env', 'cache', 'conf')
+      commit(d, 'git ignores these now', { '.gitignore': 'app/.env\nnew/.env\nkey.env\n/conf\nother.log\n' })
+    })
+    // one that is not in the way stops nothing
+    put(d, { ...here, 'other.log': 'x' })
+    const merged = head(d)
+    assert.equal(await undo(), `Not undone: it would overwrite ${name}, which git ignores here. Move it aside, then undo the merge.`)
+    assert.deepEqual([head(d), fs.readFileSync(path.join(d, name), 'utf8')], [merged, 'KEY=mine'])
+    fs.rmSync(path.join(d, name.split('/')[0]!), { recursive: true })
+    assert.equal(await undo(), '')
+    assert.deepEqual(['key.env', 'cache', 'conf/b', 'other.log'].map((f) => fs.readFileSync(path.join(d, f), 'utf8')), ['TEMPLATE', 'a file', 'b', 'x'])
+    fs.rmSync(path.join(d, 'other.log'))
+  }
 })
 
 test('the folder that git is told is the one of the repository git finds, in whatever form that is there, and no outer one', async () => {
