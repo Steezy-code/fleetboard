@@ -166,7 +166,9 @@ test('the day as one document: what was merged and checked, on one tile that is 
     await app.waitFor(async () => /Checks/.test(await page()) && !/Merged/.test(await page()), { label: 'the undone merge is gone from it' })
     await app.waitFor(() => app.eval(() => !document.querySelector('.drawer')), { label: 'the drawer is out of the way' })
 
-    // and Oracle takes the word for it, typed with the bar on Team
+    // and Oracle takes the word for it, typed with the bar on Team. It says its answers aloud, and loads a voice
+    // from the network for it, unless that is off
+    assert.equal(await app.eval(() => (window as any).__fleetboard.useApp.getState().settings.speakReplies), false)
     const project = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.path as string)
     await app.invoke('journal:append', { kind: 'notice.shown', text: 'x', project })
     await app.invoke('journal:append', { kind: 'fleet.merge', text: 'x', project, detail: { commit: 'c', title: 'x'.repeat(140) } })
