@@ -20,6 +20,8 @@ export interface HandoffRequest {
   brief?: string
   /** streamed text while the brief is being written */
   onChunk?: (all: string) => void
+  /** asked with the whole message once the brief is written; on a no it goes to nobody */
+  ask?: (text: string) => Promise<boolean>
 }
 
 const sourceNodes = (ids: string[]) => {
@@ -89,7 +91,7 @@ function message(sources: BoardNode<ConsoleData>[], brief: string, note?: string
 
 /**
  * Summarize the source consoles, deliver the brief to a new console of `toAgentId` (spawned next to
- * the first source, in its team) or to `toIds`, and wire source → receiver. Returns receiver ids.
+ * the first source, in its team) or to `toIds`, and wire source → receiver. Returns receiver ids, none on a no (`ask`).
  */
 export async function handoff(req: HandoffRequest): Promise<string[]> {
   if (!sourceNodes(req.fromIds).length) throw new Error('Pick at least one console to hand off')
@@ -100,22 +102,29 @@ export async function handoff(req: HandoffRequest): Promise<string[]> {
   const projectId = useApp.getState().project?.id
 
   const brief = req.brief?.trim() || (await writeBrief(req.fromIds, req.note, req.onChunk).promise)
-  // Writing the brief is a model run, often tens of seconds. Everything below is read again now: the
-  // store, and the sources' workspace and group, as they are after it. Read before the await, a
+  // Writing the brief is a model run, often tens of seconds, and a question can stay up as long. Everything
+  // below is read again after each: the store, and the sources' workspace and group. Read before the await, a
   // workspace switch meanwhile spawned the receiver in the wrong one, and another project opened
   // meanwhile was pointed at a workspace id it does not have — an empty board.
-  const app = useApp.getState()
-  if (app.project?.id !== projectId) throw new Error('Another project was opened while the brief was written, so nothing was handed off')
-  const sources = sourceNodes(req.fromIds)
-  const first = sources[0]
-  if (!first) throw new Error('The consoles handing off are no longer on the board')
+  const asOfNow = () => {
+    if (useApp.getState().project?.id !== projectId) throw new Error('Another project was opened meanwhile, so nothing was handed off')
+    const sources = sourceNodes(req.fromIds)
+    const [first] = sources
+    if (!first) throw new Error('The consoles handing off are no longer on the board')
+    const takers = toIds?.filter((id) => !req.fromIds.includes(id) && allConsoles().some((c) => c.id === id)) ?? []
+    if (toIds?.length && !takers.length) throw new Error('Whoever takes over is no longer on the board')
+    return { sources, first, takers }
+  }
+  const text = message(asOfNow().sources, brief, req.note)
+  if (req.ask && !(await req.ask(text))) return []
+  const { sources, first, takers } = asOfNow()
   // receivers land in the first source's workspace
+  const app = useApp.getState()
   if (app.project && app.project.activeWorkspaceId !== first.workspaceId) app.switchWorkspace(first.workspaceId)
-  const text = message(sources, brief, req.note)
 
   let receivers: string[]
-  if (toIds?.length) {
-    receivers = toIds.filter((id) => !req.fromIds.includes(id))
+  if (takers.length) {
+    receivers = takers
     for (const id of receivers) {
       if (isLive(id)) sendToConsole(id, text)
       else useApp.getState().updateNodeData(id, { pendingPrompt: text })

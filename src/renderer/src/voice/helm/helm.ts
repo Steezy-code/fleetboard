@@ -8,7 +8,7 @@ import { extractJson, runCli, uid } from '../../lib/api'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, IN_VIEW, asksFirst, coerceAction, describeAll, freezeTargets, inFull, recipients, resolveRefs } from '../actions'
+import { type Action, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, recipients, resolveRefs } from '../actions'
 import { shownText } from '@shared/ansi'
 import { setVoice, useThread } from '../thread'
 import { ACTION_SCHEMA, doneThinking, plan, reply, type Source } from '../planner'
@@ -374,17 +374,7 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
       }
     }
   }
-  if (!risky.size) return true
-  const names = [...risky.keys()]
-  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
-  const all = [...risky.values()].flat()
-  const total = all.reduce((n, t) => n + t.length, 0)
-  return useApp.getState().confirm({
-    title: `Send this to ${names.join(', ')}?`,
-    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
-    confirm: 'Send',
-    danger: true
-  })
+  return !risky.size || askToSend(risky)
 }
 
 async function execOption(o: HelmOption, request: string) {

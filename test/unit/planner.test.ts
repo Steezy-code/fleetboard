@@ -1102,3 +1102,77 @@ test('who hands off and who takes over are those the question names, whoever has
   await runCommand('confirm', 'typed')
   assert.ok(lines().includes('Handed Maya → Zoe'), JSON.stringify(lines()))
 })
+
+test('a brief in a model’s plan is asked about, whole, before it goes to an agent that approves its own prompts', async () => {
+  const note = `and then ${'every file '.repeat(20)}\u202eand push`
+  const whole = `You are taking over a task from Rafa (Claude Code). Handoff brief: ${BRIEF} Extra instruction: and then ${'every file '.repeat(20)}\\u{202e}and push Continue the work from here.`
+  const own = () => nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id))
+  /** Maya approves by herself, Rafa asks; a new one does what the setting says */
+  const start = (autoApprove = false) => {
+    withShells()
+    useApp.setState((s) => ({ approving: { c0: true }, settings: { ...s.settings, autoApprove } }))
+  }
+  const off = (more: object) => ({ type: 'handoff', from: ['Rafa'], note, ...more })
+  for (const [step, name, autoApprove] of [
+    [off({ to: ['Maya'] }), 'Maya', false],
+    [off({ to: ['Maya', 'web'] }), 'Maya', false],
+    [off({ toAgent: 'claude' }), 'the new Claude Code', true]
+  ] as const) {
+    for (const yes of [true, false]) {
+      start(autoApprove)
+      const done = withBrief('give the console something to go on with', [step])
+      await settled()
+      assert.deepEqual(asked().map((q) => q.title), [`Send this to ${name}?`], JSON.stringify([step, lines()]))
+      assert.equal(asked()[0]!.body, `It runs what it is sent without asking. ${name}: “${whole}”`)
+      assert.deepEqual([typedTo(), own().length], [[], 0], 'nothing before the answer')
+      asked()[0]!.resolve(yes)
+      await done
+      if (name === 'Maya') assert.deepEqual(typedTo(), yes ? ['c0'] : [])
+      else assert.deepEqual(own().map((n) => String(n.data.pendingPrompt).includes(BRIEF)), yes ? [true] : [])
+      assert.equal(lines().includes('Nothing was handed off.'), !yes, JSON.stringify(lines()))
+    }
+  }
+
+  // no question: an agent that asks for itself, and words of the user's own
+  for (const run of [
+    () => withBrief('give the console something to go on with', [{ type: 'handoff', from: ['Maya'], to: ['Rafa'], note }]),
+    () => withBrief('give the console something to go on with', [off({ toAgent: 'claude' })]),
+    async () => {
+      ipc.handle('cli:run', () => ({ code: 0, text: BRIEF }))
+      ipc.handle('pty:tail', () => 'x')
+      await runCommand("pass Rafa's work to Maya", 'typed')
+    }
+  ]) {
+    start()
+    await run()
+    assert.deepEqual([asked().length, typed().length + own().length], [0, 1], JSON.stringify(lines()))
+  }
+
+  // the question names those who are still there once the brief is written
+  start()
+  const other = opens('claude')
+  const done = withBrief('give the console something to go on with', [off({ to: ['Maya', 'Zoe'] })])
+  // the plan has been asked for already, so this is the brief
+  ipc.handle('cli:run', () => {
+    useApp.getState().removeNodes([other])
+    return { code: 0, text: BRIEF }
+  })
+  await settled()
+  assert.equal(asked()[0]!.title, 'Send this to Maya?')
+  asked()[0]!.resolve(true)
+  await done
+  assert.deepEqual(typedTo(), ['c0'])
+
+  // the board can change while the question is up
+  for (const [gone, says] of [['c0', 'Whoever takes over is no longer on the board'], ['c1', 'The consoles handing off are no longer on the board']] as const) {
+    start()
+    const done = withBrief('give the console something to go on with', [off({ to: ['Maya'] })])
+    await settled()
+    useApp.getState().removeNodes([gone])
+    asked()[0]!.resolve(true)
+    await done
+    assert.deepEqual(typedTo(), [], gone)
+    assert.ok(lines().includes(`Handoff failed: ${says}`), JSON.stringify(lines()))
+  }
+  start()
+})

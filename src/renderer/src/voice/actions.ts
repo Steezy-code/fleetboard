@@ -23,6 +23,7 @@ import { dayKey } from '@shared/time'
  * `at` is who a step is for (of a handoff, whose work it is; `takes` is who gets it) and `starts` the consoles it
  * starts, all as read when the plan was made (freezeTargets).
  * `spoken`: said aloud, so in a shell the Enter is left to the user, as a word misheard would run.
+ * `byModel`: a model made the plan, so the brief of its handoff is asked about before an agent acts on it by itself.
  */
 export type Action =
   | { type: 'spawn'; agent: string; count: number; team?: string; role?: Role | string; prompt?: string; starts?: string[] }
@@ -36,7 +37,7 @@ export type Action =
   | { type: 'deleteTeam'; team: string; id?: string; at?: string[] }
   | { type: 'wire'; from: string; to: string }
   | { type: 'orchestrator' }
-  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; takes?: string[]; starts?: string[] }
+  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; takes?: string[]; starts?: string[]; byModel?: boolean }
   | { type: 'openPanel'; name: string }
   | { type: 'focus'; target: string; at?: string[] }
   | { type: 'zoom'; mode: 'in' | 'out' | 'fit' }
@@ -501,10 +502,24 @@ export function panelFor(word: string): { name: string; drawer?: boolean } | nul
 // ---------------------------------------------------------------- describe / safety
 
 /** About as much of a text as its question shows at once in the smallest window. */
-export const IN_VIEW = 600
+const IN_VIEW = 600
 
 /** A text that is acted on without anyone reading it in between: all of it, its length first where it does not fit at once. */
-export const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
+const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
+
+/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves. */
+export function askToSend(risky: Map<string, string[]>): Promise<boolean> {
+  const names = [...risky.keys()]
+  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
+  const all = [...risky.values()].flat()
+  const total = all.reduce((n, t) => n + t.length, 0)
+  return useApp.getState().confirm({
+    title: `Send this to ${names.join(', ')}?`,
+    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
+    confirm: 'Send',
+    danger: true
+  })
+}
 
 /** `full`: with all of the first message to an agent that approves its own prompts. */
 export function describe(a: Action, full = false): string {
@@ -843,13 +858,18 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       if (a.takes?.length && !toIds.length) return gone(a.to)
       if (!toAgentId && !toIds.length) return { ok: false, line: `I don't know who should take it.` }
       if (toAgentId && !installed(toAgentId)) return { ok: false, line: `${agentLabel(toAgentId)} isn't installed.` }
+      const ask = async (text: string) => {
+        const names = toIds.length ? there(toIds).filter((id) => !isShell(id) && autoApproves(id)).map(nameOf) : useApp.getState().settings.autoApprove ? [`the new ${agentLabel(toAgentId ?? '')}`] : []
+        return !names.length || askToSend(new Map(names.map((name) => [name, [shownText(text)]])))
+      }
       try {
-        const ids = await handoff({ fromIds, toAgentId: toAgentId ?? undefined, toIds: toIds.length ? toIds : undefined, note: a.note })
+        const ids = await handoff({ fromIds, toAgentId: toAgentId ?? undefined, toIds: toIds.length ? toIds : undefined, note: a.note, ask: a.byModel ? ask : undefined })
+        if (!ids.length) return { ok: false, line: 'Nothing was handed off.' }
         touch(ids)
         if (!toIds.length && ids[0]) made?.set(a.starts?.[0] ?? '', ids[0])
         const shells = toIds.filter(isShell)
         const note = shells.length ? `Left out ${namesOf(shells)}: a terminal cannot take over work.` : ''
-        return { ok: true, line: `Handed ${namesOf(fromIds)} → ${ids.length ? namesOf(ids) : toAgentId ? agentLabel(toAgentId) : namesOf(toIds)}${note && `. ${note}`}`, note }
+        return { ok: true, line: `Handed ${namesOf(fromIds)} → ${namesOf(ids)}${note && `. ${note}`}`, note }
       } catch (e: any) {
         return { ok: false, line: `Handoff failed: ${e?.message ?? e}` }
       }

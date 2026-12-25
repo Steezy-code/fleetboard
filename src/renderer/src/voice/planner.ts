@@ -715,7 +715,7 @@ export async function plan(said: Action[], sayText: string, userText: string, fr
     return
   }
   // what is asked about is what runs, whatever comes to the board or leaves it meanwhile
-  const actions = freezeTargets(said)
+  const actions = freezeTargets(said).map((a) => (fromPlanner && a.type === 'handoff' ? { ...a, byModel: true } : a))
   const steps = describeAll(actions)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
   // a model's words, which nobody has read yet
