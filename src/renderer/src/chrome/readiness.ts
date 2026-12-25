@@ -36,40 +36,30 @@ export function readinessOf(def: AgentDef, found: AgentAvailability | undefined,
   return { state: 'ready', detail: [signIn?.account, version].filter(Boolean).join(' · ') || 'Installed' }
 }
 
-/** What is between an empty board and a first goal. */
+/** What keeps the agent that the bar starts from starting. */
 export type Trouble =
-  /** none of the main agents is installed; `agent` is the one to install */
   | { kind: 'missing'; agent: AgentDef }
   | { kind: 'broken'; agent: AgentDef; why: string }
-  /** the one the bar starts is not installed, and `instead` is */
+  /** not installed, and `instead`, which teams are built for, works */
   | { kind: 'other'; agent: AgentDef; instead: AgentDef }
 
-const def = (id: string) => agentById(id)!
 const runs = (a: AgentAvailability | undefined) => !!a?.path && !a.problem
-
-/** Whether the bar can start its agent, as far as the app knows: it may still look, and it does not look for one of the user's own. */
-export function barStarts(agents: AgentAvailability[], bar: string): boolean {
-  const own = agents.find((a) => a.id === bar)
-  return !own || runs(own)
-}
 
 /** `agents`: what agent detection said, empty while it has not. `bar`: the agent that the command bar starts. */
 export function agentTrouble(agents: AgentAvailability[], bar: string): Trouble | null {
   // an agent of the user's own (customAgents) is not among those that are looked for
-  if (!agents.some((a) => a.id === bar)) return null
-  const main = [bar, ...MAIN_AGENTS].flatMap((id) => agents.find((a) => a.id === id) ?? [])
-  const broken = main.find((a) => a.path && a.problem)
-  const working = main.find(runs)
-  if (broken && (broken.id === bar || !working || working.id === bar)) return { kind: 'broken', agent: def(broken.id), why: broken.problem! }
-  if (!working) return { kind: 'missing', agent: def('claude') }
-  return working.id === bar ? null : { kind: 'other', agent: def(bar), instead: def(working.id) }
+  const own = agents.find((a) => a.id === bar)
+  if (!own || runs(own)) return null
+  const agent = agentById(bar)!
+  if (own.path) return { kind: 'broken', agent, why: own.problem! }
+  const instead = MAIN_AGENTS.find((id) => runs(agents.find((a) => a.id === id)))
+  return instead ? { kind: 'other', agent, instead: agentById(instead)! } : { kind: 'missing', agent }
 }
 
 /** What "Check again" found. */
 export function foundLine(agents: AgentAvailability[], bar: string): string {
   const t = agentTrouble(agents, bar)
   if (t?.kind === 'broken') return `Found ${t.agent.name}, but it does not run.`
-  if (t?.kind === 'missing') return 'Still none found. If you have just installed one, restart Fleetboard: it reads your PATH only when it starts.'
-  const names = [...new Set([bar, ...MAIN_AGENTS])].filter((id) => runs(agents.find((a) => a.id === id))).map((id) => def(id).name)
-  return `Found ${new Intl.ListFormat('en').format(names)}.`
+  if (t?.kind === 'missing') return `${t.agent.name} is still not found. If you have just installed it, restart Fleetboard: it reads your PATH only when it starts.`
+  return `Found ${(t?.instead ?? agentById(bar))?.name ?? bar}.`
 }

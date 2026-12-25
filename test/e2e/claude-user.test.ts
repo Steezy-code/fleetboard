@@ -154,7 +154,7 @@ test('with nothing selected, Claude Code’s own command says what it needs; Shi
   await app.waitFor(async () => (await to()) === 'New Claude Code', { label: 'nothing selected' })
   const n = prompts().length
   await bar('/compact')
-  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('Select the console to run /compact in')), { label: 'the toast' })
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('Select the agent to run /compact in')), { label: 'the toast' })
   assert.equal(prompts().length, n)
   await press(BAR, 'Tab', { shiftKey: true })
   await app.waitFor(async () => (await to()) === 'Team', { label: 'Team' })

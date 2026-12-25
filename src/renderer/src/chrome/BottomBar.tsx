@@ -41,8 +41,8 @@ export function BottomBar() {
   const picked = useApp((s) => consoleNodes().some((n) => s.selection.includes(n.id)))
   const running = useApp((s) => consoleNodes().some((n) => s.live[n.id] && s.statuses[n.id] !== 'paused'))
   const paused = useApp((s) => consoleNodes().some((n) => s.statuses[n.id] === 'paused'))
-  // an empty board offers these goals and the help itself, and on one that was never used the chips are
-  // eight more things to choose from before the first: they come with the first tile, and then stay
+  // An empty board offers these goals and the help itself. The chips are eight more things to choose from before
+  // the first, so they are away while no workspace of the project has a tile, also when the last one was closed.
   const empty = useWs(isEmpty)
   const unused = useApp((s) => !!s.project?.workspaces.every(isEmpty))
   return (

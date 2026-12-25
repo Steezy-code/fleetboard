@@ -8,7 +8,7 @@ import { nameOf, runAction, selectedConsoles } from './actions'
 import { onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
-// Who the bar talks to. As in Claude Code, what you type goes to Claude: the console that is selected,
+// Who the bar talks to. As in Claude Code, what you type goes to Claude: the agent whose console is selected,
 // or a new one. Switched to Team it goes to Oracle and the Lead (planner.ts), as speech always does.
 
 /** `once`: what is in the bar now was written for a team (a drafted goal), whatever the setting says. */
@@ -25,12 +25,23 @@ export function switchBar() {
   void useApp.getState().setSettings({ barTo: team ? 'claude' : 'team' })
 }
 
-/** The one console that is selected or fills the screen; null when a new one would be started. */
-export function barConsole(): string | null {
-  const focused = useApp.getState().focusedNode
-  if (focused && allConsoles().some((c) => c.id === focused)) return focused
+/** The one console that is selected or fills the screen. */
+function oneConsole() {
+  const all = allConsoles()
+  const focused = all.find((c) => c.id === useApp.getState().focusedNode)
+  if (focused) return focused
   const [id, ...more] = selectedConsoles()
-  return id && !more.length ? id : null
+  return more.length ? undefined : all.find((c) => c.id === id)
+}
+
+/**
+ * The console the bar talks to; null when a new one would be started. Only an agent's: a shell runs what it is
+ * sent, and what is sent here can be a goal with the repository's own words. What is a shell is as in main/pty.ts.
+ */
+export function barConsole(): string | null {
+  const c = oneConsole()
+  if (!c || c.data.command || c.data.agentId === 'shell') return null
+  return agentById(c.data.agentId, useApp.getState().settings.customAgents) ? c.id : null
 }
 
 /** Put text in the bar, for the user to change and send. */
@@ -72,7 +83,7 @@ export function runSlash(text: string): boolean {
   const app = useApp.getState()
   const id = barConsole()
   if (s.by === 'cli') {
-    if (!id) app.toast(`Select the console to run /${s.name} in.`, 'warn')
+    if (!id) app.toast(`Select the agent to run /${s.name} in.`, 'warn')
     else {
       void tellClaude(text)
       // many of them answer with a menu in the terminal
@@ -84,7 +95,7 @@ export function runSlash(text: string): boolean {
   const run: Record<string, () => void> = {
     new: () => startOne(s.rest, true),
     resume: () => app.openPanel('sessions', s.rest ? { find: s.rest } : undefined),
-    diff: () => app.openDrawer('git', { path: allConsoles().find((c) => c.id === id)?.data.cwd ?? app.project?.path }),
+    diff: () => app.openDrawer('git', { path: oneConsole()?.data.cwd ?? app.project?.path }),
     usage: () => app.openDrawer('usage', {}),
     memory: () => app.openPanel('memory'),
     skills: () => app.openPanel('skills'),

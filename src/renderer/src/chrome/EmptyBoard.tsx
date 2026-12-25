@@ -3,7 +3,7 @@ import { CircleAlert, RefreshCw } from 'lucide-react'
 import type { SessionSummary, Workspace } from '@shared/types'
 import { readOnlyAgent } from '@shared/agents'
 import { errorText, request } from '../lib/api'
-import { allConsoles, useApp } from '../state/store'
+import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentLabel, sendToConsole } from '../engine/consoles'
 import { draftInBar, startOne } from '../voice/bar'
 import { askHelm, showHelm, useHelm } from '../voice/helm/helm'
@@ -11,7 +11,7 @@ import { useThread } from '../voice/thread'
 import { sameFolder } from '../workbench/paths'
 import { useGoalIdeas } from './goalIdeas'
 import { Hint } from './Home'
-import { agentTrouble, barStarts, foundLine, type Trouble } from './readiness'
+import { agentTrouble, foundLine, type Trouble } from './readiness'
 
 export const isEmpty = (ws: Workspace) => !ws.nodes.length && !ws.groups.length && !ws.ink.length
 
@@ -32,8 +32,11 @@ export async function whatCanThisDo() {
     if (res && here()) showHelm({ ...res, auto: null }, QUESTION, 'typed')
   } catch (e) {
     if (!here()) return
-    app.toast(`Oracle could not answer (${errorText(e)}), so here is the help.`, 'warn')
-    app.openPanel('help')
+    // by now the user may be at work on the board: then the help stays out of the way
+    const ws = activeWs()
+    const help = !!ws && isEmpty(ws)
+    app.toast(`Oracle could not answer (${errorText(e)})${help ? ', so here is the help' : ''}.`, 'warn')
+    if (help) app.openPanel('help')
   }
 }
 
@@ -47,7 +50,9 @@ export function openTerminal(install?: string) {
     if (!gone && (!status || status === 'starting' || status === 'working')) return
     stop()
     if (gone || status !== 'idle') return
-    // behind words of the user's own it would be one line with them
+    // Behind words of the user's own it would be one line with them.
+    // ponytail: a key in the few milliseconds between this answer and the line still stands before it. Nothing
+    // runs without the user's Enter; main would have to look and type in one go to close that.
     request('pty:info', id).then((info) => info && !info.typed && sendToConsole(id, install, false), () => {})
   })
 }
@@ -55,8 +60,8 @@ export function openTerminal(install?: string) {
 /**
  * An empty board offers three things: up to three rows (the last conversation had in this folder, then goals
  * taken from the repo for the bar), a conversation with the agent that the bar starts, and an answer to "What
- * can this do?". While an agent is missing or does not run, a card says so; where it is the one that the bar
- * starts, the second is a plain terminal to put that right in.
+ * can this do?". While that agent is missing or does not run, a card says so in place of the rows, which lead to
+ * it too, and the second is a plain terminal to put that right in.
  */
 export function EmptyBoard() {
   const app = useApp.getState()
@@ -81,7 +86,7 @@ export function EmptyBoard() {
         What do you want to <em>work on?</em>
       </div>
       {trouble && <AgentTrouble t={trouble} install={install} />}
-      {trouble?.kind !== 'missing' && (last || ideas.length > 0) && (
+      {!trouble && (last || ideas.length > 0) && (
         <div className="eb-ideas">
           {last && (
             // through Sessions, which says when it may still be open somewhere else, and has the others
@@ -100,8 +105,8 @@ export function EmptyBoard() {
         </div>
       )}
       <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
-        {!barStarts(agents, bar) ? (
-          <button className="btn" title={`A plain terminal in this folder${install ? ', with the install line typed for you to run' : ''}`} onClick={() => openTerminal(install)}>
+        {trouble ? (
+          <button className={install ? 'btn primary' : 'btn'} title={`A plain terminal in this folder${install ? ', with the install line typed for you to run' : ''}`} onClick={() => openTerminal(install)}>
             Open a terminal
           </button>
         ) : (
@@ -128,6 +133,8 @@ function AgentTrouble({ t, install }: { t: Trouble; install?: string }) {
       await useApp.getState().refreshAgents(true)
       const { agents, settings, toast } = useApp.getState()
       toast(foundLine(agents, settings.defaultAgent))
+    } catch (e) {
+      useApp.getState().toast(`Could not check again (${errorText(e)}).`, 'warn')
     } finally {
       setBusy(false)
     }
@@ -138,11 +145,18 @@ function AgentTrouble({ t, install }: { t: Trouble; install?: string }) {
       <div className={`ar-row eb-trouble ${t.kind}`}>
         <CircleAlert size={14} className="ar-icon" />
         <div className="grow" style={{ minWidth: 0 }}>
-          {t.kind === 'missing' && 'Claude Code is not installed, and neither is another agent that Fleetboard is built for.'}
+          {t.kind === 'missing' && `${name} is not installed.`}
           {t.kind === 'broken' && `${name} is installed, but it does not run: ${t.why.replace(/\.$/, '')}.`}
           {t.kind === 'other' && `The bar starts ${name}, which is not installed. ${t.instead.name} is installed.`}
           {install && (
-            <Hint text={t.kind === 'missing' ? 'Install it in a terminal, start it once to sign in, then check again:' : 'Installing it again often helps:'} command={install} />
+            <Hint
+              text={
+                t.kind === 'missing'
+                  ? `“Open a terminal” types this for you. Press Enter there, then start ${name} once and sign in if it asks:`
+                  : 'Installing it again often helps. “Open a terminal” types this for you. Press Enter there to run it:'
+              }
+              command={install}
+            />
           )}
         </div>
         {t.kind === 'other' ? (

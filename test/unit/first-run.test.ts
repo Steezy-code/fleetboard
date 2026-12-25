@@ -17,6 +17,7 @@ const { agentTrouble, foundLine, readinessOf } = await import('@/chrome/readines
 const { EmptyBoard, openTerminal, whatCanThisDo } = await import('@/chrome/EmptyBoard')
 const { useApp } = await import('@/state/store')
 const { useHelm } = await import('@/voice/helm/helm')
+const { barConsole, runSlash, tellClaude } = await import('@/voice/bar')
 
 // ---------------------------------------------------------------- readiness
 
@@ -48,54 +49,54 @@ const absent = (id: string) => ({ id, path: null })
 const works = (id: string) => ({ id, path: `/bin/${id}`, version: '1.0' })
 const broken = (id: string) => ({ id, path: `/bin/${id}`, version: null, problem: 'Error: no such module' })
 const says = (t: ReturnType<typeof agentTrouble>) => t && [t.kind, t.agent.id, ...(t.kind === 'other' ? [t.instead.id] : [])]
+const board = (nodes: object[]) =>
+  useApp.setState({ selection: [], project: { schema: 1, id: 'p', name: 'p', path: '/p', activeWorkspaceId: 'w', workspaces: [{ id: 'w', name: 'w', nodes, groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 } }], lastOpened: 0, extras: {} } as never })
+const tiles = () => useApp.getState().project!.workspaces[0]!.nodes
 
 test('empty board: nothing is said while the app still looks, or when the agent the bar starts works', () => {
   assert.equal(agentTrouble([], 'claude'), null)
   assert.equal(agentTrouble([works('claude'), absent('codex')], 'claude'), null)
+  assert.equal(agentTrouble([works('claude'), broken('codex')], 'claude'), null, 'a second one is the home screen’s to name')
   assert.equal(agentTrouble([{ id: 'claude', path: '/bin/claude', version: null }], 'claude'), null, 'no version in time is not broken')
   assert.equal(agentTrouble([absent('claude'), works('aider')], 'aider'), null, 'the one the user chose')
   assert.equal(agentTrouble([absent('claude'), works('codex')], 'my-own'), null, 'nobody looked for an agent of the user’s own')
 })
 
-test('empty board: none installed, one that does not run, and another one installed are told apart', () => {
+test('empty board: the agent the bar starts is missing, does not run, or is missing where another one works', () => {
   assert.deepEqual(says(agentTrouble([absent('claude'), absent('codex')], 'claude')), ['missing', 'claude'])
-  assert.deepEqual(says(agentTrouble([absent('claude'), works('aider')], 'claude')), ['missing', 'claude'], 'one that no team is built for does not count')
-  assert.deepEqual(says(agentTrouble([absent('claude'), absent('codex')], 'codex')), ['missing', 'claude'], 'the install line is Claude Code’s')
+  assert.deepEqual(says(agentTrouble([absent('claude'), absent('codex')], 'codex')), ['missing', 'codex'], 'with its own install line')
+  assert.deepEqual(says(agentTrouble([absent('claude'), works('aider')], 'claude')), ['missing', 'claude'], 'one that no team is built for is not offered in its place')
+  assert.deepEqual(says(agentTrouble([absent('claude'), broken('codex')], 'claude')), ['missing', 'claude'])
   assert.deepEqual(says(agentTrouble([broken('claude'), works('codex')], 'claude')), ['broken', 'claude'])
-  assert.deepEqual(says(agentTrouble([works('claude'), broken('gemini')], 'claude')), ['broken', 'gemini'])
-  assert.deepEqual(says(agentTrouble([broken('gemini'), broken('claude')], 'gemini')), ['broken', 'gemini'], 'the one the bar starts comes first')
-  assert.deepEqual(says(agentTrouble([absent('claude'), broken('codex')], 'claude')), ['broken', 'codex'])
+  assert.deepEqual(says(agentTrouble([broken('gemini'), broken('claude')], 'gemini')), ['broken', 'gemini'])
   assert.deepEqual(says(agentTrouble([absent('claude'), broken('gemini'), works('codex')], 'claude')), ['other', 'claude', 'codex'])
 })
 
-test('empty board: a terminal takes the place of Start only while the agent the bar starts does not run', () => {
+test('empty board: a terminal takes the place of Start while the agent the bar starts does not run, and is the main button where it has a line to type', () => {
   const button = (agents: object[], bar: string) => {
     // server rendering reads the store's initial state
     const s = useApp.getInitialState()
     Object.assign(s, { agents, settings: { ...s.settings, defaultAgent: bar } })
-    return /Open a terminal|Start [^<]+(?=<)/.exec(renderToStaticMarkup(createElement(EmptyBoard)))?.[0]
+    return /class="(btn[^"]*)"[^>]*>(Open a terminal|Start [^<]+)</.exec(renderToStaticMarkup(createElement(EmptyBoard)))?.slice(1).join(': ')
   }
-  assert.equal(button([], 'claude'), 'Start Claude Code', 'the app still looks')
-  assert.equal(button([works('claude'), absent('codex')], 'claude'), 'Start Claude Code')
-  assert.equal(button([works('claude'), broken('codex')], 'claude'), 'Start Claude Code', 'a second one that is broken only shows its card')
-  assert.equal(button([absent('claude'), absent('codex')], 'claude'), 'Open a terminal', 'none is installed')
-  assert.equal(button([absent('claude'), works('codex')], 'claude'), 'Open a terminal', 'another one is')
-  assert.equal(button([broken('claude'), works('codex')], 'claude'), 'Open a terminal')
-  assert.equal(button([absent('claude'), broken('codex')], 'claude'), 'Open a terminal', 'the card is about the second one, and the bar’s own is missing')
+  assert.equal(button([], 'claude'), 'btn primary: Start Claude Code', 'the app still looks')
+  assert.equal(button([works('claude'), broken('codex')], 'claude'), 'btn primary: Start Claude Code')
+  assert.equal(button([absent('claude'), broken('codex')], 'claude'), 'btn primary: Open a terminal')
+  assert.equal(button([broken('claude'), works('codex')], 'claude'), 'btn primary: Open a terminal')
+  assert.equal(button([absent('claude'), works('codex')], 'claude'), 'btn: Open a terminal', 'the card offers the other one, and no line')
+  assert.equal(button([absent('aider')], 'aider'), 'btn: Open a terminal', 'Fleetboard knows no install line for it')
 })
 
 test('the install line is typed in the new terminal once it waits, never behind the user’s own text, and nothing waits for a closed one', async (t) => {
   // the camera and the keyboard go to the new tile a moment later, and there is no page here
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const install = 'npm i -g a-cli'
-  const board = (nodes: object[]) =>
-    useApp.setState({ project: { schema: 1, id: 'p', name: 'p', path: '/p', activeWorkspaceId: 'w', workspaces: [{ id: 'w', name: 'w', nodes, groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 } }], lastOpened: 0, extras: {} } as never })
   const open = async (typed: boolean, close = false) => {
     ipc.reset()
     ipc.handle('pty:info', () => ({ typed }))
     board([])
     openTerminal(install)
-    const { id } = useApp.getState().project!.workspaces[0]!.nodes[0]!
+    const { id } = tiles()[0]!
     const now = (status: string) => useApp.setState((s) => ({ statuses: { ...s.statuses, [id]: status as never } }))
     now('starting')
     if (close) board([])
@@ -110,11 +111,39 @@ test('the install line is typed in the new terminal once it waits, never behind 
   assert.deepEqual(await open(false, true), { asked: 0, typed: [] })
 })
 
+test('the bar talks to agents only: with a terminal selected, what is typed there goes to a new one and never into the shell', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  ipc.reset()
+  board([])
+  openTerminal('npm i -g a-cli')
+  const shell = tiles()[0]!.id
+  const console_ = (id: string, data: object) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, data: { name: id, cwd: `/p/${id}`, ...data } })
+  board([...tiles(), console_('server', { agentId: 'claude', command: 'npm run dev' }), console_('gone', { agentId: 'removed-by-the-user' }), console_('maya', { agentId: 'claude' })])
+  const all = [shell, 'server', 'gone', 'maya']
+  useApp.setState({ live: Object.fromEntries(all.map((id) => [id, true])), statuses: Object.fromEntries(all.map((id) => [id, 'idle' as const])), toasts: [], drawer: null })
+  const to = (id: string, how: object) => (useApp.setState({ selection: [], focusedNode: null, ...how }), barConsole())
+  assert.deepEqual(all.map((id) => to(id, { selection: [id] })), [null, null, null, 'maya'], 'a shell, a command and an agent that is gone are all a shell to main')
+  assert.deepEqual(all.map((id) => to(id, { focusedNode: id })), [null, null, null, 'maya'])
+
+  useApp.setState({ selection: [shell], focusedNode: null })
+  await tellClaude('Write a README; npm publish')
+  const added = tiles().at(-1)!
+  assert.deepEqual([tiles().length, added.data.agentId, added.data.pendingPrompt], [5, useApp.getState().settings.defaultAgent, 'Write a README; npm publish'])
+  for (const line of ['/compact', '/my-skill && npm publish']) assert.equal(runSlash(line), true)
+  assert.deepEqual(useApp.getState().toasts.map((t) => t.text), ['Select the agent to run /compact in.', 'Select the agent to run /my-skill in.'])
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
+  // looking is not talking: /diff still shows the folder of the one that is selected
+  useApp.setState({ selection: ['server'] })
+  runSlash('/diff')
+  assert.deepEqual(useApp.getState().drawer, { name: 'git', props: { path: '/p/server' } })
+})
+
 test('Check again says what it found', () => {
-  assert.equal(foundLine([works('claude'), absent('codex'), works('gemini'), works('aider')], 'claude'), 'Found Claude Code and Gemini CLI.')
+  assert.equal(foundLine([works('claude'), absent('codex'), works('gemini'), works('aider')], 'claude'), 'Found Claude Code.')
   assert.equal(foundLine([absent('claude'), works('aider')], 'aider'), 'Found Aider.')
   assert.equal(foundLine([broken('claude'), works('codex')], 'claude'), 'Found Claude Code, but it does not run.')
-  assert.equal(foundLine([absent('claude')], 'claude'), 'Still none found. If you have just installed one, restart Fleetboard: it reads your PATH only when it starts.')
+  assert.equal(foundLine([absent('claude'), works('codex')], 'claude'), 'Found Codex.', 'which the card then offers')
+  assert.equal(foundLine([absent('codex')], 'codex'), 'Codex is still not found. If you have just installed it, restart Fleetboard: it reads your PATH only when it starts.')
 })
 
 // ---------------------------------------------------------------- What can this do?
@@ -149,6 +178,11 @@ test('What can this do? opens the help when the CLI cannot answer, and the quest
   const r = await ask([works('claude')], () => ({ code: 1, text: 'Not logged in' }))
   assert.deepEqual([r.asked, r.card, r.panel, r.toasts], [1, null, 'help', ['Oracle could not answer (Not logged in), so here is the help.']])
   assert.deepEqual(ipc.calls.filter((c) => c.channel.startsWith('fleet:start')), [])
+})
+
+test('What can this do? says why it has no answer, and leaves the help closed over a board that is in use by then', async () => {
+  const r = await ask([works('claude')], () => (useApp.getState().addNode({ type: 'note', data: { text: 'started' } }), { code: 1, text: 'Not logged in' }))
+  assert.deepEqual([r.asked, r.card, r.panel, r.toasts], [1, null, undefined, ['Oracle could not answer (Not logged in).']])
 })
 
 // ---------------------------------------------------------------- first goals
