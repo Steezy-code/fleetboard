@@ -86,7 +86,7 @@ Median of five runs, lowest to highest in brackets. Three were planned; p95 fram
 | 20 | 17.6 ms (16.1–19.7) | 28.8 ms (22.6–61.0) | 528 ms (520–652) | 19 MiB (14–24) | 4.8 ms (4.0–5.3) | 2.7 ms (2.5–3.1) | 0 (0–0) | 1694 ms (1631–1958) |
 | 50 | 28.4 ms (22.3–30.3) | 49.6 ms (32.6–54.2) | 570 ms (534–682) | 33 MiB (25–40) | 5.3 ms (4.5–7.5) | 3.2 ms (3.1–3.5) | 0 (0–0) | 1677 ms (1600–2048) |
 
-To reproduce: `npm run bench`, five times, and take the median of each figure.
+To reproduce: `npm run bench`, five times, and take the median of each figure. The start is the exception: on Windows the app under test no longer finds the installed agent CLIs, which it asked for their versions when the starts here and in the next section were measured, so the benchmark now times another start.
 
 Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles, which load the user's own PowerShell profile. The printing loop runs in a Windows PowerShell 5.1 nested in each of them, without a profile.
 
@@ -94,6 +94,89 @@ Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti
 - The window was on screen, as a user has it. Off screen (`FB_E2E_HEADLESS=1`) measured the same within the noise: p95 of 16.1 and 19.1 ms at 20 terminals and 21.9 and 24.4 ms at 50, against 17.7 and 21.8 ms and 23.0 and 22.3 ms on screen, in alternating runs.
 - No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
 - Echo response includes the pause the app leaves between typing a line and pressing Enter.
+
+### Phase 2 did not make the start or the frames measurably slower
+
+Five benchmark runs of each version in turn had the end of Phase 2 (c8f9711) at 19.1 ms p95 at 50 terminals, against 16.9 ms before it (da7b4a6), and its start about 100 ms later. More launches do not confirm it. Median and range of the launches; the difference is taken within a round, with a 95% bootstrap range over the rounds:
+
+| | Launches of each | Before | After | After minus before |
+|---|---:|---:|---:|---:|
+| Start to board | 24 | 1350 ms (1267–1782) | 1375 ms (1321–1693) | 10.5 ms (−8.5 to 47) |
+| The same, c8f9711 built a second time | 24 | | 1362 ms (1295–1518) | 6.5 ms (−15 to 47) |
+| p95 frame, 50 terminals | 12 | 17.3 ms (16.0–22.2) | 17.3 ms (16.2–30.9) | 0.0 ms (−0.8 to 3.9) |
+| The same, c8f9711 built a second time | 12 | | 17.0 ms (16.1–25.6) | −0.6 ms (−2.4 to −0.1) |
+
+- What was to count as slower was written down before the figures were read. What stays possible is a start up to 47 ms later and a p95 up to 3.9 ms longer.
+- The two builds of the same source differ from each other as much as from the version before, so the noise is larger than any difference seen. Five launches against five of one version came out 2.2 ms apart or more in 15% of random draws from these.
+- The plain medians of the start, not paired by round, are 25 ms apart (3 to 50). One small part of it was up in two series: the time until the window begins to load, by 6 to 15 ms. Its cause was not looked for.
+- All versions ran from one folder, their builds swapped in turn. In two folders the same source differed by 40 ms at the start.
+
+### Measured, not changed: where a frame's time goes
+
+Performance traces of c8f9711 with the benchmark's camera movement, three launches of each case, 8 s each. Milliseconds per frame: the mean over the frames of a launch, then the median of the launches, lowest to highest in brackets. The window's main thread and the GPU process work side by side, so their times do not add up to the frame.
+
+| | 50 printing, moving | 50 idle, moving | 50 printing, still | 20 printing, moving | 20 idle, moving |
+|---|---:|---:|---:|---:|---:|
+| **Frame** | 13.6 (12.7–17.0) | 14.0 (11.0–14.6) | 7.8 (7.7–8.1) | 8.7 (8.7–9.3) | 10.1 (8.8–11.3) |
+| **GPU process, main thread** | 13.4 (12.7–16.4) | 13.9 (11.0–14.6) | 7.8 (7.7–8.1) | 8.6 (8.6–9.2) | 10.1 (8.6–11.3) |
+| of it drawing the page's picture (raster) | 11.3 | 11.6 | 6.2 | 6.8 | 8.0 |
+| of it putting the window together | 1.9 | 2.1 | 1.4 | 1.7 | 1.9 |
+| **Window, main thread** | 11.3 (10.2–15.4) | 7.3 (5.8–7.7) | 5.5 (5.4–6.0) | 5.0 (4.9–5.1) | 4.2 (3.4–4.8) |
+| Script: React | 1.3 | 1.4 | 0.1 | 0.8 | 1.0 |
+| Script: xterm reading output | 0.5 | 0 | 0.3 | 0.2 | 0 |
+| Script: xterm drawing | 0.4 | 0 | 0.3 | 0.1 | 0 |
+| Script: other, mostly receiving output | 1.1 | 0.3 | 0.7 | 0.3 | 0.2 |
+| Style | 1.6 | 0.5 | 0.9 | 0.6 | 0.2 |
+| Layout | 0.7 | 0.1 | 0.4 | 0.3 | 0.1 |
+| Paint | 2.2 | 1.9 | 1.1 | 1.1 | 1.0 |
+| Layers and commit | 1.1 | 1.4 | 0.5 | 0.8 | 0.8 |
+| Not named by the trace | 2.2 | 1.6 | 1.3 | 0.9 | 0.9 |
+| **Window, compositor thread** | 1.4 | 1.5 | 1.0 | 1.1 | 1.3 |
+| Median frame | 12.5 | 13.8 | 7.4 | 8.4 | 9.2 |
+| p95 frame, traced | 22.0 (18.1–25.8) | 20.9 (16.3–21.5) | 10.7 (10.7–13.0) | 14.5 (12.6–14.9) | 17.1 (12.9–17.5) |
+| p95 frame, same launches, not traced | 19.9 (19.8–22.3) | 19.4 (16.7–20.2) | 9.6 (9.3–10.5) | 14.1 (11.9–15.3) | 12.6 (12.5–15.3) |
+
+- The GPU process sets the pace. Its main thread is busy for 96 to 100% of the time in all of these cases, nearly all of it processor time and not waiting. Each frame has 5 raster tasks with the camera moving and 4 with it still.
+- 20 against 50 terminals is the tiles and not their output: idle ones go from 10.1 to 14.0 ms, printing ones from 8.7 to 13.6. Printing adds 4 ms to the main thread at 50, but nothing to the mean frame, because the GPU process takes longer than that anyway.
+- The slowest 5% of the frames, with 50 printing, take 26 ms against 12.6 in the middle. The GPU process draws for 21 ms against 10.5. The main thread is busy for 25 ms against 10 and becomes a limit too: every part of it is larger, script (7.5 against 3.0), paint (4.5 against 1.9), style (3.7 against 1.4) and what the trace does not name (5.2 against 1.9) most of all. Idle, the main thread does little more (9.3 ms against 7.4), and the drawing takes 19 ms against 11.4.
+- About a fifth of the main thread's time has no name in the trace, most of it inside the frame's own update.
+
+**The largest cost is drawing the tiles' heads.** Below zoom 0.5 a tile shows only its head, stretched over the whole tile. The benchmark's camera stays between 0.3 and 0.5, so that is what it measures. Styles switched off in the page from outside, 50 printing, compared with the unchanged board in the same launch, 95% range over 7 or 8 launches:
+
+| Switched off | Mean frame | p95 frame |
+|---|---:|---:|
+| The whole head | −6.7 ms (−9.3 to −5.2) | −10.1 ms (−12.8 to −9.5) |
+| The head's gradient, with the plain colour in its place | −3.1 ms (−3.5 to −2.8) | −4.5 ms (−6.0 to −3.8) |
+| What is in the head: label, dot, status, buttons | −2.4 ms (−2.6 to −1.9) | −2.7 ms (−3.6 to −2.2) |
+| Rounded corners of the head alone | −0.3 ms (−0.7 to 0.3) | −0.5 ms (−1.2 to 0.6) |
+| Rounded corners of the whole tile and all in it | −3.4 ms (−5.5 to −2.8) | −4.9 ms (−9.4 to −4.3) |
+| The pulse of the status dot | 0.1 ms (−0.3 to 0.6) | 0.3 ms (−1.0 to 0.8) |
+| Nothing (the unchanged board a second time) | −0.3 ms (−1.7 to 0.3) | −0.3 ms (−2.5 to 0.7) |
+
+- The gradient runs from `--panel` to the same `--panel`. The plain colour would have saved about 3 ms of an 11.8 ms frame at 50 terminals, in all 8 launches between 2.0 and 5.2. That is about as large as the difference between two launches, and a later comparison between launches, 12 rounds, did not show it: −4.1 ms (−6.4 to 0.8). Above zoom 0.5 the head is a strip and the gain was not measured. It is not built, for that reason and because it does not look exactly the same. In all 21 pictures compared (three themes, four zooms, focus mode) some pixels differ: the gradient is dithered by one level, edges differ by up to 12 levels (the same style taken twice differed by up to 13 in some cases), and at zoom 1 the text of some heads is smoothed in grey with the gradient and in colour with the plain colour. It takes an enlarged picture to see it.
+- The rows overlap and do not add up. Shadows, the dots of the board, blurred panels and the terminals' text did not pass the rule set for them one by one.
+- **The benchmark never shows a terminal.** With the head over the whole tile its body has a height of 0. Zoomed to 0.8 to 1.0 instead, about 6 terminals can be read: a frame takes 10.7 ms (10.6–11.7), the GPU process 10.3 and the main thread 10.2, of which xterm's drawing 1.0, style 1.3 and layout 1.0. In the slowest 5% those three take 3.5, 3.1 and 3.1 ms of 20.
+- **Zooming out resized the real consoles, and no longer does.** The body's height of 0 made xterm fit itself to 1 row and the console behind it to 5, and zooming in again made both large again: 21 rows, 5, then 22 in a test with 6 consoles. So the program in every visible console was told of a new window size each time the zoom passed 0.5 and 0.62. Now a terminal whose box has no height is not fitted, and it gets its size when it can be read again. Until then a console opened while zoomed out has xterm's own 24 rows, and one that main starts by itself, a team's, has 30. Once a console runs and its tile can be read, the tile tells main its size, and main passes it on only if the program has another.
+- **The text of a terminal too small to read is not laid out.** The terminals now keep 21 rows when the board is zoomed out, where 38 of the 50 had 1 before, and xterm rewrites every row on each scroll although none of them is on show. With 49 of 50 printing and the camera moving, the p95 frame was longer than d823f58's in both measurements, of 12 rounds each: by 14.5 ms (7.1 to 18.7) on 20.4, and by 8.8 ms (4.9 to 12.8) on 18.8. That the rewriting of the rows is the cause was not isolated. So the rows of such a terminal now have `content-visibility: hidden`, as tiles off screen have. With that, compared with d823f58 in the 12 rounds of the second, 95% range of the difference within a round: mean frame +0.7 ms (−0.6 to 1.1) on 12.4, p95 frame +1.0 ms (−0.3 to 2.8). No difference was shown, but a small cost cannot be ruled out: both were up in 8 of the 12 rounds. Style is back where it was and layout below it. Script takes 0.8 ms a frame more (0.6 to 0.9), because xterm still writes the rows. The rule is on the rows and not on the whole body of the tile, because a console whose body is skipped loses the keyboard, or does not get it back from a dialog or another window. The load of the machine was under 30% before each launch.
+- All 50 consoles use xterm's DOM renderer. There is no canvas in the page and no WebGL or canvas addon in the app, so Chromium's limit on live WebGL contexts does not matter here.
+- Consoles that are off screen, or too small to read, still parse everything: about 30 pieces of output a second each, as many as the ones on show. xterm's own drawing does stop for them, but each scroll also refreshes the selection, and that rewrites every row whether xterm is paused or not: 307 rows a second for a skipped tile with 21 rows, against 697 for one on show with 22.
+- Machine load before these launches: 13–29% (up to 60% before one of the launches with styles switched off). Same machine as above, window off screen, Roblox Studio open. Tracing slows the page, so none of the traced figures belongs beside the benchmark's table.
+
+### Measured, not changed: idle consoles cost next to nothing
+
+The plan was to blur the terminal of a console that is not focused and has been quiet for ten minutes, unless 50 idle consoles take less than 2% of one core. That was read on the window's process only, which stays below it while none is focused, so the plan was dropped. Main is at up to 3.3 and 5.5% in the table. Percent of one core over 20 or 30 s, lowest and highest:
+
+| 50 idle consoles | Launches | Window | GPU process | Main |
+|---|---:|---:|---:|---:|
+| All 50 on screen, none focused | 2 | 0.02–0.05 | 0.07–0.13 | 0.4–3.3 |
+| All 50 on screen, one focused | 2 | 0.01–0.4 | 0.07–0.15 | 0.4–0.6 |
+| Zoom 1, about 6 on screen, none focused | 6 | 0.02–1.0 | 0.07–0.13 | 0.5–5.5 |
+| Zoom 1, one focused | 3 | 6.3–7.9 | 2.1–2.4 | 0.5–0.7 |
+
+- With all 50 on screen the zoom is 0.12, so no terminal is on show. That is why there are figures at zoom 1 too.
+- A console that is not focused has no blinking cursor, so there was nothing for the plan to stop. The one that is focused costs 6 to 8%: its cursor blinks twice a second, but as a CSS animation, for which the page works out 165 frames a second. With that animation switched off from outside it was 0.2% (one launch).
+- A console focused while zoomed out, and then left, kept the page at 165 frames a second after zooming in, at 4.3 to 6.0%, for as long as it was watched, up to three minutes, in 4 of 4 launches. In the two launches where it was looked at, two finished opacity transitions were still in the page's list of animations. Why they stay was not looked into.
+- Machine load 11–29%.
 
 ### Measured, not changed: the camera in the board's state
 

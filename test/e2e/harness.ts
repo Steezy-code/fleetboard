@@ -8,7 +8,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'node:test'
-import { removeTree } from '../../src/main/platform'
+import { findExecutable, pathExts, removeTree } from '../../src/main/platform'
+import { AGENTS } from '../../src/shared/agents'
 
 const require = createRequire(import.meta.url)
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -59,6 +60,49 @@ export interface Sandbox {
   bin: string
   log: string
   scenarioFile: string
+}
+
+/**
+ * A Windows PATH without the folders that hold an agent's program: the app looks for all of them at its start
+ * and runs `--version` of each it finds, and Freebuff, in a home that is new to it, downloads itself first.
+ * A folder that holds `keep` stays. What the app and its tests need besides must not go with them.
+ */
+export function pathWithoutAgents(from: string, keep?: string): string {
+  const ends = [...new Set(['.exe', '.cmd', '.bat', '.com', '.ps1', '', ...pathExts()])]
+  const filesOf = (bin: string) => ends.map((e) => bin + e)
+  const bins = AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL')
+  const agents = new Set(bins.flatMap(filesOf))
+  const kept: string[] = []
+  const left = new Map<string, string>()
+  for (const entry of from.split(';')) {
+    // Windows allows an entry in quotes
+    const dir = entry.replace(/"/g, '')
+    let files: string[] = []
+    try {
+      files = fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [] : [e.name.toLowerCase()]))
+    } catch {
+      /* not there, or not ours to list: looked at by name below */
+    }
+    const agent = files.find((f) => agents.has(f))
+    if (agent && !(keep && files.some((f) => filesOf(keep).includes(f)))) left.set(path.resolve(dir).toLowerCase(), agent)
+    else kept.push(entry)
+  }
+  const PATH = kept.join(';')
+  // Windows finds a program by its name also in a folder that it does not list
+  for (const bin of bins) {
+    const at = findExecutable(bin, { PATH })
+    if (at && !(keep && findExecutable(keep, { PATH: path.dirname(at) }))) throw new Error(`${at} would be started by the app under test: its folder is on the PATH and cannot be listed. Take it off the PATH for this run.`)
+  }
+  const real = (f: string) => fs.realpathSync.native(f)
+  for (const names of [['pwsh', 'powershell'], ['git'], ['node'], ['taskkill']]) {
+    // of node only the one that runs the tests will do, not another one further on
+    const find = (p: string) => names.map((n) => findExecutable(n, { PATH: p })).find((f) => f && (names[0] !== 'node' || real(f) === real(process.execPath)))
+    const was = find(from)
+    if (!was || find(PATH)) continue
+    const dir = path.dirname(was)
+    throw new Error(`${names[0] === 'node' ? 'The node that runs the tests' : path.basename(was)} is only in ${dir}, which the app under test is not given because ${left.get(dir.toLowerCase())} is there too. Put one of them in another folder on the PATH.`)
+  }
+  return PATH
 }
 
 /** End the app and everything it started (its process group; the process tree on Windows). */
@@ -289,8 +333,9 @@ export class App {
       ...(process.platform === 'win32' ? { USERPROFILE: sb.home } : {}),
       FLEETBOARD_HOME: sb.fbHome,
       SHELL: '/bin/bash',
-      // Windows keeps the system PATH (PowerShell, git, taskkill live there)
-      PATH: [sb.bin, path.dirname(process.execPath), ...(process.platform === 'win32' ? [process.env.PATH ?? process.env.Path ?? ''] : ['/usr/local/bin', '/usr/bin', '/bin'])].join(path.delimiter),
+      // Windows keeps the system PATH (PowerShell, git, taskkill live there), less the agents installed on the
+      // machine; a run with the real claude keeps the folder that one is in
+      PATH: [sb.bin, ...(process.platform === 'win32' ? [pathWithoutAgents([path.dirname(process.execPath), process.env.PATH ?? ''].join(';'), opts.realClaudeConfig && 'claude')] : [path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'])].join(path.delimiter),
       // the suite drives the built app through window.__fleetboard, which a packaged app withholds
       FLEETBOARD_DEVTOOLS: '1',
       FAKE_CLAUDE_LOG: sb.log,

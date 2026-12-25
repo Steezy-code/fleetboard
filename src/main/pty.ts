@@ -405,13 +405,17 @@ export class PtyManager {
 
   resize(id: string, cols: number, rows: number) {
     const s = this.sessions.get(id)
-    if (s && cols > 0 && rows > 0) {
-      try {
-        s.proc.resize(Math.max(20, cols | 0), Math.max(5, rows | 0))
-        s.screen.resize(Math.max(20, cols | 0), Math.max(5, rows | 0))
-      } catch {
-        /* process may be exiting */
-      }
+    if (!s || cols <= 0 || rows <= 0) return
+    const c = Math.max(20, cols | 0)
+    const r = Math.max(5, rows | 0)
+    // Told the size it has, a CLI draws itself anew all the same. The screen has the last one the process was
+    // given; node-pty's own is behind while a process starts on Windows.
+    if (c === s.screen.cols && r === s.screen.rows) return
+    try {
+      s.proc.resize(c, r)
+      s.screen.resize(c, r)
+    } catch {
+      /* process may be exiting */
     }
   }
 
