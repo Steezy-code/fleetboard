@@ -154,6 +154,7 @@ test('a call that only looks costs no second one, and runs no hook either', asyn
     ['rev-list', '--count', 'HEAD..side'],
     ['merge-base', 'side', 'HEAD'],
     ['ls-files', '-v', '-z'],
+    ['ls-tree', '-r', '-z', 'HEAD'],
     ['log', '--format=%s', 'HEAD..side'],
     ['symbolic-ref', '-q', '--short', 'HEAD'],
     ['branch', '--show-current'],

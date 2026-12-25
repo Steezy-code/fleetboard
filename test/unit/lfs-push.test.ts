@@ -39,8 +39,6 @@ const skip = (() => {
   }
 })()
 
-const [major, minor] = g(ALL, '--version').match(/\d+/g)!.map(Number) as [number, number]
-const old = skip || (major < 2 || (major === 2 && minor < 45) ? 'this git cannot be told not to fetch' : false)
 
 /** what the user is told meanwhile, and what the app starts, in the order it comes */
 let calls: { what: string; cwd?: string; args?: string[]; env?: Record<string, string> }[] = []
@@ -325,11 +323,19 @@ test('a repository without LFS costs only the look, and one that git cannot look
   for (const cwd of [made, inside]) {
     calls = []
     assert.equal(await uploadLfs(cwd, base, say), '')
-    assert.deepEqual(whats(), ['git config', 'git grep'])
+    assert.deepEqual(whats(), ['git ls-tree', 'git rev-list', 'git config', 'git cat-file'])
   }
   calls = []
   assert.match(await uploadLfs(made, 'f'.repeat(40), say), /^Nothing was pushed: .* could not be checked \(fatal: .+\)\.$/)
-  assert.deepEqual(whats(), ['git config', 'git grep'])
+  assert.deepEqual(whats(), ['git ls-tree'])
+  // and what stopped git is said, and not what it warned of before that
+  const real = childProcess.execFile as unknown as Start
+  for (const fails of ['ls-tree', 'rev-list', 'cat-file']) {
+    childProcess.execFile = ((file: string, args: string[], opts: Record<string, any>, done: Done) =>
+      args.includes(fails) ? setImmediate(done, Object.assign(new Error('failed'), { code: 128 }), '', 'warning: a remark\nfatal: the reason\n') : real(file, args, opts, done)) as never
+    syncBuiltinESMExports()
+    assert.match(await uploadLfs(made, lfs, say), /^Nothing was pushed: .* could not be checked \(fatal: the reason\)\.$/, fails)
+  }
 })
 
 test('attributes in another folder than the one git runs in count too', { skip }, async (t) => {
@@ -392,12 +398,49 @@ test('nor where git cannot say what settings the commit has', { skip }, async (t
   }
 })
 
-test('the look for LFS files fetches nothing', { skip: old }, async () => {
+// with a git before 2.45, which does not know GIT_NO_LAZY_FETCH, and one from 2.55 on, whose grep in a commit fetches what is
+// not here before it looks, and ends where it may not
+test('the look for LFS files fetches nothing, with any git, and reads those that are here', { skip }, async (t) => {
+  const { d: from, remote } = repo()
+  g(from, 'push', '-q', 'origin', `${lfs}:refs/heads/work`)
   const d = path.join(ALL, 'partial')
-  g(ALL, 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${url(made)}`, d)
-  const config = path.join(d, '.git', 'config')
-  fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(url(made), url(`${made}-away`)))
-  assert.equal(await uploadLfs(d, 'HEAD', say), '')
+  g(ALL, 'clone', '-q', '--no-checkout', '--filter=blob:none', '-b', 'work', `file://${remote.replaceAll('\\', '/')}`, d)
+  const lacks = () => g(d, 'rev-list', '--objects', '--missing=print', '--no-object-names', 'HEAD').match(/^\?/gm)?.length
+  started(t, uploaded)
+  const real = childProcess.execFile as unknown as Start
+  childProcess.execFile = ((file: string, args: string[], opts: Record<string, any>, done: Done) => {
+    if (args.includes('grep')) return setImmediate(done, Object.assign(new Error('failed'), { code: 128 }), '', 'warning: lazy fetching disabled; some objects may not be available\nfatal: could not fetch it from promisor remote\n')
+    return real(file, args, { ...opts, env: { ...opts.env, GIT_NO_LAZY_FETCH: '0' } }, done)
+  }) as never
+  syncBuiltinESMExports()
+  assert.equal(lacks(), 2)
+  assert.equal(await uploadLfs(d, lfs, say), '')
+  assert.deepEqual([lacks(), whats(/lfs/)], [2, []])
+  // git fetches this one as it is asked for
+  g(d, 'cat-file', 'blob', `${lfs}:art/.gitattributes`)
+  assert.equal(await uploadLfs(d, lfs, say), '')
+  assert.deepEqual([lacks(), whats(/git-lfs/)], [1, ['git-lfs look', 'git-lfs push']])
+})
+
+test('attributes count whatever their folder is called, and where another file has the same text', { skip }, async (t) => {
+  const { d } = repo()
+  const make = (args: string[], input: string) => execFileSync('git', args, { cwd: d, encoding: 'utf8', input }).trim()
+  const blob = g(d, 'rev-parse', `${lfs}:art/.gitattributes`)
+  const folder = make(['mktree', '-z'], `100644 blob ${blob}\t.gitattributes\0`)
+  // no such name can be on a disk with Windows
+  const top = make(['mktree', '-z'], [`100644 blob ${blob}\ta copy`, `040000 tree ${folder}\tz\n"ü" .`, ''].join('\0'))
+  const first = g(d, 'commit-tree', '-m', 'one', top)
+  started(t, uploaded)
+  // in the second commit no attributes have changed
+  for (const commit of [first, g(d, 'commit-tree', '-m', 'two', '-p', first, top)]) {
+    calls = []
+    assert.equal(await uploadLfs(d, commit, say), '')
+    assert.deepEqual(whats(/git-lfs/), ['git-lfs look', 'git-lfs push'])
+  }
+  // and only a file that git reads as attributes is one
+  calls = []
+  assert.equal(await uploadLfs(d, g(d, 'commit-tree', '-m', 'none', make(['mktree', '-z'], `100644 blob ${blob}\tx.gitattributes\0`)), say), '')
+  assert.deepEqual(whats(), ['git ls-tree'])
 })
 
 test('a lock that keeps the push back is named with its file and who has it', { skip }, async (t) => {
