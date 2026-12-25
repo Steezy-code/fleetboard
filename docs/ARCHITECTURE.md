@@ -96,6 +96,8 @@ src/shared/ci.ts, time.ts, seq.ts, themes.ts  failing CI conclusions, the local 
 src/preload/index.ts     window.fb = { invoke, send, on, pathForFile }
 src/renderer/src/
   lib/api.ts             invoke(), on(), errorText(), uid(), runCli(), extractJson(), fileUrl()
+  lib/health.ts          whether Fleetboard itself is slow (long frames, slow saves), for the top bar's chip
+  lib/quit.ts            the window is being closed: what the user is asked, once, and the last save
   lib/journal.ts         journal(kind, text, detail): a Night-log line for anything done unattended
                          (main/journal.ts writes it)
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
@@ -194,7 +196,8 @@ src/renderer/src/
   tracker. Each mark is named `<expected status>: <what is on screen>`. `node test/tools/replay.mjs file.cast`
   prints the screen at each mark. To cover a new CLI or screen, record it and add marks.
 - `npm run test:e2e`: builds the app and drives it under Xvfb over the DevTools protocol (test/e2e/harness.ts),
-  each run with its own `FLEETBOARD_HOME`, home folder and PATH. `claude` there is a scripted fake
+  each run with its own `FLEETBOARD_HOME`, home folder and PATH (on Windows the PATH you have, less every folder
+  that holds an agent CLI, so that the app does not start the ones installed). `claude` there is a scripted fake
   (test/fake-agent/claude.mjs): a Claude-like TUI that runs the real hook commands, speaks MCP to the fleet
   server and follows a JSON scenario, so Teams run end to end without tokens. `E2E_SHOTS=dir` saves screenshots.
 - test/e2e/real: the same flows with the real CLIs, run by hand. Claude Code: `FLEETBOARD_REAL_CLAUDE_CONFIG`
@@ -223,9 +226,9 @@ src/renderer/src/
 - CI (.github/workflows/ci.yml) runs typecheck (twice: `tsconfig.json` and `tsconfig.strict.json`),
   the linter, two `npm audit` passes, unit and end-to-end tests on Linux, and typecheck, unit tests,
   a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts,
-  solo-sessions.test.ts, claude-user.test.ts) on Windows. It runs on a pull request and on a push to master —
-  a branch with a pull request open would otherwise run all of it twice. The Windows installer is
-  built on master as a packaging check and not kept: release.yml builds the shipped one from a
-  vX.Y.Z tag on master, after the tests pass.
+  solo-sessions.test.ts, claude-user.test.ts, editor-conflict.test.ts, product-hardening.test.ts) on Windows.
+  It runs on a pull request and on a push to master — a branch with a pull request open would otherwise
+  run all of it twice. The Windows installer is built on master as a packaging check and not kept:
+  release.yml builds the shipped one from a vX.Y.Z tag on master, after the tests pass.
 - `FB_E2E_HEADLESS=1` skips Xvfb entirely (`--ozone-platform=headless`), which is how to run the e2e
   suite on a machine without it.

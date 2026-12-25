@@ -344,44 +344,105 @@ function ruleKill(t: string): LocalPlan | null {
   return { actions: [{ type: 'kill', targets: refs }], say: '' }
 }
 
+/** the consoles, groups and agent kinds a message can be told to, in the words of a command */
+const addressees = () => [
+  'everyone', 'everybody', 'all agents', 'all consoles', 'all of them', 'all of you', 'the team', 'all', 'them', 'those', 'these',
+  ...allConsoles().map((c) => c.data.name.toLowerCase()),
+  ...(activeWs()?.groups ?? []).flatMap((g) => [`the ${g.name.toLowerCase()} group`, `the ${g.name.toLowerCase()} team`, `the ${g.name.toLowerCase()}`, g.name.toLowerCase()]),
+  ...AGENTS.flatMap((a) => [`the ${a.id} agents`, `the ${a.id} consoles`, `all ${a.id}`, a.id])
+]
+
+const targetsOf = (who: string) => (/^(everyone|everybody|all agents|all consoles|all of them|all of you|the team|all)$/.test(who) ? ['all'] : splitList(who))
+
+/**
+ * Who "tell …" is said to, and what. Every word of an address is part of a name or joins two of them, so a "to", a
+ * comma or a colon ends it only when nothing else is before it: in "maya a to do list" the "to" is the message's.
+ * Null when it is not certain who is meant: the wrong agent must not get a message, nor only one of two.
+ * ponytail: after "tell maya," one name that nothing ends is read as the message ("rafa run the tests"), as it is in
+ * "rafa is waiting for you". Only knowing the verbs would tell the two apart. Two names are left to the planner.
+ */
+function splitAddress(rest: string, verb: string): { who: string; body: string } | null {
+  // the longest first: "maya 2" is not Maya
+  const known = addressees().toSorted((a, b) => b.length - a.length)
+  const seen = new Map<string, string>()
+  /** 'exact' for what is somebody's name, 'near' for what is understood as one, '' for anything else */
+  const read = (n: string): string => {
+    const before = seen.get(n)
+    if (before !== undefined) return before
+    const ids = String(resolveRef(n))
+    const words = strip(n).split(' ')
+    // a word that is in no name: "maya a", "maya -". One wrong letter in a name is not one: dictation gets names wrong
+    const stray = words.some((w, i) => !norm(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
+    const exact = known.includes(n) || known.includes(`the ${n}`) || (n.split(' ').every(norm) && known.some((k) => norm(k) === norm(n)))
+    const how = exact ? 'exact' : ids && !stray ? 'near' : ''
+    seen.set(n, how)
+    return how
+  }
+  // a number is no name here ("2 tests fail"), nor is the "this" of "this is broken"
+  const startsWithName = (s: string) =>
+    !/^(\d+ |(this|it) (?!(,|and|&|plus|to|:|(1|agent|console):?) ))/.test(s) && [1, 2, 3, 4].some((i) => read(s.split(/[ :]+/, i).join(' ')))
+  let got: { who: string; body: string } | null = null
+  let unsure = false
+  // not the colon of "3:30", nor that of "make these: …", which is work and no message. And only so far: a message may
+  // be a long list of names itself
+  for (const m of rest.slice(0, 2000).matchAll(/^(tell|ask|remind|instruct)$/.test(verb) ? / to | , | ?: ?(?!\d)/g : / to | , /g)) {
+    const who = rest.slice(0, m.index)
+    const list = targetsOf(who)
+    const end = { who, body: rest.slice(m.index + m[0].length).trim() }
+    if (/ (,|and|&|plus)$/.test(who)) continue
+    // "maya, fix it, …" and "maya, 1, …": the message has begun
+    if (/\D (,|and|&|plus) \d+(?= (,|and|&|plus) |$)/.test(who) || !list.every(read)) {
+      // unless that is a list of names all the same, with one that nobody has: "maya, rafa and zoe to …", "maya 2 to …"
+      const added = list.slice(got ? targetsOf(got.who).length : 0)
+      if (list.every((n) => /^\S+( \d+)?$/.test(n) || read(n)) && added.some((n) => read(n.replace(/ \d+$/, '')))) return null
+      continue
+    }
+    // "maya, this, that and the other": one more name, or the message
+    if (/ , (this|these|those|they|it|all|everything)(?= (,|and|&|plus) |$)/.test(who)) return null
+    // "the team 1 to 3 tests fail": for team 1, or one to three of them
+    if (m[0] === ' to ') return /\d$/.test(who) && /^\d/.test(end.body) ? null : end
+    // one letter off is a name before a "to"; before a comma it may be a word: "maya, fine, …" with a Finn on the board
+    if (!list.every((n) => read(n) === 'exact')) unsure = true
+    else if (m[0] === ' , ') got = end
+    else return end
+  }
+  // "maya, rafa and dax run the tests": for all three, or for Maya about the other two
+  const [, first, second = ''] = /^(.*?) (?:, )?(?:,|and|&|plus) (.*)$/.exec(got?.body ?? '') ?? []
+  if (unsure || (first && startsWithName(second) && read(first))) return null
+  const nameAt = (s: string) => known.find((k) => s.startsWith(`${k} `))
+  let after = got?.body ?? ''
+  if (!got) {
+    // no end but the name's own: "maya the build broke", "maya that …"
+    const who = nameAt(rest)
+    // "ask Maya what she's doing" is a question for the planner; "tell Maya the build broke" is a message
+    if (!who || verb !== 'tell') return null
+    after = rest.slice(who.length + 1)
+    got = { who, body: after.replace(/^that /, '') }
+  }
+  // names with nothing between them, and an end: "maya rafa and dax to run the tests". But "rafa has to stop" is a message
+  const names = after.replace(/ ?: ?/, ' : ')
+  let left = names
+  for (let k; (k = nameAt(left)); ) left = left.slice(k.length + 1).replace(/^(and|&|plus) /, '')
+  if (left !== names && /^(to|,|:) /.test(left)) return null
+  // the names go on with no end, or not for these: "maya and rafa the build broke", "everyone, not maya, to stop". But
+  // "not this week" is a message
+  const more = /^(?:(?:\d+ )?(?:and|&|plus)|but|except|not)(?: for| not)? (.*)$/.exec(got.body)?.[1] ?? ''
+  if (startsWithName(more) || (/^(this |it |\d+ ?(to|,|:) )/.test(more) && !/^(and )?not (this|it) /.test(got.body))) return null
+  // "maya, rafa, dax is waiting": for Maya and Rafa, or for Maya about the other two. So is "maya, rafa, who is on ci, …"
+  const commas = / , (?!(.* )?(,|and|&|plus) )/.test(got.who)
+  // only after "tell" is a name more likely in the message: "have maya, rafa and dax review it"
+  return (commas && /^(who|whose|which|not|like) /.test(got.body)) || ((commas || verb !== 'tell') && startsWithName(got.body)) ? null : got
+}
+
 function ruleTell(t: string, original: string): LocalPlan | null {
-  const m = /^(?:tell|ask|have|get|make|instruct|order|remind|let)\s+(.+)$/.exec(t)
+  const m = /^(tell|ask|have|get|make|instruct|order|remind|let)\s+(.+)$/.exec(t)
   if (!m) return null
-  const rest = m[1] ?? ''
-  // longest known addressee at the start
-  const candidates = [
-    'everyone', 'everybody', 'all agents', 'all consoles', 'all of them', 'all of you', 'the team', 'all', 'them', 'those', 'these',
-    ...allConsoles().map((c) => c.data.name.toLowerCase()),
-    ...(activeWs()?.groups ?? []).flatMap((g) => [`the ${g.name.toLowerCase()} group`, `the ${g.name.toLowerCase()} team`, `the ${g.name.toLowerCase()}`, g.name.toLowerCase()]),
-    ...AGENTS.flatMap((a) => [`the ${a.id} agents`, `the ${a.id} consoles`, `all ${a.id}`, a.id])
-  ].sort((a, b) => b.length - a.length)
-  let who: string | null = null
-  let body = ''
-  // "maya and rafa to …"
-  const listM = /^(.+?)\s+(?:to\s+)(.+)$/.exec(rest)
-  if (listM) {
-    const [, listWho = '', listBody = ''] = listM
-    if (refsOrNull(splitList(listWho))) {
-      who = listWho
-      body = listBody
-    }
-  }
-  if (!who) {
-    for (const c of candidates) {
-      if (rest === c || rest.startsWith(c + ' ')) {
-        const after = rest.slice(c.length).trim()
-        // "ask Maya what she's doing" is a question for the planner; "tell Maya the build broke" is a message
-        if (m[0].split(' ')[0] !== 'tell' && !/^(to|,)\s/.test(after)) return null
-        who = c
-        body = after.replace(/^(to|that|[,:])\s+/, '').trim()
-        break
-      }
-    }
-  }
-  if (!who || !body) return null
-  const targets = /^(everyone|everybody|all agents|all consoles|all of them|all of you|the team|all)$/.test(who) ? ['all'] : splitList(who.replace(/^the\s+/, '').replace(/\s+(group|team)$/, ''))
+  const [, verb = '', rest = ''] = m
+  const got = splitAddress(rest, verb)
+  if (!got?.body) return null
+  const targets = targetsOf(got.who)
   if (!refsOrNull(targets)) return null
-  return { actions: [{ type: 'send', targets, text: ownWords(original, body), submit: true }], say: '' }
+  return { actions: [{ type: 'send', targets, text: ownWords(original, got.body), submit: true }], say: '' }
 }
 
 /**
@@ -394,8 +455,8 @@ function ownWords(original: string, body: string): string {
   const want = `x ${body}`
   for (let i = 0; i < original.length; i++) {
     const rest = normalize(`x ${original.slice(i)}`)
-    // without what ended the address: "Maya. Fix", "“Maya” fix", "Maya;fix"
-    if (rest === want) return original.slice(i).replace(/^(["“”!?;.]*\s+|[!?;]+)/, '').replace(/\b\.+$/, '')
+    // without what ended the address: "Maya. Fix", "“Maya” fix", "Maya;fix". Two full stops at the end are the command's: "git diff main.."
+    if (rest === want) return original.slice(i).replace(/^(["“”!?;.]*\s+|[!?;]+)/, '').replace(/\b(\.|\.{3,})$/, '')
     // past it: no use in reading a long message again from each of its letters
     if (rest.length < want.length) break
   }
@@ -794,7 +855,7 @@ export async function runCommand(raw: string, source: Source) {
     }
   }
   const board = looksLikeBoardCommand(text)
-  if (helmFailed) app.toast(`Oracle couldn't plan that; sent it to the ${board ? 'planner' : 'Lead'}`, 'warn')
+  if (helmFailed) app.toast(`Oracle couldn't plan that. ${board ? 'The planner is asked instead.' : 'It goes to the Lead when you confirm the card that opens.'}`, 'warn')
 
   // 5a. work for the team: anything that isn't about the board itself goes to the Lead
   if (!board) {

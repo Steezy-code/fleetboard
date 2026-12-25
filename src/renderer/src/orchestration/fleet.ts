@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { BoardNode, ConsoleData, ConsoleStatus, Group, Project, Wire } from '@shared/types'
+import type { Doubt } from '@shared/stop'
 import { useApp } from '../state/store'
 
 // Fleet model shared by the mission map, the orchestrator and loops: every console / team /
@@ -106,6 +107,12 @@ export const STATUS_TEXT: Record<ConsoleStatus, string> = {
   exited: 'exited'
 }
 
+/** How the tile of a paused console says it instead, while its pause is not a whole one. */
+export const PAUSE_TEXT: Record<Doubt, string> = { pausing: 'pausing…', partial: 'paused in part', unconfirmed: 'pause not confirmed' }
+
+/** STATUS_TEXT, but for a console that is not frozen yet. */
+export const statusText = (status: ConsoleStatus, doubt?: Doubt) => (status === 'paused' && doubt === 'pausing' ? PAUSE_TEXT.pausing : STATUS_TEXT[status])
+
 export const BUCKET_LABEL: Record<Bucket, string> = { working: 'Working', 'needs-you': 'Needs you', idle: 'Idle', done: 'Done' }
 
 /** Installed agents (found on PATH), shell always available. */
@@ -120,6 +127,9 @@ export function useInstalledAgents(): string[] {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** What the user reads of a push before they start it, after the sentence that says where it goes (main/fleet.ts beforePush). */
+export const goesAlong = (own: number) => (own ? ` ${plural(own, 'commit')} of your own that ${own === 1 ? 'is' : 'are'} not on origin ${own === 1 ? 'goes' : 'go'} up with it.` : '')
 
 /** Live elapsed time, where seconds matter: `12s`, `5m 03s`. continuity/format's is the coarse one. */
 export function fmtElapsed(ms: number): string {

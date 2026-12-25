@@ -55,16 +55,18 @@ async function pauseStarted(ctx: MainContext, s: Stop, id: string): Promise<Free
  */
 export async function stopBoard(ctx: MainContext, projectId: string, known: string[] = []): Promise<PauseResult> {
   const board = new Set([...boardConsoles(projectId), ...known])
-  const there = ctx.ptys.list().filter((i) => board.has(i.id))
+  // One that was closed works on until its turn to be ended comes, and ends as well when it is frozen. One that
+  // could not be ended (false) works on too, and no tile shows it.
+  const there = ctx.ptys.list().filter((i) => board.has(i.id) || i.ending !== undefined)
   const starting = ctx.ptys.startingIds().filter((id) => board.has(id))
   const running = there.map((i) => i.id)
   const ids = [...running, ...starting]
   if (!ids.length) return { ...NOTHING_PAUSED }
   const s = of(projectId)
   // What this press answers for: the ones that run, and its own that an earlier press did not wholly
-  // stop. One the user paused stays the user's to resume, but its freeze may still be on its way, so it
-  // is asked for as well, and named here if it fails.
-  const mine = new Set(there.filter((i) => ctx.ptys.status(i.id) !== 'paused' || (i.doubt && s.paused.has(i.id))).map((i) => i.id))
+  // stop; one that press is still pausing is left to it. One the user paused stays the user's to resume,
+  // but its freeze may still be on its way, so it is asked for as well, and named here if it fails.
+  const mine = new Set(there.filter((i) => ctx.ptys.status(i.id) !== 'paused' || (i.doubt && i.doubt !== 'pausing' && s.paused.has(i.id))).map((i) => i.id))
   // remembered before it is known to have worked: a window that dies meanwhile must not lose them
   for (const id of mine) (take(s, id), s.paused.add(id))
   s.pausing++

@@ -241,16 +241,28 @@ export interface PtySpawnRequest {
   command?: string
 }
 
+/** What a push to origin does that the changes it sends do not say (main/fleet.ts beforePush). */
+export interface PushPreview {
+  /** the addresses it goes to, without a user name or password; none where there is no origin */
+  to: string[]
+  /** commits that go up as well and are not among the changes shown: the user's own branch has them, and origin does not */
+  own: number
+}
+
 /** What finishing a console's own worktree would bring into the user's checkout (main/solo.ts). */
-export interface SoloPreview {
+export interface SoloPreview extends PushPreview {
   branch: string
   /** the commit shown: what is merged or pushed, whatever is committed after */
   head: string
+  /** the commits it was made on: one, and more for a merge */
+  parents: string[]
   /** the branch the user's checkout is on; '' when it is on none */
   into: string
   /** subjects, newest first */
   commits: string[]
   diff: string
+  /** why git could not say what a push would take along: it can be merged then, but not pushed */
+  unread?: string
 }
 
 /** A conversation of an agent CLI on this computer (main/transcripts.ts). */
@@ -284,8 +296,10 @@ export interface PtyInfo {
   sessionId?: string
   /** started with its auto-approval flag, which it keeps whatever the setting says later */
   autoApproves: boolean
-  /** paused, but only in part or not for sure */
+  /** paused, but still on its way, only in part or not for sure */
   doubt?: import('./stop').Doubt
+  /** closed, and still running until its turn to be ended comes; false: it could not be ended. No tile shows it any more */
+  ending?: boolean
 }
 
 export interface Settings {

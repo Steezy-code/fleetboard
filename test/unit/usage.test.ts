@@ -12,7 +12,7 @@ process.env.USERPROFILE = home // what os.homedir() reads on Windows
 process.env.FLEETBOARD_HOME = path.join(home, 'fb')
 delete process.env.CLAUDE_CONFIG_DIR
 delete process.env.CODEX_HOME
-const { parseClaude, parseCodex, parseGemini, readLog, register } = await import('../../src/main/usage')
+const { fold, parseClaude, parseCodex, parseGemini, readLog, register } = await import('../../src/main/usage')
 const { ipcMain } = await import('../support/electron-stub')
 
 const FIX = path.resolve(import.meta.dirname, '../fixtures/usage')
@@ -161,6 +161,116 @@ test('a read that fails midway leaves the cached entry as it was', async () => {
   fs.rmSync(file)
   await assert.rejects(readLog(grown, first))
   assert.equal(JSON.stringify(first), before)
+})
+
+// ---- events older than any window become daily totals ----
+
+const DAY = 24 * 3600_000
+const NOW = new Date(2026, 5, 15, 12).getTime()
+type Entry = Parameters<typeof fold>[0]
+type Event = Entry['events'][number]
+const event = (t: number, id: string, n = 1): Event => [t, 0, n, 2 * n, 3 * n, 4 * n, 0, id]
+const entryOf = (events: Event[]): Entry => ({ agent: 'claude', mtime: 1, size: 1, models: ['m'], sessions: ['s'], events })
+/** the four counts of an entry, its events and its daily totals together */
+const allTime = (e: Entry) => {
+  const tot = sum(e)
+  for (const models of Object.values(e.daily ?? {})) for (const n of Object.values(models)) n.forEach((v, i) => (tot[i] += v))
+  return tot
+}
+
+test('fold keeps totals', () => {
+  const e = entryOf([event(NOW - 100 * DAY, 'a:1', 1), event(NOW - 40 * DAY, 'b:1', 10), event(NOW - DAY, 'c:1', 100)])
+  const before = allTime(e)
+  const f = fold(e, NOW)
+  assert.equal(f.events.length, 1)
+  assert.deepEqual(f.events[0], e.events[2], 'a recent event is kept as it was')
+  assert.deepEqual(allTime(f), before)
+  assert.equal(e.events.length, 3, 'the entry it was given is not changed')
+})
+
+test('fold is idempotent', () => {
+  const f = fold(entryOf([event(NOW - 100 * DAY, 'a:1'), event(NOW - 40 * DAY, 'b:1'), event(NOW - DAY, 'c:1')]), NOW)
+  assert.equal(f.events.length, 1)
+  assert.deepEqual(allTime(f), [3, 6, 9, 12])
+  assert.deepEqual(fold(f, NOW), f)
+  assert.deepEqual(fold(JSON.parse(JSON.stringify(f)), NOW), f, 'and after a trip through the file')
+})
+
+test('fold takes what is older than 35 days, not what is exactly that old: the week estimate looks back that far', () => {
+  const f = fold(entryOf([event(NOW - 35 * DAY - 1, 'a:1'), event(NOW - 35 * DAY, 'b:1')]), NOW)
+  assert.deepEqual(f.events.map((e) => e[7]), ['b:1'])
+  assert.deepEqual(allTime(f), [2, 4, 6, 8])
+})
+
+test("fold files an event under the user's calendar day, on both sides of midnight", () => {
+  const midnight = new Date(2026, 2, 10).getTime()
+  const f = fold(entryOf([event(midnight - 1, 'a:1', 1), event(midnight, 'b:1', 10)]), NOW)
+  assert.deepEqual(f.daily, { '2026-03-09': { m: [1, 2, 3, 4] }, '2026-03-10': { m: [10, 20, 30, 40] } })
+})
+
+test('fold gives back the same entry when there is nothing to move, so nothing is rebuilt for it', () => {
+  const recent = entryOf([event(NOW - DAY, 'a:1')])
+  assert.equal(fold(recent, NOW), recent)
+  const f = fold(entryOf([event(NOW - 60 * DAY, 'a:1')]), NOW)
+  assert.equal(fold(f, NOW), f)
+  const copy = fold(entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), NOW, new Set(f.ids))
+  assert.equal(copy.events.length, 1)
+  assert.equal(fold(copy, NOW, new Set([...f.ids!, ...copy.ids!])), copy)
+})
+
+test('fold in two steps adds up to the same as in one', () => {
+  const t = NOW - 60 * DAY
+  const events = [event(t, 'a:1', 1), event(t + 60_000, 'b:1', 10), event(t + 120_000, 'c:1', 100)]
+  const half = fold(entryOf(events), t + 35 * DAY + 90_000)
+  assert.equal(half.events.length, 1)
+  assert.deepEqual(allTime(half), [111, 222, 333, 444])
+  assert.deepEqual(fold(half, NOW), fold(entryOf(events), NOW))
+  assert.deepEqual(allTime(fold(half, NOW)), [111, 222, 333, 444])
+})
+
+test('fold counts a message its own file folded before once, and keeps one that another log counts, under a short id', () => {
+  const f = fold(entryOf([event(NOW - 60 * DAY, 'a:1')]), NOW)
+  assert.deepEqual(fold({ ...f, events: [event(NOW - 60 * DAY, 'a:1')] }, NOW), f)
+  const copy = fold(entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), NOW, new Set(f.ids))
+  assert.deepEqual(copy.events, [[NOW - 60 * DAY, 0, 1, 2, 3, 4, 0, `#${f.ids![0]}`]])
+  assert.deepEqual(allTime(copy), [2, 4, 6, 8])
+  // the other log is gone: it is folded after all, as the message it always was
+  const alone = fold(copy, NOW)
+  assert.deepEqual([alone.events, alone.ids!.toSorted(), allTime(alone)], [[], fold(entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), NOW).ids!.toSorted(), [2, 4, 6, 8]])
+})
+
+test('a copy under a short id still knows its session, for when it is the only one left', () => {
+  const t = NOW - 60 * DAY
+  const e: Entry = { ...entryOf([event(t, 'a:1'), [t + 60_000, 0, 1, 2, 3, 4, 1, 'b:1']]), sessions: ['s', 'other'] }
+  const copies = fold(e, NOW, new Set(fold(e, NOW).ids))
+  assert.deepEqual(copies.events.map((x) => [x[6], x[7][0]]), [[0, '#'], [1, '#']])
+  assert.deepEqual(fold(copies, NOW).runs, { s: [[t, t]], other: [[t + 60_000, t + 60_000]] })
+})
+
+test('fold is not confused by a model named like an object property', () => {
+  const e = { ...entryOf([event(NOW - 60 * DAY, 'a:1'), event(NOW - 60 * DAY, 'b:1')]), models: ['__proto__'] }
+  const f = fold(e, NOW)
+  assert.equal(f.events.length, 0)
+  assert.deepEqual(allTime(f), [2, 4, 6, 8])
+  assert.equal(({} as any)[0], undefined)
+})
+
+test('a folded log that grows is read on from where it stopped, and keeps what was folded', async () => {
+  const file = path.join(scratch, 'folded-grows.jsonl')
+  fs.writeFileSync(file, read('claude-session.jsonl') + '\n')
+  const whole = await readLog(stat('claude', file))
+  const folded = fold(whole, Math.max(...whole.events.map((e) => e[0])) + 36 * DAY)
+  assert.equal(folded.events.length, 0)
+  assert.deepEqual(allTime(folded), sum(whole))
+  fs.appendFileSync(file, claudeLine('msg_new', 0, 5, 6) + '\n')
+  const grown = await readLog(stat('claude', file), folded)
+  assert.equal(grown.events.length, 1)
+  assert.ok(folded.daily)
+  assert.deepEqual([grown.daily, grown.ids, grown.runs, grown.used], [folded.daily, folded.ids, folded.runs, folded.used])
+  // rewritten: read from the start, so nothing folded before may be added to it
+  fs.writeFileSync(file, claudeLine('msg_only', 0, 5, 6) + '\n')
+  const rewritten = await readLog(stat('claude', file), folded)
+  assert.deepEqual([rewritten.events.length, rewritten.daily, rewritten.ids, rewritten.runs, rewritten.used], [1, undefined, undefined, undefined, undefined])
 })
 
 // ---- through the app: files on disk, resumed sessions, plan-limit windows ----

@@ -6,6 +6,7 @@ import { activeLead, confirmTeamFolder, stillInProject } from '../engine/fleet'
 import { draftCharter, gateCharter } from '../fleet/charter'
 import { playbookById } from './catalog'
 import { findFreeSpot, occupied } from '../board/place'
+import { sameFolder } from '../workbench/paths'
 
 /** Remember what was typed last time, per playbook. */
 export async function lastInputs(id: string): Promise<Record<string, string>> {
@@ -29,7 +30,12 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
     app.openPanel(pb.panel)
     return null
   }
-  if (opts.projectPath && app.project?.path !== opts.projectPath) await app.openProject(opts.projectPath)
+  const there = () => sameFolder(useApp.getState().project?.path ?? '', opts.projectPath!)
+  if (opts.projectPath && !there()) {
+    await app.openProject(opts.projectPath)
+    // refused, or the user chose to stay: said there, and nothing for this one to start in
+    if (!there()) return null
+  }
   const p = useApp.getState().project
   if (!p) throw new Error('Open a project first')
 
@@ -55,6 +61,8 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
   if (!(await confirmTeamFolder(p.path))) return null
   app.toast(`${pb.name}: starting a Lead…`)
   const lead = await request('fleet:startLead', { projectId: p.id, projectPath: p.path, goal, title, charter })
+  // the user closed its tile before it had started: there is no Lead to speak of, nor to put tiles beside
+  if (lead.status === 'closed') return null
 
   // extra tiles (live preview, dev server) go to the right of the new Lead once it is on the board
   const tiles = pb.tiles?.(values) ?? []

@@ -97,18 +97,30 @@ const nodes = () => state<any[]>('s.project.workspaces.flatMap((w) => w.nodes).f
 /** as a person's keys arrive, wherever the focus is */
 const press = (key: string, init: object = {}) => app.eval(({ key, init }) => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })), { key, init })
 
-test('its worktree is merged into the branch you are on, and cleaned up', async () => {
+test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async () => {
   const cwd = starts()[0].cwd
+  const ran = path.join(sb.dir, 'hook-ran')
+  fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho x > '${ran.replaceAll('\\', '/')}'\n`, { mode: 0o755 })
+  // git cannot say what a push would take along: that is no reason not to merge
+  const broken = path.join(repo, '.git', 'refs', 'remotes', 'origin', 'broken')
+  git(sb, repo, 'remote', 'add', 'origin', path.join(sb.dir, 'nowhere.git'))
+  fs.mkdirSync(path.dirname(broken), { recursive: true })
+  fs.writeFileSync(broken, `${'1'.repeat(40)}\n`)
   await app.click('[title^="Finish its worktree"]')
   await app.waitFor(() => app.eval(() => !!document.querySelector('.gdl.add')) .then(async (d) => d || (await app.texts('.settings-row')).some((t) => t.includes('a.ts'))), { label: 'what it did' })
   await fill('[aria-label="Commit message"]', 'Two is three')
   await shot('finish')
+  assert.match((await app.texts('.hint-box')).join(), /You can merge this, but not open a pull request\. What would be pushed could not be read: fatal: bad object/)
+  assert.deepEqual(await app.eval(() => [...document.querySelectorAll<HTMLButtonElement>('.btn')].filter((b) => b.textContent!.trim().startsWith('Commit and ')).map((b) => b.disabled)), [true, false])
   await app.click('.btn.primary', 'Commit and merge')
   await app.waitFor(() => fs.readFileSync(path.join(repo, 'a.ts'), 'utf8').includes('two = 3'), { label: 'the merge' })
   assert.match(git(sb, repo, 'log', '--format=%s', '-3'), /Two is three/)
+  assert.ok(!fs.existsSync(ran), 'the commit ran a hook')
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
   assert.ok(!(await nodes()).some((n) => n.data.cwd === cwd), 'its console closed')
   await app.waitFor(() => git(sb, repo, 'branch', '--list', 'solo/*') === '', { label: 'its branch gone' })
+  fs.rmSync(broken)
+  git(sb, repo, 'remote', 'remove', 'origin')
 })
 
 test('the quick switcher opens over a terminal, and goes to a file, a session and a console', async () => {

@@ -13,7 +13,7 @@ import path from 'node:path'
 
 process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-stop-'))
 const { useApp, afterCrash } = await import('@/state/store')
-const { wireConsoleEvents, pauseConsoles, resumeAll, spawnIsolated } = await import('@/engine/consoles')
+const { attachConsole, closing, wireConsoleEvents, killConsoles, pauseConsoles, resumeAll, spawnIsolated, startConsole } = await import('@/engine/consoles')
 const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKey, wirePanic } = await import('@/engine/panic')
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
@@ -36,8 +36,14 @@ const running = new Map<string, string>()
 let refuses: string[] = []
 /** ids whose freeze is less than whole, and how */
 let doubts: Record<string, 'partial' | 'unconfirmed'> = {}
+const setDoubt = (id: string, doubt: string | null) => ipc.emit('pty:doubt', id, doubt)
 let paused: string[] = []
 let resumed: string[] = []
+/** closed by the user, and waiting for their turn to be ended: on Windows one goes after another */
+const waits = new Set<string>()
+/** closed by the user, and could not be ended */
+const undead = new Set<string>()
+const ending = (id: string) => waits.has(id) || (undead.has(id) ? false : undefined)
 let gate: Promise<void> | null = null
 const setStatus = (id: string, s: string) => {
   running.set(id, s)
@@ -46,17 +52,17 @@ const setStatus = (id: string, s: string) => {
 const ctx = {
   emit: (ch: string, ...a: unknown[]) => ipc.emit(ch, ...a),
   ptys: {
-    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id] })),
+    list: () => [...running.keys()].map((id) => ({ id, doubt: useApp.getState().doubts[id], ending: ending(id) })),
     status: (id: string) => running.get(id) ?? null,
     startingIds: () => [],
     pauseMany: async (ids: string[]) => {
       const fresh = ids.filter((id) => running.get(id) !== 'paused')
       paused.push(...fresh)
-      fresh.forEach((id) => setStatus(id, 'paused'))
+      fresh.forEach((id) => (setDoubt(id, 'pausing'), setStatus(id, 'paused')))
       await gate
       const bad = fresh.filter((id) => refuses.includes(id))
       bad.forEach((id) => setStatus(id, 'working'))
-      ids.forEach((id) => ipc.emit('pty:doubt', id, doubts[id] ?? null))
+      ids.forEach((id) => setDoubt(id, doubts[id] ?? null))
       return ids.map((id) => (bad.includes(id) ? 'failed' : (doubts[id] ?? 'ok')))
     },
     resumeMany: async (ids: string[]) => {
@@ -73,10 +79,13 @@ const handlers = () => {
   ipc.handle('stop:state', (id: string) => main.stopState(id))
   ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false }))
   ipc.handle('pty:resume', (id: string) => main.resumeOne(ctx, id))
+  ipc.handle('pty:kill', (id: string) => waits.add(id))
 }
 /** what main sends when a console ends */
 const ends = (id: string) => {
   running.delete(id)
+  waits.delete(id)
+  undead.delete(id)
   ipc.emit('pty:exit', id)
   main.release(ctx, id)
 }
@@ -93,6 +102,8 @@ beforeEach(async () => {
   gate = null
   handlers()
   useVoice.setState({ pending: null } as any)
+  for (const id of [...waits, ...undead]) ends(id)
+  closing.clear()
   running.clear()
   useApp.setState({ project: null, live: {}, statuses: {}, doubts: {}, toasts: [] } as any)
   useApp.setState({ project: boardA() })
@@ -153,6 +164,36 @@ test('while the freeze is on its way the bar says so, and only then that all are
   assert.equal(label(), 'All paused')
 })
 
+test('while one console is still pausing the bar says so, also when it was paused again by hand during the stop', async () => {
+  // no stop yet: the bar is not there for a pause on one tile
+  setDoubt('mine', 'pausing')
+  assert.equal(label(), null)
+  setDoubt('mine', null)
+  let open = () => {}
+  gate = new Promise((r) => (open = r))
+  const stop = panicStop()
+  await settle()
+  // one freeze has landed, the others not yet
+  setDoubt('a', null)
+  assert.deepEqual([useApp.getState().doubts.a, useApp.getState().doubts.b], [undefined, 'pausing'])
+  assert.equal(label(), 'Pausing…')
+  open()
+  await stop
+  assert.equal(label(), 'All paused')
+  // resumed and paused again on its own tile, once the stop is through
+  await resumeAll(['a'])
+  setDoubt('a', 'pausing')
+  setStatus('a', 'paused')
+  assert.equal(label(), 'Pausing…')
+  setDoubt('a', null)
+  assert.equal(label(), 'All paused')
+  // it ends while it pauses: nothing is left of that, for the bar or anyone else
+  setDoubt('a', 'pausing')
+  ends('a')
+  assert.equal(label(), 'All paused')
+  assert.ok(!('a' in useApp.getState().doubts))
+})
+
 test('a console whose freeze failed is named, and a second press tries it again', async () => {
   refuses = ['member']
   assert.deepEqual(await panicStop(), { paused: ['a', 'b'], partial: [], unconfirmed: [], failed: ['member'] })
@@ -190,6 +231,95 @@ test('"stop everything" says it in the same words', async () => {
   doubts = { member: 'partial' }
   await runCommand('stop everything', 'voice')
   assert.match(useVoice.getState().reply, /member only in part: something it started is still running/)
+})
+
+test('consoles the user closed that still wait to be ended are stopped like the rest, from the window and from the phone', async () => {
+  await killConsoles(['a', 'member'], { confirm: false })
+  assert.ok(!nodesOf().some((n) => n.id === 'a'), 'its tile is gone')
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b'])
+  assert.equal(label(), 'All paused')
+  await resumeAfterPanic()
+  // the phone's stop goes by the board as saved, which has no such tile either
+  await main.stopBoard(ctx, 'p')
+  assert.equal(running.get('a'), 'paused')
+})
+
+test('nor does the bar say "All paused" over a closed one that could not be paused, or not wholly', async () => {
+  await killConsoles(['a'], { confirm: false })
+  refuses = ['a']
+  await panicStop()
+  assert.equal(label(), '2 of 3 paused · A console could not be paused')
+  refuses = []
+  doubts = { a: 'partial' }
+  await panicStop()
+  assert.equal(label(), '3 paused · A console only in part: something it started is still running')
+  ends('a')
+  assert.equal(label(), 'All paused')
+})
+
+test('a closed one that could not be ended has no tile, and is stopped and counted all the same', async () => {
+  await killConsoles(['a'], { confirm: false })
+  waits.delete('a')
+  undead.add('a')
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b'])
+  assert.equal(label(), 'All paused')
+  await resumeAll(['a'])
+  assert.equal(label(), '2 paused · 1 still running')
+  // the window is loaded again and knows of no closed ones any more; main does
+  closing.clear()
+  await panicStop()
+  assert.deepEqual(paused, ['a', 'member', 'b', 'a'])
+})
+
+test('until Undo brings it back: then it is its own board’s, not the open one’s', async () => {
+  ipc.handle('pty:info', (id: string) => ({ id, autoApproves: false, ending: ending(id) }))
+  await killConsoles(['a', 'b'], { confirm: false })
+  // a could not be ended, and its tile asked main for its output (pty:buffer), which makes it an open one again
+  waits.delete('a')
+  useApp.setState({ project: boardA() })
+  await Promise.all(['a', 'b'].map(attachConsole))
+  assert.deepEqual([...closing], ['b'], 'b ends all the same')
+  ends('b')
+  useApp.setState({ project: boardB() })
+  await settle()
+  await panicStop()
+  assert.deepEqual(paused, ['elsewhere'])
+  assert.equal(label(), 'All paused')
+})
+
+test('one that is brought back and started again is its own board’s, not the open one’s', async () => {
+  ipc.handle('pty:spawn', ({ id }: { id: string }) => (running.set(id, 'working'), { id, status: 'working', autoApproves: false, ending: waits.has(id) }))
+  // it had ended before its tile was closed, so no exit follows
+  await killConsoles(['ended'], { confirm: false })
+  waits.delete('ended')
+  useApp.setState({ project: boardA() })
+  await startConsole(consoleNode('ended') as any, 80, 24)
+  useApp.setState({ project: boardB() })
+  await settle()
+  await panicStop()
+  assert.deepEqual(paused, ['elsewhere'])
+  assert.equal(label(), 'All paused')
+})
+
+test('but a start that finds the old one still waiting to be ended leaves it among the closed', async () => {
+  ipc.handle('pty:spawn', ({ id }: { id: string }) => ({ id, status: 'working', autoApproves: false, ending: waits.has(id) }))
+  await killConsoles(['a'], { confirm: false })
+  useApp.setState({ project: boardA() })
+  await startConsole(consoleNode('a') as any, 80, 24)
+  assert.ok(closing.has('a'))
+  ends('a')
+  assert.ok(!closing.has('a'))
+})
+
+test('nor over one that is closed after the stop, until it has ended', async () => {
+  await panicStop()
+  await resumeAll(['a'])
+  await killConsoles(['a'], { confirm: false })
+  assert.equal(label(), '2 paused · 1 still running')
+  ends('a')
+  assert.equal(label(), 'All paused')
 })
 
 test('a console started after the stop is counted as running, and a second press pauses it', async () => {
@@ -426,6 +556,26 @@ test('a console that is started again for another model is not, once the board i
   assert.equal(heldRestart('a'), false, 'one that was not ended for this')
   // the tile asks this first, before it starts what is to be resumed
   assert.match(fs.readFileSync('src/renderer/src/nodes/ConsoleNode.tsx', 'utf8'), /if \(heldRestart\(node\.id\) \|\| node\.data\.launch === 'ask'\) setPhase\('ask'\)\s+else launch\(node\.data\.launch === 'resume'\)/)
+})
+
+test('one that could not be ended for another model is not started again whenever it does end', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  for (const id of ['a', 'b']) {
+    setStatus(id, 'idle')
+    tuneConsole(id, { model: 'opus' })
+  }
+  t.mock.timers.tick(1200)
+  assert.deepEqual(ipc.callsTo('pty:kill').flat(), ['a', 'b'])
+  // b has ended, and its tile, in the other workspace, is only drawn later
+  ends('b')
+  t.mock.timers.tick(9000)
+  assert.equal(restarts('a'), true, 'on a busy machine it takes seconds, and more when others are closed before it')
+  t.mock.timers.tick(1000)
+  const launch = (ws: number, id: string) => useApp.getState().project!.workspaces[ws]!.nodes.find((n) => n.id === id)!.data.launch
+  assert.equal(restarts('a'), false)
+  assert.equal(launch(0, 'a'), 'ask', 'nor when it is next drawn')
+  assert.equal(restarts('b'), true)
+  assert.equal(launch(1, 'b'), 'resume')
 })
 
 test('a console that used its tokens is only said to be paused when it is, and one that could not be is tried again', async () => {

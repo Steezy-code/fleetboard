@@ -1,0 +1,31 @@
+// A console's Finish commits what is not committed yet, and then merges or pushes. Only what was on screen, with just that commit.
+import '../support/renderer-env'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { movedOn, noPull } from '@/panels/FinishPanel'
+import { goesAlong } from '@/orchestration/fleet'
+
+const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', to: [], own: 0 }
+const now = { ...seen, head: 'two', parents: ['one'], commits: ['b', 'a'] }
+
+test('after the panel’s own commit, only that commit on the one that was shown goes on', () => {
+  assert.equal(movedOn(seen, now, 'Maya'), '')
+  const other = 'Your files were committed, but Maya committed something else meanwhile. Look at the changes again, then retry.'
+  // the last commit was amended first: as many commits as expected, and one of them was never shown
+  assert.equal(movedOn(seen, { ...now, parents: ['amended'] }, 'Maya'), other)
+  assert.equal(movedOn(seen, { ...now, parents: ['one', 'merged'] }, 'Maya'), other)
+  assert.equal(movedOn(seen, { ...now, branch: 'production' }, 'Maya'), 'Your files were committed, but the worktree is now on production, not solo/x. Look again, then retry.')
+  assert.equal(movedOn(seen, { ...now, into: 'dev' }, 'Maya'), 'Your files were committed, but your checkout is now on dev, not main. Look again, then retry.')
+})
+
+test('what stops a pull request is not said to leave the merge open where there is no branch to merge into', () => {
+  assert.equal(noPull(seen), '')
+  assert.equal(noPull({ ...seen, unread: 'No.' }), 'You can merge this, but not open a pull request. No.')
+  assert.equal(noPull({ ...seen, unread: 'No.', into: '' }), 'No.')
+})
+
+test('commits of the user’s own that a push takes along are counted in words', () => {
+  assert.equal(goesAlong(0), '')
+  assert.equal(goesAlong(1), ' 1 commit of your own that is not on origin goes up with it.')
+  assert.equal(goesAlong(12), ' 12 commits of your own that are not on origin go up with it.')
+})

@@ -286,15 +286,16 @@ export function oneShot(command: string, env: Record<string, string | undefined>
 
 /**
  * End a process and everything it started. POSIX: its process group (it must lead one: detached, or a
- * pty's session). Windows: the process tree, forcefully (there are no signals to ask nicely with).
+ * pty's session). Windows: the process tree, forcefully (there are no signals to ask nicely with);
+ * `done` is called there once taskkill has finished, with whether it failed.
  */
-export function killTree(pid: number | undefined, signal: NodeJS.Signals = 'SIGKILL') {
+export function killTree(pid: number | undefined, signal: NodeJS.Signals = 'SIGKILL', done?: (failed: boolean) => void) {
   if (!pid) return
   if (IS_WIN) {
     try {
-      execFile(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+      execFile(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (e) => done?.(!!e))
     } catch {
-      /* gone */
+      done?.(true)
     }
     return
   }

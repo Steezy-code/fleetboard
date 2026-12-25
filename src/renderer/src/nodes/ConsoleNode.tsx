@@ -8,7 +8,7 @@ import { agentById } from '@shared/agents'
 import { pauseNotes } from '@shared/stop'
 import { request, errorText, invoke, IS_WIN } from '../lib/api'
 import { useApp } from '../state/store'
-import { agentColor, agentLabel, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
+import { agentColor, agentLabel, attachConsole, onConsoleData, pauseConsoles, resumeAll, spawnConsoles, startConsole } from '../engine/consoles'
 import type { NodeProps } from './types'
 import { VersionChip } from '../chrome/VersionChip'
 import { useFleet } from '../engine/fleet'
@@ -17,7 +17,7 @@ import { delivering, heldRestart, restarting, restarts, useModels } from '../eng
 import { popIn, popOut, popoutOf, usePopouts, windows } from '../engine/popouts'
 import { diffLabel } from '@shared/live'
 import { currentTerminalTheme } from '../ui/theme'
-import { STATUS_TEXT } from '../orchestration/fleet'
+import { PAUSE_TEXT, STATUS_TEXT } from '../orchestration/fleet'
 import { newLimit, parseTokens } from '@shared/limit'
 import { countsTokens } from '../continuity/usageStore'
 import { fmtTokens } from '../continuity/format'
@@ -47,10 +47,25 @@ export default function ConsoleNode({ node }: Props) {
   )
 }
 
+/**
+ * The terminal, and by its onResize the program in it, gets the size of its box. A box with no height is that of
+ * a tile too small to read (zoom-compact), and says nothing about the size: the program keeps the one it has.
+ * Returns whether the box had a size.
+ */
+function fitToBox(term: Terminal, fit: FitAddon) {
+  if (!term.element?.parentElement?.clientHeight) return false
+  try {
+    fit.fit()
+  } catch {
+    /* not laid out yet, or hidden */
+  }
+  return true
+}
+
 export function ConsoleTerminal({ node }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
+  const fitAgain = useRef(() => {})
   const live = useApp((s) => !!s.live[node.id])
   const status = useApp((s) => s.statuses[node.id])
   const fontSize = useApp((s) => s.settings.fontSize)
@@ -76,12 +91,7 @@ export function ConsoleTerminal({ node }: Props) {
     term.loadAddon(new WebLinksAddon((_e, uri) => invoke('shell:openExternal', uri)))
     term.open(host.current!)
     termRef.current = term
-    fitRef.current = fit
-    try {
-      fit.fit()
-    } catch {
-      /* not laid out yet */
-    }
+    fitToBox(term, fit)
 
     // Let the CLI see Shift+Enter as a newline the way it does in common terminals.
     term.attachCustomKeyEventHandler((e) => {
@@ -136,8 +146,7 @@ export function ConsoleTerminal({ node }: Props) {
       release(buffer)
       if (buffer !== null) {
         setPhase('running')
-        // started elsewhere, or before a reload: how it was started is the main process's to say
-        const info = await request('pty:info', node.id)
+        const info = await attachConsole(node.id)
         if (cancelled) return
         useApp.getState().setLive(node.id, true, !!info?.autoApproves)
         // started elsewhere (a team console the fleet launched): a reopened board asks before resuming it too
@@ -150,14 +159,21 @@ export function ConsoleTerminal({ node }: Props) {
 
     // the window the terminal is in, which may not be this one: an observer reports with its own window's frames
     const view = host.current!.ownerDocument.defaultView as (Window & typeof globalThis) | null
+    let owed = false
     const ro = new (view ?? window).ResizeObserver(() => {
-      try {
-        fit.fit()
-      } catch {
-        /* hidden */
-      }
+      if (!fitToBox(term, fit) || !owed) return
+      // also when the terminal had this size already, and so its onResize said nothing: main may have another
+      owed = false
+      window.fb.send('pty:resize', node.id, term.cols, term.rows)
     })
-    ro.observe(host.current!)
+    ro.observe(box)
+    // A size is reported once, and none while the tile is out of view. Asked anew, it is reported as soon as the
+    // tile is in view, and again when it gets a height.
+    fitAgain.current = () => {
+      owed = true
+      ro.unobserve(box)
+      ro.observe(box)
+    }
     return () => {
       cancelled = true
       box.removeEventListener('paste', onPaste, true)
@@ -173,9 +189,14 @@ export function ConsoleTerminal({ node }: Props) {
   useEffect(() => {
     if (termRef.current && termRef.current.options.fontSize !== fontSize) {
       termRef.current.options.fontSize = fontSize
-      fitRef.current?.fit()
+      fitAgain.current()
     }
   }, [fontSize])
+  // Main starts consoles too (a team's), at a size of its own, and one that was running already may have had
+  // another tile or window: it gets the size of this one.
+  useEffect(() => {
+    if (live) fitAgain.current()
+  }, [live, node.id])
   useEffect(() => {
     if (termRef.current) termRef.current.options.theme = currentTerminalTheme()
   }, [themeKey])
@@ -220,7 +241,7 @@ export function ConsoleTerminal({ node }: Props) {
     setPhase('running')
     if (resume) term.write('\x1b[38;2;255;106;69m⟳ Restoring console, picking up the last conversation…\x1b[0m\r\n')
     try {
-      await startConsole(node, term.cols, term.rows, resume)
+      if (!(await startConsole(node, term.cols, term.rows, resume))) return setPhase('exited')
       // From now on a reopened board asks before resuming.
       useApp.getState().updateNodeData(node.id, { launch: 'ask', forkFrom: undefined })
     } catch (e) {
@@ -320,7 +341,7 @@ export function ConsoleHeader({ node }: Props) {
       <LimitPill node={node} />
       <span className="status-pill" title={doubt ? pauseNotes({ failed: [], partial: [], unconfirmed: [], [doubt]: [node.id] }, () => 'Paused')[0] : doing}>
         <span className="status-dot" />
-        {doing ? <span className="status-doing">{doing}</span> : doubt ? (doubt === 'partial' ? 'paused in part' : 'pause not confirmed') : STATUS_TEXT[status]}
+        {doing ? <span className="status-doing">{doing}</span> : doubt ? PAUSE_TEXT[doubt] : STATUS_TEXT[status]}
       </span>
     </div>
   )
