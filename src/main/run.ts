@@ -335,13 +335,13 @@ const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
 const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=no']
 
 /**
- * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
- * would double their cost. It would run one if it had to fetch an object that a partial clone lacks, so on these it may
- * not (a git that does not know the variable has no hooks in its config either). A call that is not in this list is
+ * Calls that only look at refs, commits, trees, the index or the config. Git runs no hook on them, so it need not be asked,
+ * which would double their cost. It would run one if it had to fetch an object that a partial clone lacks, so on these it
+ * may not (a git that does not know the variable has no hooks in its config either). A call that is not in this list is
  * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed. Nor is `status`:
  * to tell a renamed file it compares contents, and in a partial clone it has to fetch them.
  */
-const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
+const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|ls-tree|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
 
 /**
  * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
@@ -573,18 +573,35 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
   }
 }
 
+/**
+ * Whether a .gitattributes in the commit puts anything into Git LFS. In a partial clone one that is not here does not
+ * count: it is in a folder that was never checked out, so nobody has put a file into LFS there. Nor is it fetched. Git does
+ * that for whatever it is told to read, and before 2.45 it cannot be told not to. From 2.55 on `git grep` in a commit wants
+ * them all before it looks, and ends where it may not have them. So git is asked first which of them are here. Throws where
+ * git gives no answer.
+ */
+async function namesLfs(cwd: string, commit: string): Promise<boolean> {
+  const ask = async (args: string[], input?: string) => {
+    // ponytail: a line for each file of the commit, some 100 MB for a million. One of over two million is not pushed
+    const r = await git(cwd, args, { input, maxBuffer: 1 << 28 })
+    if (r.code !== 0) throw new Error(r.stderr)
+    return r.stdout
+  }
+  const files = await ask(['ls-tree', '-r', '-z', '--full-tree', commit])
+  const ids = [...files.matchAll(/(?<=^|\0)100\d+ blob (\w+)\t([^\0]*\/)?\.gitattributes\0/g)].map((m) => m[1])
+  if (!ids.length) return false
+  const here = (await ask(['rev-list', '--objects', '--ignore-missing', '--missing=print', '--stdin'], `${ids.join('\n')}\n`)).match(/^\w+/gm)
+  return !!here && (await ask(['cat-file', '--batch', '--buffer'], `${here.join('\n')}\n`)).includes('filter=lfs')
+}
+
 async function upload(cwd: string, commit: string, say: (message: string) => void, again: string, stop: AbortSignal): Promise<string> {
   // git-lfs reads .lfsconfig in the folder that git tells it: the one that is looked at below
   const env = { ...(await gitEnv()), GIT_WORK_TREE: workTree(cwd) }
   if (!findExecutable('git-lfs', env)) return ''
-  const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
-  // in a partial clone it would fetch each .gitattributes that is not here, one by one. Those are of folders that were
-  // never checked out, so nobody has put a file into LFS there
-  const look = await git(cwd, ['grep', '-qF', 'filter=lfs', commit, '--', ':(top,glob)**/.gitattributes'], { env: { GIT_NO_LAZY_FETCH: '1' } })
-  if (look.code === 1) return ''
-  if (look.code !== 0) return unknown(look.stderr)
+  const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().replace(/^(warning: .*\n)+/, '').split('\n')[0]}).`
   let off: Record<string, string>
   try {
+    if (!(await namesLfs(cwd, commit))) return ''
     const other = await otherLfsConfig(cwd, commit, again)
     if (other) return other
     off = await hooksOff(cwd, env, GIT_OPTS)

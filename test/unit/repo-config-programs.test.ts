@@ -124,7 +124,9 @@ test('nor has a git that did not answer in time', async (t) => {
 
 test('nor has one that lists nothing of a repository, as it may belong to another user', async (t) => {
   const d = repo([['filter.x.clean', 'some-program']])
-  gitStartedBy(t, (real, file, args, opts, done) => real(file, args, { ...opts, env: { ...opts.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } }, done))
+  // not the user's settings or the machine's, which may trust every folder, as on GitHub's runners
+  const env = { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1', GIT_CONFIG_GLOBAL: path.join(ALL, 'none'), GIT_CONFIG_NOSYSTEM: '1' }
+  gitStartedBy(t, (real, file, args, opts, done) => real(file, args, { ...opts, env: { ...opts.env, ...env } }, done))
   await assert.rejects(programsInRepoConfig(d), UNREAD)
 })
 
