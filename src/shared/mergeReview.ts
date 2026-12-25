@@ -537,6 +537,7 @@ const looksLike = (found: [string, string][]) => `what looks like ${[...new Set(
 /** One side of a file's hunks: the lines that came in, or those that went. */
 const side = (hunks: string[], sign: '+' | '-') => hunks.filter((l) => l.startsWith(sign)).map((l) => l.slice(1))
 
+const RUNS_CHANGED = 'changes what a check or build runs'
 /** Blocks of a package.json, besides `scripts`, that say how a check or a hook runs. */
 const RUNS = ['jest', 'vitest', 'mocha', 'ava', 'tap', 'nyc', 'c8', 'babel', 'eslintConfig', 'husky', 'lint-staged', 'simple-git-hooks', 'wireit', 'nx']
 
@@ -561,7 +562,6 @@ function changesChecks(hunks: string[]): string | null {
     return scripts
   }
 }
-const RUNS_CHANGED = 'changes what a check or build runs'
 
 /** What CI runs, for the services whose files people know by name. */
 const CI = /^\.(github\/(workflows|actions)|circleci)\/|(^|\/)(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/

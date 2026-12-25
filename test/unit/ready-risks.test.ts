@@ -15,7 +15,7 @@ const { shownDiff, readyRisks } = await import('../../src/main/fleet')
 const { COMMITS_UNREAD, RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-repo-'))
-const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+const env: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
 const sh = (...a: string[]) => execFileSync('git', a, { cwd: repo, env, encoding: 'utf8' }).trim()
 const put = (f: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true })
@@ -160,6 +160,25 @@ test('a secret that a later commit took out again is still in the history, and t
   commit()
   put('src/pay.ts', 'export {}\n')
   assert.deepEqual(await readyRisks(repo, was, commit(), []), { risks: [], risksUnread: [] })
+
+  // nor where a clock was wrong: by date, a side branch would come before the commit it was made on
+  const main = sh('symbolic-ref', '--short', 'HEAD')
+  const save = (file: string, text: string, year: number) => {
+    put(file, text)
+    env.GIT_COMMITTER_DATE = `${year}-01-01T00:00:00Z`
+    const id = commit()
+    delete env.GIT_COMMITTER_DATE
+    return id
+  }
+  const before = save('src/pay.ts', `const k = "${key(5)}"\n`, 2019)
+  save('src/pay.ts', 'export {}\n', 2030)
+  sh('checkout', '-qb', 'aside')
+  save('src/pay.ts', `const k = "${key(5)}" // back\n`, 2020)
+  save('src/pay.ts', 'export {}\n', 2021)
+  sh('checkout', '-q', main)
+  save('src/other.ts', 'export {}\n', 2031)
+  sh('merge', '-q', '--no-edit', 'aside')
+  assert.deepEqual((await readyRisks(repo, before, sh('rev-parse', 'HEAD'), [])).risks, [])
 })
 
 test('a test file that is left empty is told from one that only lost its first lines, whatever git shows around a change', async () => {
