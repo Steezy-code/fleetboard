@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { endReaders } from '../support/pty-readers'
 
 const VARIABLE = 'NoDefaultCurrentDirectoryInExePath'
 const windows = { skip: process.platform !== 'win32' && 'Windows only' }
@@ -24,6 +25,7 @@ const seen = path.join(dir, 'seen.txt')
 const ptys = new PtyManager(() => null, () => ({ ...DEFAULT_SETTINGS, customAgents: [{ id: 'fb-guard', name: 'Guard', bin: tool, custom: true }] as never[] }))
 after(async () => {
   await ptys.dispose()
+  endReaders()
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 

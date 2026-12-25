@@ -115,7 +115,7 @@ One console opened and closed first, so that what loads once is not counted. The
 - Main's private memory went from 111 to 1,043 MB over the 31 before, and from 93 to 84 MB after. Before, it did not come back by itself. In plain Node each kept 42 MB.
 - While it is open a console costs main about 34 MB, before and after, besides its `conhost.exe` and the programs in it.
 - The `conhost.exe` and what belongs to it stay until the app quits. It would end if main closed the console's input pipe, but so would whatever the console had left running in its terminal (`start /b` in cmd), as a test with such a program showed. node-pty has let go of the console by then, so nothing says whether there is one.
-- The programs a console leaves behind run on as before. What they print is now dropped; it used to fill a pipe that nobody read, which holds such a program up once the pipe is full.
+- The programs a console leaves behind run on as before, seen on Windows build 26300, the only one tried. What they print is now dropped; it used to fill a pipe that nobody read, which holds such a program up once the pipe is full.
 - node-pty has no public way to do this. Its `kill()` is not one for a console that has ended: it starts `process.execPath`, which is Fleetboard itself in the packaged app, and ends what has the console's old process number. So `releaseReader` in `pty.ts` reaches for the thread's own `dispose()`, and `test/unit/pty-release.test.ts` fails on Windows if an upgrade changes that.
 
 ### Board saves hold main for about half as long; they are still synchronous

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { endReaders } from '../support/pty-readers'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-ptycmd-'))
 const seen = path.join(dir, 'seen.json')
@@ -36,6 +37,7 @@ before(async () => {
 })
 after(async () => {
   await ptys?.dispose()
+  endReaders()
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 
