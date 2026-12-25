@@ -1,4 +1,5 @@
 import { execFile, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
 import path from 'node:path'
 import { loginEnv } from './env'
 import { dirs } from './paths'
@@ -147,18 +148,36 @@ const NAMES_A_PROGRAM = /^(filter\..+\.(clean|smudge|process)|credential\.(.+\.)
 /** Filters a repository may name without being suspect: tools the user installed for exactly this. */
 const KNOWN_FILTER = /^"?git[- ](lfs|crypt)"?(\s|$)/i
 
+/** Whether git could find a repository from this folder: here or in one above it, a bare one too. What cannot be looked at may be one. */
+function mayBeRepo(cwd: string): boolean {
+  try {
+    // from the real path, as git does: behind a link the folders above are others
+    for (let dir = fs.realpathSync(cwd); ; dir = path.dirname(dir)) {
+      // every repository has a HEAD, and a bare one has it in the folder itself
+      if (['.git', 'HEAD'].some((f) => fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false }))) return true
+      if (path.dirname(dir) === dir) return false
+    }
+  } catch {
+    return true
+  }
+}
+
 /**
  * The keys in a repository's own config (with what it includes) that would have git run a program
  * the repository chose. Reading config runs nothing, so a repo the user never opened is read before
  * anything else is done in it. Its own is every scope but the user's (global) and the machine's
  * (system): .git/config, and .git/config.worktree, which git reads too once extensions.worktreeConfig
  * is set, and which `--local` leaves out.
+ *
+ * Throws when that config could not be read: nobody knows then what git would run there. Git's exit code
+ * does not say whether there is a repository at all, so where it lists nothing the folders are looked at.
  */
 export async function programsInRepoConfig(cwd: string): Promise<string[]> {
   const env = await gitEnv()
   const config = (args: string[]) => run('git', [...GIT_OPTS, 'config', '--includes', '--list', '-z', ...args], { cwd, env, timeout: 5000 })
   // -z entries are key LF value; with --show-scope each is preceded by its scope
   let entries: string[] = []
+  let failed: RunOut | undefined
   const scoped = await config(['--show-scope'])
   if (scoped.code === 0) {
     const parts = scoped.stdout.split('\0')
@@ -167,9 +186,17 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
     // git before 2.26 has no --show-scope: read the two scopes one by one rather than call the repo clean.
     // --worktree reads .git/config again where the extension is off, which only repeats a key.
     const [local, worktree] = await Promise.all([config(['--local']), config(['--worktree'])])
-    // not a repository: there is no config of its own, and git will run nothing in it either
-    if (local.code !== 0) return []
     entries = [local, worktree].flatMap((r) => (r.code === 0 ? r.stdout.split('\0') : []))
+    // --worktree also fails where git has no such file or does not read it, which is where the extension is off
+    if (local.code !== 0) failed = local
+    else if (worktree.code !== 0 && entries.some((e) => /^extensions\.worktreeconfig(\n|$)/i.test(e))) failed = worktree
+  }
+  // a repository always has settings of its own, but git does not list those of another user's
+  if (failed || !entries.length) {
+    if (!mayBeRepo(cwd)) return []
+    // only finds the repository, and says what is wrong with it
+    const { stderr } = failed ?? (await run('git', [...GIT_OPTS, 'rev-parse', '--git-dir'], { cwd, env, timeout: 5000 }))
+    throw new Error(`its git config could not be read (${stderr.trim().split('\n')[0]!.replace(/^fatal: /, '') || 'git lists nothing from it'}), so it was left alone`)
   }
   const found = new Set<string>()
   for (const entry of entries) {
