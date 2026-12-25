@@ -8,10 +8,11 @@ import { refusedHere } from '../test/support/posix-only.mjs'
 import { removeTree } from '../test/support/remove-tree.mjs'
 
 /**
- * How long one test may take: the slowest needs about half a minute on a busy machine.
+ * How long one test may take: the slowest needs about half a minute on a busy machine. Node 22 (.nvmrc, CI)
+ * counts it for each file instead, all its tests together, and ends a file that takes longer.
  *
- * ponytail: Node has no such limit for a whole file. One that leaves something open (a timer, a server, a
- * child process) once its tests are done, or have run out of time, still holds up the run for good.
+ * ponytail: a newer Node has no such limit for a whole file. One that leaves something open (a timer, a
+ * server, a child process) once its tests are done, or have run out of time, still holds up the run for good.
  */
 const TEST_MS = 180_000
 
