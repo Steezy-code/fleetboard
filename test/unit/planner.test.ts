@@ -1326,3 +1326,48 @@ test('where only what the plan has just started is left to close, the question a
     assert.equal(nodes().length, text.includes('two') ? 2 : 1)
   }
 })
+
+test('a handoff that somebody misses says who, by the name he had, and goes to and from the others', async () => {
+  const step = (from: string[], to: string[]) => ({ type: 'handoff', from, to })
+  const kill = { type: 'kill', targets: ['web'] }
+  const cases: [string[], string[], string[], string, string][] = [
+    [['Maya'], ['Dax', 'Nova'], ['c3'], 'Maya', 'Nova is no longer there.'],
+    [['Maya', 'Rafa'], ['Dax'], ['c0'], 'Rafa', 'Maya is no longer there.'],
+    [['Maya', 'Rafa'], ['Dax', 'Nova', 'web'], ['c0', 'c3'], 'Rafa', 'Maya, Nova are no longer there. Left out web: a terminal cannot take over work.']
+  ]
+  for (const [from, to, gone, left, note] of cases) {
+    // closed while "confirm?" is open, or while the question about the brief is
+    for (const early of [true, false]) {
+      withShells([], 2)
+      ipc.handle('pty:kill', () => {})
+      useApp.setState({ approving: { c2: true } })
+      await withBrief('close web when the work is handed on', [step(from, to), kill])
+      if (early) useApp.getState().removeNodes(gone)
+      const done = runCommand('confirm', 'typed')
+      await settled()
+      if (!early) useApp.getState().removeNodes(gone)
+      asked()[0]!.resolve(true)
+      await done
+      assert.deepEqual(typedTo(), ['c2'], JSON.stringify(lines()))
+      // the brief has the work of everyone who was there when it was written
+      assert.ok(lines().includes(`Handed ${early ? left : from.join(', ')} → Dax. ${note}`), JSON.stringify(lines()))
+      assert.equal(useVoice.getState().reply, `On it. ${note}`)
+    }
+  }
+})
+
+test('what a plan did not do is said in short, and a handoff to nobody is one', async () => {
+  const long = 'look at every file. '.repeat(75).trim()
+  withShells()
+  useApp.setState((s) => ({ settings: { ...s.settings, autoApprove: true } }))
+  await withBrief('close web when the work is handed on', [
+    { type: 'handoff', from: ['Rafa'], note: 'go on' }, { type: 'spawn', agent: 'claude', count: 1, prompt: long }, send('them', long), { type: 'kill', targets: ['web'] }
+  ])
+  const { steps } = useVoice.getState().pending!
+  assert.equal(steps[0], 'hand off Rafa → nobody with “go on”')
+  assert.ok(steps[1]!.includes(long) && steps[2]!.includes(long), 'the plan itself shows all of it')
+  await runCommand('confirm', 'typed')
+  const short = '“look at every file. look at every file. look at every file.…”'
+  assert.equal(lastLine(), `Not done after that: spawn 1 Claude Code, told ${short}, send ${short} → the new Claude Code, close 1 console · web`)
+  useApp.setState((s) => ({ settings: { ...s.settings, autoApprove: false } }))
+})

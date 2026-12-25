@@ -528,20 +528,21 @@ export function askToSend(risky: Map<string, string[]>, alone = true): Promise<b
 }
 
 /**
- * `full`: with all of the first message to an agent that approves its own prompts, or takes it as a command.
- * `whole`: with all of every text that it sends.
+ * How much of a text that goes out is shown: its start (`short`), all of one that a new agent acts on without asking or
+ * takes as a command (`asked`, as a plan is asked about), or all of every one (`whole`, where nothing else shows it before it goes).
  */
-export function describe(a: Action, full = false, whole = false): string {
-  const quoted = (text: string, all = whole) => (all ? inFull(shownText(text)) : `“${clip(text)}”`)
+type Texts = 'short' | 'asked' | 'whole'
+export function describe(a: Action, texts: Texts = 'short'): string {
+  const quoted = (text: string, asked = false) => (texts === 'whole' || (texts === 'asked' && asked) ? inFull(shownText(text)) : `“${clip(text)}”`)
   switch (a.type) {
     case 'spawn': {
       const told = firstMessage(a)
-      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${quoted(told, whole || (full && (useApp.getState().settings.autoApprove || isCommand(told))))}` : ''}`
+      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${quoted(told, useApp.getState().settings.autoApprove || isCommand(told))}` : ''}`
     }
     case 'send': {
       const { ids } = recipients(a)
       // of those that act on it by themselves, the others have a question of their own (mayRunIn)
-      const text = quoted(a.text, whole || ids.some((id) => isNew(id) && asksFirst(a, id)))
+      const text = quoted(a.text, ids.some((id) => isNew(id) && asksFirst(a, id)))
       return `${a.submit ? 'send' : 'type'} ${text} → ${who(a, ids)}`
     }
     case 'pause':
@@ -570,7 +571,7 @@ export function describe(a: Action, full = false, whole = false): string {
     case 'handoff': {
       const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from : byName(a.from)).join(', ') || 'the current console'
       const to = namesOf(there(a.takes ?? []).filter((id) => !isShell(id)))
-      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', '))}${a.note ? ` with ${quoted(a.note)}` : ''}`
+      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ') || 'nobody')}${a.note ? ` with ${quoted(a.note)}` : ''}`
     }
     case 'openPanel':
       return `open ${a.name}`
@@ -591,8 +592,8 @@ export function describe(a: Action, full = false, whole = false): string {
 const closesNobody = ({ targets, stays = [] }: Of<'kill'>) =>
   `close ${targets.join(', ')}${stays.length ? `, but ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}` : ''}`
 
-/** Each step of a plan in words, with the `whole` of its texts where nothing else shows them before they go. */
-export const describeAll = (actions: Action[], whole = false) => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, true, whole))).filter(Boolean)
+/** Each step of a plan in words. */
+export const describeAll = (actions: Action[], texts: Texts = 'asked') => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, texts))).filter(Boolean)
 
 /** Names for a step's targets; pronouns stay as said until a plan is made of it. */
 function who({ targets, at }: { targets: string[]; at?: unknown }, ids: string[]) {
@@ -869,7 +870,9 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       return { ok: true, line: `Wired ${nameOrKind(from)} → ${nameOrKind(to)}` }
     }
     case 'handoff': {
-      const gone = (names: string[] = []) => ({ ok: false, line: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} no longer there, so nothing was handed off.` })
+      const away = (names: string[]) => `${names.join(', ').replace(/^the new/, 'The new')} ${names.length > 1 ? 'are' : 'is'} no longer there`
+      const gone = (names: string[] = []) => ({ ok: false, line: `${away(names)}, so nothing was handed off.` })
+      const lost = (ids: string[] = [], names: string[] = []) => names.filter((_, i) => ids[i] && !there([ids[i]], made).length)
       const fromIds = a.at ? there(a.at, made) : handsOff(a.from)
       if (!fromIds.length) {
         const names = byName(a.from).join(' or ')
@@ -884,14 +887,18 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
         const names = toIds.length ? there(toIds).filter((id) => !isShell(id) && autoApproves(id)).map(nameOf) : useApp.getState().settings.autoApprove ? [`the new ${agentLabel(toAgentId ?? '')}`] : []
         return !names.length || askToSend(new Map(names.map((name) => [name, [shownText(text)]])))
       }
+      const shells = toIds.filter(isShell)
+      const terminals = shells.length ? `Left out ${namesOf(shells)}: a terminal cannot take over work.` : ''
+      // by name before it starts: one that is closed while the brief is written or asked about has none after it
+      const from = namesOf(fromIds)
       try {
         const ids = await handoff({ fromIds, toAgentId: toAgentId ?? undefined, toIds: toIds.length ? toIds : undefined, note: a.note, ask: a.byModel ? ask : undefined })
         if (!ids.length) return { ok: false, line: 'Nothing was handed off.' }
         touch(ids)
         if (!toIds.length && ids[0]) made?.set(a.starts?.[0] ?? '', ids[0])
-        const shells = toIds.filter(isShell)
-        const note = shells.length ? `Left out ${namesOf(shells)}: a terminal cannot take over work.` : ''
-        return { ok: true, line: `Handed ${namesOf(fromIds)} → ${namesOf(ids)}${note && `. ${note}`}`, note }
+        const missing = [...lost(a.at, a.from), ...lost(a.takes, a.to)]
+        const note = [missing.length && `${away(missing)}.`, terminals].filter(Boolean).join(' ')
+        return { ok: true, line: `Handed ${from} → ${namesOf(ids)}${note && `. ${note}`}`, note }
       } catch (e: any) {
         return { ok: false, line: `Handoff failed: ${e?.message ?? e}` }
       }

@@ -671,7 +671,8 @@ async function execute(actions: Action[], sayText: string) {
     if (!r.ok && a.type === 'handoff') failed = 'handoff'
     else if (!r.ok && (a.type === 'spawn' || a.type === 'send')) failed = 'other'
   }
-  const steps = describeAll(left).join(', ')
+  // in short: it is read aloud too, and the plan has shown all of it
+  const steps = describeAll(left, 'short').join(', ')
   const rest = steps && `Not done after that: ${steps}`
   if (rest) results.push({ ok: false, line: rest })
   for (const r of results) if (r.line) thread().add(r.ok ? 'system' : 'error', r.line)

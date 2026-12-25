@@ -86,6 +86,20 @@ test('a loop on all reaches the agents only: a terminal would run its instructio
   assert.doesNotMatch(loops.describeLoop(picked), /never to a terminal/)
 })
 
+test('a picked console whose agent was removed is left out: it starts as a shell the next time', () => {
+  const app = useApp.getState()
+  const plain = (id: string, data: object) => ({ id, type: 'console', x: 0, y: 0, w: 100, h: 100, z: 1, data: { name: id, ...data } })
+  const p = app.project!
+  useApp.setState({
+    project: { ...p, workspaces: p.workspaces.map((w) => ({ ...w, nodes: [plain('own', { agentId: 'mine' }), plain('dev', { agentId: 'mine', command: 'npm run dev' }), plain('sh', { agentId: 'shell' })] })) } as any,
+    settings: { ...app.settings, customAgents: [{ id: 'mine', name: 'Mine', bin: 'mine' }] as any }
+  })
+  const l = loops.newLoop({ target: { kind: 'pick', ids: ['sh', 'own', 'dev', 'closed'] } })
+  assert.deepEqual(loops.loopTargets(l), ['sh', 'own', 'dev'])
+  useApp.setState({ settings: app.settings })
+  assert.deepEqual(loops.loopTargets(l), ['sh', 'dev'], 'those two were picked as what they are')
+})
+
 test('a loop with a run limit retires itself', () => {
   const l = loops.newLoop({ instruction: 'go', target: { kind: 'pick', ids: ['idle1'] }, stop: { ...loops.DEFAULT_STOP, afterRuns: true, runs: 2 } })
   loops.upsertLoop(l)

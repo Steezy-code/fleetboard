@@ -170,7 +170,7 @@ function OptionRow({ o, i, primary, enter, ran }: { o: HelmOption; i: number; pr
   // What runs is what the card shows: the model's own label and description sit beside it, but a
   // click (or Enter) does the payload, which comes from a snapshot holding other people's text. So all of it is there.
   const payload =
-    o.kind === 'actions' ? describeAll(o.actions!, true).join(' → ')
+    o.kind === 'actions' ? describeAll(o.actions!, 'whole').join(' → ')
     : o.kind === 'send' ? `${o.submit === false ? 'Type' : 'Send'} to ${o.targets!.join(', ')}: ${inFull(shownText(o.text!))}`
     : o.kind === 'team' ? shownText(o.goal!)
     : o.kind === 'brainstorm' ? `Brainstorm ${inFull(shownText(o.topic!))}`
