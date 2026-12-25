@@ -21,7 +21,7 @@ a{color:#d2391c;text-decoration:none;border-bottom:1px solid rgba(210,57,28,.3)}
 strong{font-weight:650;color:#111}
 ul,ol{margin:0 0 9pt;padding-left:17pt}
 li{margin:2pt 0}
-p,li{overflow-wrap:anywhere}
+p,li{overflow-wrap:break-word}
 li>p{margin:0}
 li input[type=checkbox]{margin:0 5pt 0 -14pt;vertical-align:-1pt}
 blockquote{margin:10pt 0;padding:7pt 12pt;border-left:3pt solid #ff4a2b;background:#fdf3f0;color:#4a3f39;border-radius:0 4pt 4pt 0}

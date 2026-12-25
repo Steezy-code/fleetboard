@@ -414,6 +414,7 @@ export interface TreeEntry {
 }
 
 /** The most of a project's path that a Night log entry keeps: what looks for a project cuts its path the same way. */
+// ponytail: two projects whose paths share their first 200 characters count as one
 export const MAX_PROJECT = 200
 
 /** One line of the Night log (main/journal.ts). */

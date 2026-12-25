@@ -772,9 +772,9 @@
 .doc-md > h1:first-child {
   margin-top: 0.1em;
 }
-/* a word longer than the line stays on the page; not in tables, whose columns would then be cut to letters */
+/* a word longer than the line stays on the page; not `anywhere`, which a table in a list inherits and then cuts its columns to letters */
 .doc-md :is(p, li) {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .doc-dim {
   color: var(--muted);

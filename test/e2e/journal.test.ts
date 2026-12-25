@@ -17,9 +17,11 @@ test('a console starting, and a prompt answered for you, are both in the night l
     await app.waitStatus(id, 'idle')
     await app.eval(({ id }) => (window as any).__fleetboard.sendToConsole(id, 'deploy again', true), { id })
     await app.waitStatus(id, 'needs-you')
+    // the hook that sets the status comes before the dialog is drawn, and until then there is nothing to answer
+    await app.waitFor(() => app.invoke('pty:prompt', id), { label: 'the dialog on screen' })
 
     // answered on the board, which is the thing the log exists to be able to tell you about
-    await app.invoke('pty:answer', id, { option: 'Yes' })
+    assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: true })
 
     const dir = path.join(sb.fbHome, 'journal')
     const lines = await app.waitFor(
@@ -155,11 +157,20 @@ test('the day as one document: what was merged and checked, on one tile that is 
     })
     await app.eval(() => document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
     await app.waitFor(async () => /pointed something out once/.test(await page()), { label: 'what was typed brought it up to date' })
-    // a title with nowhere to break stays on the page, on the tile and in the PDF made of it
+    // a title with nowhere to break stays on the page, on the tile and in the PDF made of it,
+    // and a table in a list, as another document can have, keeps the words of its narrow column whole
     const over = await app.eval(async () => {
       const doc = document.querySelector('.docnode .doc-md')!
       const { useApp, exportHelpers } = (window as any).__fleetboard
-      const md = useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).find((n: any) => n.type === 'doc').data.markdown
+      const node = useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).find((n: any) => n.type === 'doc')
+      const md = `${node.data.markdown}\n- a table\n\n  | retries | note |\n  |---|---|\n  | 3 | ${'some words '.repeat(60)} |\n`
+      useApp.getState().updateNodeData(node.id, { markdown: md })
+      while (!doc.querySelector('li th')) await new Promise((r) => setTimeout(r, 50))
+      const linesOf = (root: ParentNode) => {
+        const text = document.createRange()
+        text.selectNodeContents(root.querySelector('li th')!)
+        return text.getClientRects().length
+      }
       const pdf = document.createElement('iframe')
       pdf.style.cssText = 'position:fixed;width:700px;height:900px'
       pdf.srcdoc = exportHelpers.markdownToHtmlDocument(md, 'Digest')
@@ -167,11 +178,11 @@ test('the day as one document: what was merged and checked, on one tile that is 
       document.body.append(pdf)
       await loaded
       const page = pdf.contentDocument!.documentElement
-      const by = { li: page.querySelectorAll('li').length, tile: doc.scrollWidth - doc.clientWidth, pdf: page.scrollWidth - page.clientWidth }
+      const by = { tile: doc.scrollWidth - doc.clientWidth, pdf: page.scrollWidth - page.clientWidth, titles: page.querySelectorAll('li').length - 1, retries: [linesOf(doc), linesOf(page)] }
       pdf.remove()
       return by
     })
-    assert.deepEqual(over, { li: 1, tile: 0, pdf: 0 })
+    assert.deepEqual(over, { tile: 0, pdf: 0, titles: 1, retries: [1, 1] })
     const tiles = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.workspaces.flatMap((w: any) => w.nodes).filter((n: any) => n.type === 'doc').length)
     assert.equal(tiles, 1, 'the same tile')
     assert.deepEqual(app.rendererErrors, [])
