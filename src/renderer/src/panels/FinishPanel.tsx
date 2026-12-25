@@ -74,6 +74,7 @@ export default function FinishPanel({ id }: { id?: string }) {
     try {
       const p = await settle()
       if (how === 'pr') {
+        if (p.unread) throw new Error(p.unread)
         const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
         return app.closePanel()
@@ -116,7 +117,7 @@ export default function FinishPanel({ id }: { id?: string }) {
             <Switch title="After merging, close the console and delete the worktree" on={tidy} onChange={setTidy} /> After merging, close the console and delete the worktree
           </label>
           <span className="spacer" />
-          <button className="btn" disabled={blocked} onClick={() => finish('pr')}>
+          <button className="btn" disabled={blocked || !!seen?.unread} onClick={() => finish('pr')}>
             <GitPullRequest size={13} /> {files.length ? 'Commit and open draft PR' : 'Open draft PR'}
           </button>
           <button className="btn primary" disabled={blocked} onClick={() => finish('merge')}>
@@ -127,6 +128,7 @@ export default function FinishPanel({ id }: { id?: string }) {
     >
       {error && <div className="hint-box" role="alert">{error}</div>}
       {working && <div className="hint-box">{name} is still working. Only what is shown here is taken.</div>}
+      {!nothing && seen?.unread && <div className="hint-box">You can merge this, but not open a pull request. {seen.unread}</div>}
       {nothing && <div className="empty">Nothing to finish: no commits and no changes of its own yet.</div>}
       {!nothing && seen && (
         <div className="settings-row">

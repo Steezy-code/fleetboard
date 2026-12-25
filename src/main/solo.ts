@@ -148,7 +148,7 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
     shownDiff(projectPath, `${mine}...${head}`),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
-    beforePush(dir, mine, head)
+    beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])
   return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
 }

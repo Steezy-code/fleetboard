@@ -171,11 +171,11 @@ function findMember(s: FleetState, ref: string): FleetMember | undefined {
  * with it now: this module parses --numstat and --stat output, which LC_ALL=C exists to keep stable,
  * and it used to set GIT_TERMINAL_PROMPT alone.
  */
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+async function git(cwd: string, args: string[]): Promise<{ ok: boolean; code: number; out: string; err: string }> {
   // the team's commits, merges, worktree adds and removals are the app's, made on files agents wrote:
   // no repository hook runs on them, the user's own checkout included (run.ts git)
   const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
-  return { ok: r.code === 0, out: r.stdout.trim(), err: r.stderr.trim() }
+  return { ok: r.code === 0, code: r.code, out: r.stdout.trim(), err: r.stderr.trim() }
 }
 
 export const slugify = (t: string) =>
@@ -753,9 +753,9 @@ export const bareAddress = (url: string) => url.replace(/([a-z][\w+.-]*:\/\/)[^/
 export async function beforePush(cwd: string, from: string, head: string): Promise<PushPreview> {
   const [urls, bases] = await Promise.all([git(cwd, ['remote', 'get-url', '--push', '--all', 'origin']), git(cwd, ['merge-base', '--all', from, head])])
   if (!urls.ok) return { to: [], own: 0 }
-  const shared = bases.out.split('\n').filter(Boolean)
-  const own = shared.length ? await git(cwd, ['rev-list', '--count', ...shared, '--not', '--remotes=origin']) : { ok: true, out: '0', err: '' }
-  if (!own.ok) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
+  const own = bases.ok ? await git(cwd, ['rev-list', '--count', ...bases.out.split('\n'), '--not', '--remotes=origin']) : bases
+  // merge-base ends with 1 where the two have nothing in common, and with more where it could not tell
+  if (!own.ok && bases.code !== 1) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
   return { to: urls.out.split('\n').map(bareAddress), own: Number(own.out) }
 }
 
@@ -1624,12 +1624,15 @@ export async function register(c: MainContext) {
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
+  // a card saved by an older version. The branch may have moved on since, and nobody was shown that
+  const NO_HEAD = 'This card does not say which commit it is for, so nothing was pushed. Have the team finish again, and open the pull request from its new card.'
   /** What the user reads before they press "Open draft PR". */
   ipc.handle('fleet:beforePr', async (_e, projectId: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) throw new Error('Nothing to open a PR for.')
-    const head = s.ready!.head ?? 'HEAD'
+    const head = s.ready!.head
+    if (!head) throw new Error(NO_HEAD)
     const into = await intoBranch(s.projectPath)
     const push = await beforePush(lead.cwd, lead.base ?? `${head}~1`, head)
     if (!push.to.length) throw new Error('This repository has no origin to push to.')
@@ -1654,12 +1657,13 @@ export async function register(c: MainContext) {
     if (!ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
     // as Merge does: the card the user confirmed, and not one that took its place while they were asked
     if (head !== ready.head) return { ok: false, error: 'The Ready card changed since you looked at it. Check it again, then open the pull request.' }
+    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
+    const at = ready.head
+    if (!at) return { ok: false, error: NO_HEAD }
     const gone = () => s.ready !== ready || lead.status === 'closed' || closing.has(lead.id) || merging.has(projectId)
     const meanwhile = { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
     const into = await intoBranch(s.projectPath, shown).catch((e: Error) => e)
     if (into instanceof Error) return { ok: false, error: into.message }
-    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const at = ready.head ?? 'HEAD'
     // right before the upload too: a Discard that came earlier has found none to end
     if (gone()) return meanwhile
     const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'), 'have the Lead commit it and finish again')

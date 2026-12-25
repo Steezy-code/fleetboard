@@ -191,6 +191,7 @@ const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
 await team('stray', anew)
+await team('old', work)
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
 /** how long it takes to end a console */
@@ -266,14 +267,21 @@ test('neither a replace ref nor a grafts file changes what is shown', async () =
   await shown()
 })
 
-test('a submodule’s new commit is shown whatever .gitmodules says, and is not pushed where nobody could fetch it', async () => {
-  const at = await solo(pointer, submodule, '')
+test('a submodule’s new commit is shown whatever .gitmodules says, and a push takes along nothing of the submodule', async () => {
+  const at = await solo((top) => {
+    pointer(top)
+    // on no branch there, as the release of a library can be
+    g(path.join(top, 'sub'), 'tag', 'v1')
+    g(path.join(top, 'sub'), 'push', '-q', 'origin', 'v1')
+    commit(path.join(top, 'sub'), 'more of it')
+  }, submodule, '')
   // as a user has it who wants a push to bring the submodules along
   g(at.d, 'config', 'submodule.recurse', 'true')
+  g(at.d, 'config', 'push.recurseSubmodules', 'on-demand')
   const p = await at.look()
   assert.match(p.diff, /^\+Subproject commit /m)
-  assert.match(await at.push(p), /^Push failed: The following submodule paths contain changes that can\nnot be found on any remote:\n {2}sub\n/)
-  assert.deepEqual([branches(at.remote), branches(`${at.d}-sub.git`)], [[], []])
+  assert.equal(await at.push(p), OPENED[1].trim())
+  assert.deepEqual([branches(at.remote), g(`${at.d}-sub.git`, 'log', '--all', '--format=%s').split('\n')], [[at.branch], ['s2', 's1']])
 
   const crew = await teamOf('pointer')
   assert.deepEqual(crew.ready().files, ['.gitmodules', 'sub'])
@@ -283,6 +291,10 @@ test('a submodule’s new commit is shown whatever .gitmodules says, and is not 
   // the one in the user's folder is not the agents', but .git/config is everyone's
   g(crew.d, 'config', 'submodule.sub.ignore', 'all')
   assert.match(await crew.merge(), /^this work changed sub \(ruled out by "sub"\)/)
+  // one that no remote has is not pushed either, and the changes say which it is
+  g(crew.d, 'config', 'push.recurseSubmodules', 'on-demand')
+  assert.equal(await crew.push(), OPENED[1].trim())
+  assert.deepEqual([branches(crew.remote), g(`${crew.d}-sub.git`, 'log', '--all', '--format=%s')], [[crew.branch], 's1'])
 })
 
 /** A merge in `top`, into a branch for which .git/config says how: a conflict stays one, and else the work comes in. */
@@ -502,6 +514,35 @@ test('before a push the user is told every address, and how many commits of thei
   g(crew.d, 'checkout', '-q', '--detach')
   await assert.rejects(crew.ask(), /^Error: Your checkout is not on a branch \(detached HEAD\)\./)
   g(crew.d, 'checkout', '-q', 'main')
+})
+
+test('where git cannot say what a push would take along, nothing is pushed, and a console’s work can still be merged', async () => {
+  const at = await solo(work)
+  const broken = path.join(at.d, '.git', 'refs', 'remotes', 'origin', 'broken')
+  fs.writeFileSync(broken, `${'1'.repeat(40)}\n`)
+  const p = await at.look()
+  assert.deepEqual([p.to, p.own], [[], 0])
+  assert.match(p.unread!, /^What would be pushed could not be read: fatal: bad object origin\/broken/)
+  assert.equal(await at.merge(p), '')
+
+  // a commit that is not there is not the same as one that has nothing in common with the team's
+  const crew = await teamOf('old')
+  const lead = fleet.fleetState('old')!.members.old!
+  const { base } = lead
+  lead.base = '1'.repeat(40)
+  await assert.rejects(crew.ask(), /^Error: What would be pushed could not be read: fatal: /)
+  lead.base = g(crew.d, 'commit-tree', '-m', 'of its own', 'HEAD^{tree}')
+  assert.equal((await crew.ask()).own, 0)
+  lead.base = base
+})
+
+test('a card that names no commit is not pushed: that would send whatever the Lead is at now', async () => {
+  const at = await teamOf('old')
+  delete at.ready().head
+  const says = 'This card does not say which commit it is for, so nothing was pushed. Have the team finish again, and open the pull request from its new card.'
+  await assert.rejects(at.ask(), { message: says })
+  assert.equal(await at.push(undefined), says)
+  assert.deepEqual(branches(at.remote), [])
 })
 
 test('an address is shown without a user name and a password, and never as another server', () => {

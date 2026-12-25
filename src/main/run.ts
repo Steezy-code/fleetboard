@@ -327,10 +327,10 @@ const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
 /**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
  * that an agent made (push.followTags; a release may start from one), options for the server, or commits of a submodule.
- * Where the commit names one of a submodule that no remote has, git refuses the push and says which. Of a submodule that
- * is not checked out in the folder it says nothing. The Git card's Push is the user's own, and goes by their settings.
+ * Whether a remote has the submodule's commit is not asked: git's own check for that (`check`) knows only of branches, and
+ * refuses the release of a library that only a tag has. The Git card's Push is the user's own, and goes by their settings.
  */
-const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=check']
+const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=no']
 
 /**
  * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which

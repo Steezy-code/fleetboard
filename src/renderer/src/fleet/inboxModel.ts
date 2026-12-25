@@ -310,11 +310,12 @@ async function openPr(projectId: string, ready: FleetReady) {
   const app = useApp.getState()
   const push = await request('fleet:beforePr', projectId).catch((e) => void app.toast(errorText(e), 'error'))
   if (!push) return
-  const body = `Pushes ${ready.branch} to ${push.to.join(' and ')}, and opens a draft pull request into ${push.into} with the team's summary as its description.${goesAlong(push.own)}`
+  // whether there is one is known only after the push (main/fleet.ts openDraft)
+  const body = `Pushes ${ready.branch} to ${push.to.join(' and ')}. If the branch has no pull request yet, a draft into ${push.into} is opened, with the team's summary as its description.${goesAlong(push.own)}`
   if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body, confirm: 'Open draft PR' }))) return
   const r = await request('fleet:openPr', projectId, ready.head, push.into)
   if (r.ok) {
-    app.toast('Draft PR opened', 'ok')
+    app.toast('The branch is pushed and has its pull request.', 'ok')
     if (r.url) invoke('shell:openExternal', r.url)
   } else app.toast(r.error ?? 'Could not open the PR', 'error')
 }
