@@ -566,7 +566,7 @@ export function describe(a: Action, full = false): string {
     case 'openPanel':
       return `open ${a.name}`
     case 'focus':
-      return `go to ${a.at ? namesOf(a.at) || resolveTeam(a.target)?.name || a.target : a.target}`
+      return `go to ${a.at ? namesOf(there(a.at)) || resolveTeam(a.target)?.name || a.target : a.target}`
     case 'zoom':
       return a.mode === 'fit' ? 'fit the board' : `zoom ${a.mode}`
     case 'newWorkspace':

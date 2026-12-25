@@ -98,6 +98,26 @@ test('a picked console whose agent was removed is left out: it starts as a shell
   assert.deepEqual(loops.loopTargets(l), ['sh', 'own', 'dev'])
   useApp.setState({ settings: app.settings })
   assert.deepEqual(loops.loopTargets(l), ['sh', 'dev'], 'those two were picked as what they are')
+
+  // the texts count who gets it, and a loop that reaches nobody says so, whatever starts it
+  assert.match(loops.describeLoop(l), /is sent to 2 picked consoles,/)
+  assert.match(loops.rateEstimate(l), /across 2 consoles$/)
+  const lost = loops.newLoop({ name: 'Lost', instruction: 'go', target: { kind: 'pick', ids: ['own'] } })
+  const nobody = 'This loop sends nothing: every console picked for it is closed, or its agent was removed.'
+  for (const trigger of [{ kind: 'schedule', everyMin: 15 }, { kind: 'idle' }, { kind: 'output', pattern: 'x', regex: false }] as const) {
+    assert.equal(loops.describeLoop({ ...lost, trigger }), nobody, trigger.kind)
+    assert.equal(loops.rateEstimate({ ...lost, trigger }), 'no prompts: there is no console to send to', trigger.kind)
+  }
+  assert.equal(loops.describeLoop(loops.newLoop({ target: { kind: 'pick', ids: [] } })), 'This loop sends nothing: no console is picked for it.')
+
+  loops.upsertLoop(lost)
+  Object.assign(useApp.getInitialState(), { project: useApp.getState().project })
+  assert.ok(renderToStaticMarkup(createElement(LoopsPanel, {})).includes(nobody), 'the list')
+  const picks = () => [...renderToStaticMarkup(createElement(LoopsPanel, { edit: lost.id })).matchAll(/class="lp-pick .*?class="grow">([^<]+)</g)].map((m) => m[1])
+  assert.deepEqual(picks(), ['dev', 'sh'])
+  useApp.setState({ settings: { ...app.settings, customAgents: [{ id: 'mine', name: 'Mine', bin: 'mine' }] as any } })
+  assert.deepEqual(picks(), ['own', 'dev', 'sh'])
+  useApp.setState({ settings: app.settings })
 })
 
 test('a loop with a run limit retires itself', () => {

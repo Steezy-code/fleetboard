@@ -1185,6 +1185,9 @@ test('a handoff that comes to nothing ends the plan, and nobody is closed after 
   const cases: [string, object[], () => void, { gone?: string[]; to?: string[]; ends: string[] }][] = [
     ['close Maya when the work is handed on', [off, send('Rafa', 'go on'), kill, { type: 'say', text: 'Maya is closed.' }], noBrief,
       { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: send “go on” → Rafa, close 1 console · Maya'] }],
+    // somebody who is gone by then is called what he was called
+    ['close Maya when the work is handed on, and go to Rafa', [off, { type: 'focus', target: 'Rafa' }, { type: 'focus', target: 'Backend' }, kill], () => (noBrief(), useApp.getState().removeNodes(['c1'])),
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: go to Rafa, go to Backend, close 1 console · Maya'] }],
     ['delete the backend group when the work is handed on', [{ ...off, from: ['Rafa'] }, { type: 'deleteTeam', team: 'Backend' }], noBrief,
       { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: delete group Backend and close its 2 consoles'] }],
     // it is the last step: there is nothing to add

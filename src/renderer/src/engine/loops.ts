@@ -139,13 +139,16 @@ export function loopTargets(l: Pick<Loop, 'target'>): string[] {
 
 export function describeLoop(l: Pick<Loop, 'trigger' | 'target' | 'stop'>): string {
   const t = l.trigger
+  const n = loopTargets(l).length
+  // "all" is also for those opened later, a pick is for no others
+  if (l.target.kind === 'pick' && !n)
+    return `This loop sends nothing: ${l.target.ids.length ? 'every console picked for it is closed, or its agent was removed' : 'no console is picked for it'}.`
   const when =
     t.kind === 'schedule'
       ? `Every ${fmtEvery(t.everyMin)}`
       : t.kind === 'idle'
         ? 'Whenever a targeted console goes idle'
         : `Whenever output contains ${t.regex ? `/${t.pattern || '…'}/` : `“${t.pattern || '…'}”`}`
-  const n = l.target.kind === 'pick' ? l.target.ids.length : 0
   const target =
     t.kind !== 'schedule'
       ? 'that console'
@@ -172,7 +175,8 @@ export function describeLoop(l: Pick<Loop, 'trigger' | 'target' | 'stop'>): stri
 }
 
 export function rateEstimate(l: Pick<Loop, 'trigger' | 'target'>): string {
-  const n = l.target.kind === 'all' ? loopTargets(l).length : l.target.ids.length
+  const n = loopTargets(l).length
+  if (!n) return 'no prompts: there is no console to send to'
   const c = `${n} console${n === 1 ? '' : 's'}`
   if (l.trigger.kind === 'schedule') return `≈ ${((60 / l.trigger.everyMin) * n).toFixed(1)} prompts/h across ${c}`
   if (l.trigger.kind === 'idle') return `one prompt each time one of ${c} finishes`
