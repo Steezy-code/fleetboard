@@ -55,11 +55,14 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
       clearTimeout(timer)
       const code = err ? (typeof err.code === 'number' && !late ? err.code : -1) : 0
       let se = String(stderr ?? '')
+      // ended from here: what it had said by then is no reason, and what it did say comes after this
+      const ended = err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'gave more output than is read here' : err?.killed ? 'timed out' : ''
       if (late) se = `${name} timed out`
+      else if (ended) se = se.trim() ? `${name} ${ended}\n${se}` : `${name} ${ended}`
       else if (err && !se.trim() && !String(stdout ?? '').trim()) {
         // the program was found above: this is what it says of a folder that is gone as well
         const lost = fs.existsSync(cwd) ? `${name} is not installed` : `The folder ${cwd} is not there`
-        se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? lost : String(err.message ?? err)
+        se = err.code === 'ENOENT' ? lost : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
     }
@@ -578,8 +581,9 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
  * Whether a .gitattributes in the commit puts anything into Git LFS. In a partial clone one that is not here does not
  * count: it is in a folder that was never checked out, so nobody has put a file into LFS there. Nor is it fetched. Git does
  * that for whatever it is told to read, and before 2.45 it cannot be told not to. From 2.55 on `git grep` in a commit wants
- * them all before it looks, and ends where it may not have them. So git is asked first which of them are here. Throws where
- * git gives no answer.
+ * them all before it looks, and ends where it may not have them. So git is asked first which of them are here: with
+ * `--missing=print` rev-list stops fetching by itself, and does so before it reads the ids (in the source of 2.31 as well).
+ * Throws where git gives no answer.
  */
 async function namesLfs(cwd: string, commit: string): Promise<boolean> {
   const ask = async (args: string[], input?: string) => {
