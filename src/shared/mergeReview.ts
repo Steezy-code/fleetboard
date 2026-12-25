@@ -4,12 +4,13 @@
 // s.members (dismissTeam only runs once the user merges), so each worker's owns/doneWhen/report
 // are all still there to check the lead's Ready card against.
 
+import { spelledOut } from './ansi'
 import { definesCheck } from './checkFiles'
 import type { FleetMember, FleetReady, FleetState } from './fleet'
 import { succeeded } from './live'
 
-/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
-export const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+/** A name an agent chose, with what cannot be seen in it spelled out. U+FE0F stays right after a picture: it is part of many an emoji. */
+export const shownName = (p: string) => p.split(/(?<=\p{ExtPict})\uFE0F/u).map(spelledOut).join('\uFE0F')
 
 /** A worker's done_when, and whether its own report backs it up. */
 export interface Claim {

@@ -5,7 +5,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, secretsFirst, stalled } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, secretsFirst, stalled, shownName } from '../../src/shared/mergeReview'
+import { shownText } from '../../src/shared/ansi'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -500,6 +501,18 @@ test('any change under .github/workflows/ is flagged', () => {
   assert.deepEqual(flagsOf(change('.github/workflows/ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
   assert.deepEqual(flagsOf(change('.github\\workflows\\ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
   assert.deepEqual(flagsOf(change('.github/CODEOWNERS')), [])
+})
+
+test('what cannot be seen in a name is written out, by the same list as in a text for an agent; what is read as it is stays', () => {
+  const unseen = ['\u2800', '\u3164', '\u3000', '\u00a0', '\u200b', '\u202e', '\u00ad', '\ufe0f', '\u2028', '\u{e0041}']
+  for (const c of unseen) {
+    const out = `a\\u{${c.codePointAt(0)!.toString(16)}}b.ts`
+    assert.deepEqual([shownName(`a${c}b.ts`), shownText(`a${c}b.ts`)], [out, out])
+  }
+  assert.equal(shownName('a\nb\t'), 'a\\u{a}b\\u{9}')
+  for (const name of ['my notes/a b.ts', 'Größe/日本語.md', '❤\ufe0f.md', '⚠\ufe0f read me ✔\ufe0f']) assert.equal(shownName(name), name)
+  // only one, and not after a digit, which is no picture
+  assert.equal(shownName('❤\ufe0f\ufe0f 1\ufe0f'), '❤\ufe0f\\u{fe0f} 1\\u{fe0f}')
 })
 
 test('a .gitattributes is flagged wherever it is, however it is spelled, and also when it goes', () => {

@@ -18,6 +18,8 @@ export const stripAnsi = (s: string) =>
 /** Text the board types, and only text: a carriage return, Ctrl-C or an escape inside it would act as a key. */
 export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
 
-/** What sendToConsole types, for the user to read first: what is not seen, or turns the text around it, is written as \u{202e}. */
-export const shownText = (text: string) =>
-  pasteText(text.trim()).replace(/(?! )[\p{Cc}\p{Cf}\p{DI}\p{Z}\u2800]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+/** `text` with each character written as \u{202e} that is not seen, passes for a plain space, or turns the text around it. */
+export const spelledOut = (text: string) => text.replace(/(?! )[\p{Cc}\p{Cf}\p{DI}\p{Z}\u2800]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+
+/** What sendToConsole types, for the user to read first. */
+export const shownText = (text: string) => spelledOut(pasteText(text.trim()))
