@@ -35,7 +35,7 @@ import {
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
+import { YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
@@ -813,11 +813,12 @@ export async function runCommand(raw: string, source: Source) {
   const pick = pickHelmOption(text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' '))
   const { tried } = useHelm.getState()
 
-  // 1. confirmation. With a summary up as well, the words that close it are not for the plan, and a yes may be for its
-  // button: then the plan takes only the "confirm" that it asked for
-  const closes = !!tried && pick === 'dismiss' && !CANCEL_RE.test(light)
+  // 1. confirmation. With a card of Oracle's up as well, the words that close it are not for the plan, and a yes may be
+  // for a button of it: then the plan takes only the "confirm" that it asked for
+  const closes = pick === 'dismiss' && !CANCEL_RE.test(light)
   if (livePending() && !closes) {
-    if (tried?.to && (pick === 'step' || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
+    const button = !!tried?.to || primaryIndex() !== null
+    if (button && (pick === 'step' || YES.test(light) || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
       return app.toast('Nothing was answered. Say “confirm” for the plan, or click a button.', 'warn')
     }
     if (CANCEL_RE.test(light)) return cancelPending()

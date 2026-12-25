@@ -332,13 +332,16 @@ function meansStep(t: string, to: Tried['to']): boolean {
   return !agentFromWord(name) && ids.length === 1 && ids[0] === to?.id
 }
 
+/** A yes to a card, which names none of its routes. */
+export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/
+
 /** Spoken / typed follow-up while a card is up: an option index, 'dismiss', 'step' (the button of a summary, which no word clicks), or null (a new request). */
 export function pickHelmOption(light: string): number | 'dismiss' | 'step' | null {
   const { card, tried } = useHelm.getState()
   if (!card && !tried) return null
   const t = light.trim()
   if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
-  const yes = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)
+  const yes = YES.test(t)
   const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
   if (!card) return yes || m || meansStep(t, tried?.to ?? null) ? 'step' : null
   if (yes) return primaryIndex(card)

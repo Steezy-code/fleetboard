@@ -469,3 +469,47 @@ test('an agent that approves by itself is asked about with the whole step, and a
     assert.equal(!!useHelm.getState().tried, !yes)
   }
 })
+
+test('routes of Oracle’s that come up beside a plan that waits: a yes may be for either and answers neither', async () => {
+  useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
+  ipc.handle('pty:kill', () => true)
+  for (const channel of ['journal:read', 'usage:tokens']) ipc.handle(channel, () => ({ days: [] }))
+  const options = [{ kind: 'panel', label: 'Loops', detail: '', panel: 'loops' }, { kind: 'panel', label: 'Memory', detail: '', panel: 'memory' }]
+  const board = useApp.getState().project!
+  /** the plan is made, by the user's own words, while Oracle thinks about something else */
+  async function both(routes: object[] = options) {
+    dismissHelm()
+    ipc.calls.length = 0
+    useApp.setState({ panel: null, toasts: [], project: board } as never)
+    useVoice.setState({ pending: null, reply: '' })
+    let end: (r: unknown) => void = () => {}
+    reply = () => new Promise((r) => (end = r))
+    const asked = runCommand('what should I look at next?', 'typed')
+    while (!ipc.callsTo('cli:run').length) await new Promise((r) => setImmediate(r))
+    await runCommand('close Maya', 'typed')
+    end({ code: 0, text: JSON.stringify({ reply: 'Pick one', options: routes }) })
+    await asked
+    assert.ok(useVoice.getState().pending && useHelm.getState().card, 'both are up')
+  }
+  /** what is still up, who was closed, which panel opened */
+  const after = () => [!!useHelm.getState().card, !!useVoice.getState().pending, ipc.callsTo('pty:kill').flat(), useApp.getState().panel?.name]
+  const words: [string, unknown[]][] = [
+    ...['yes', 'Yes, please', 'ok', 'go ahead', 'do it', 'proceed', 'sounds good', 'run it'].map((w): [string, unknown[]] => [w, [true, true, [], undefined]]),
+    ['confirm', [true, false, ['a'], undefined]],
+    ['no', [true, false, [], undefined]],
+    ['close it', [false, true, [], undefined]],
+    // a number is for the routes only
+    ['the second one', [false, false, [], 'memory']],
+    ['Option 1.', [false, false, [], 'loops']]
+  ]
+  for (const [word, is] of words) {
+    await both()
+    await runCommand(word, 'typed')
+    assert.deepEqual(after(), is, word)
+    assert.deepEqual(toasts(), is[0] && is[1] ? ['Nothing was answered. Say “confirm” for the plan, or click a button.'] : [], word)
+  }
+  // without routes a yes can only be for the plan
+  await both([])
+  await runCommand('yes', 'typed')
+  assert.deepEqual(after().slice(1, 3), [false, ['a']])
+})
