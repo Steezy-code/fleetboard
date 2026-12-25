@@ -142,11 +142,20 @@ export const HARDENED_CONFIG_ENV: Record<string, string> = (() => {
  * Config keys a repository can set to name a program that the sweep's own git calls (status, log,
  * an opt-in fetch) could run. core.fsmonitor and log.showSignature are switched off for every call
  * above, the pager is cat (gitEnv), and the sweep points hooks at an empty folder; these are the rest.
+ * The part in the middle of a key may be empty and may hold any character, a line separator too.
+ *
+ * ponytail: a list of what is known to be dangerous, and it has missed some before. A new git (or git-lfs) can add a
+ * key that is not in it, as 2.54 did with hook.<name>.command. After an upgrade, look through `git help config` for
+ * values that are a command. A list of keys that are known to be harmless would not have this limit.
  */
-const NAMES_A_PROGRAM = /^(filter\..+\.(clean|smudge|process)|credential\.(.+\.)?helper|core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|remote\..+\.(uploadpack|receivepack|vcs)|protocol\..+\.allow|uploadpack\.packobjectshook)$/i
+const NAMES_A_PROGRAM = /^(filter\..*\.(clean|smudge|process)|hook\..*\.command|lfs\.(extension\..*\.(clean|smudge)|customtransfer\..*\.path|standalonetransferagent)|credential\.(.*\.)?helper|core\.(sshcommand|gitproxy|askpass|alternaterefscommand)|remote\..*\.(uploadpack|receivepack|vcs)|protocol\.(.*\.)?allow|uploadpack\.packobjectshook|gc\.recentobjectshook)$/is
 
-/** Filters a repository may name without being suspect: tools the user installed for exactly this. */
-const KNOWN_FILTER = /^"?git[- ](lfs|crypt)"?(\s|$)/i
+/**
+ * Filters a repository may name without being suspect: tools the user installed for exactly this. The whole command
+ * counts, as a shell runs it: nothing may come after the tool. Not "git crypt": where git-crypt is not installed, git
+ * takes that for an alias, and the repository can name one.
+ */
+const KNOWN_FILTER = /^"?git-(lfs|crypt)"?( [\w%./=-]+)*$/i
 
 /** Whether git could find a repository from this folder: here or in one above it, a bare one too. What cannot be looked at may be one. */
 function mayBeRepo(cwd: string): boolean {
@@ -194,9 +203,10 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
   // a repository always has settings of its own, but git does not list those of another user's
   if (failed || !entries.length) {
     if (!mayBeRepo(cwd)) return []
-    // only finds the repository, and says what is wrong with it
+    // only finds the repository, and says what is wrong with it: nothing, where the config is there and empty
     const { stderr } = failed ?? (await run('git', [...GIT_OPTS, 'rev-parse', '--git-dir'], { cwd, env, timeout: 5000 }))
-    throw new Error(`its git config could not be read (${stderr.trim().split('\n')[0]!.replace(/^fatal: /, '') || 'git lists nothing from it'}), so it was left alone`)
+    const wrong = stderr.trim().split('\n')[0]!.replace(/^(fatal|error|warning): /, '')
+    throw new Error(`its git config ${wrong ? `could not be read (${wrong})` : 'is empty or missing'}, so it was left alone`)
   }
   const found = new Set<string>()
   for (const entry of entries) {
@@ -224,6 +234,8 @@ export interface GitOpts {
   input?: string
   maxBuffer?: number
   gitOpts?: string[]
+  /** on top of gitEnv */
+  env?: Record<string, string>
 }
 
 /**
@@ -239,10 +251,10 @@ const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff
 
 /** The only way this app runs git. */
 export function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
-  const { gitOpts = [], ...rest } = opts
+  const { gitOpts = [], env: more, ...rest } = opts
   // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env, ...rest }))
+  return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env: { ...env, ...more }, ...rest }))
 }
