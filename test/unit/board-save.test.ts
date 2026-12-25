@@ -394,6 +394,28 @@ test('opening the folder that is open reads nothing, and so loses nothing', asyn
   assert.deepEqual(ipc.calls, [])
 })
 
+test('nor does opening it under its name in other letters, which is the same folder on Windows', async () => {
+  await reset()
+  ipc.handle('store:projectId', () => (edit(), 'p'))
+  ipc.handle('store:loadProject', () => project)
+  edit()
+  await app().openProject('/TMP/P')
+  assert.equal(nodes(app().project), 2, 'also what was changed meanwhile')
+  assert.equal(ipc.callsTo('store:loadProject').length, 0)
+  // left "anyway" when it could not be saved, it is still the open one, and is tried again
+  ipc.handle('store:saveProject', locked)
+  const opening = app().openProject('/TMP/P')
+  await settle()
+  mock.timers.tick(1000)
+  await settle()
+  app().confirms[0]!.resolve(true)
+  await opening
+  ipc.calls.length = 0
+  mock.timers.tick(350)
+  await settle()
+  assert.equal(ipc.callsTo('store:saveProject').length, 1)
+})
+
 test('a folder opened while the project is still being closed is not dropped without a word', async () => {
   for (const [verb, folder] of [['Close', '/tmp/r'], ['Leave', '/tmp/r'], ['Close', '/tmp/p']] as const) {
     await reset()
