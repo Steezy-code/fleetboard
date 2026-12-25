@@ -36,10 +36,10 @@ const MENTION_RE = /(^|[\s,(])@([\p{L}\p{M}\p{N}_.-]+)(?![\p{L}\p{M}\p{N}_/@])/g
 
 /**
  * What of an @word is a target: all of it, or what stands before letters of another script, as Japanese and Korean put
- * no space after a name: "@Mayaテストを実行して". But "@Zoë" is not Zo.
+ * no space after a name: "@Mayaテストを実行して". But "@Zoë" is not Zo, nor is "@Dev-José" Dev.
  */
 export const mentioned = (word: string, isTarget: (word: string) => boolean = (w) => resolveMention(w).length > 0) =>
-  [word, /^[\w.-]+(?![\p{Script=Latin}\p{M}])/u.exec(word)?.[0] ?? ''].map((w) => w.replace(/[.-]+$/, '')).find((w) => w && isTarget(w))
+  [word, /^[\w.-]+(?=(?!\p{Script=Latin})\p{L})/u.exec(word)?.[0] ?? ''].map((w) => w.replace(/[.-]+$/, '')).find((w) => w && isTarget(w))
 
 /**
  * Split a command into the @mentions that name consoles (taken out of the text) and the rest. Any

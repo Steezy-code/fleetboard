@@ -371,9 +371,12 @@ export const agentColor = (agentId: string) => agentById(agentId, useApp.getStat
  * "@maya_2" and "maya2" are one name. Each place used to have its own, and a name one of them matched
  * another did not. The letters of every script count: with those of a to z alone "構築" and "テスト" were one name.
  * What nobody types does not: the marks that make a sign an emoji ("⚙️ Web"), and the dot that "İ" leaves over an i.
+ * A name made of signs only is what it is: without them "🔥" and "🚀" were one name.
  */
-export const nameKey = (s: string) =>
-  s.normalize('NFKC').toLowerCase().replace(/[\p{VS}\u20E3]|(?<=i)\u0307/gu, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
+export const nameKey = (s: string) => {
+  const name = s.normalize('NFKC').toLowerCase().replace(/^@/, '').replace(/[\p{VS}\u20E3]|(?<=i)\u0307/gu, '').trim()
+  return name.replace(/[^\p{L}\p{M}\p{N}]+/gu, '') || name
+}
 
 /**
  * Resolve a spoken / typed name ("maya", "Maya 2", "codex", "backend") to console ids. "all" here is

@@ -966,3 +966,88 @@ test('every name that the app gives a console finds it, and only it', async () =
     for (const said of [name, name.toLowerCase(), `@${name.replace(/\s+/g, '')}`]) assert.deepEqual(resolveRefs([said]), { ids: [`n${i}`], missing: [] }, said)
   })
 })
+
+test('the question is about who is closed also after a command to another workspace, when "them" was somebody else', async () => {
+  const off = { type: 'handoff', from: ['them'], toAgent: 'claude' }
+  const cases: [string, object[] | null, string, string[]][] = [
+    ['close backend and hand them on', [off, { type: 'kill', targets: ['Backend'] }], 'Maya, Rafa, build-shell, about to hand off Maya → new Claude Code, then close 3 consoles, say confirm', ['c0', 'c1', 'sh']],
+    ['delete the backend group and hand them on', [off, { type: 'deleteTeam', team: 'Backend' }], 'Maya, Rafa, build-shell, about to hand off Maya → new Claude Code, then delete the Backend group and close 3 consoles, say confirm', ['c0', 'c1', 'sh']],
+    ['go to them then close all', null, 'Maya, Rafa, build-shell, web, about to go to Maya, then close 4 consoles, say confirm', ['c0', 'c1', 'sh', 'dev']]
+  ]
+  for (const [text, actions, says, gone] of cases) {
+    withZed()
+    ipc.handle('pty:kill', () => {})
+    useApp.getState().updateNode('c0', { groupId: 'g1' })
+    await runCommand('tell zed to look around', 'typed')
+    assert.deepEqual(typedTo(), ['z'])
+    useApp.setState({ selection: ['c0'] })
+    await (actions ? withBrief(text, actions) : runCommand(text, 'typed'))
+    assert.equal(prompt(), says)
+    // nor does what the user selects while it waits change who hands off
+    useApp.setState({ selection: ['c1'] })
+    await runCommand('confirm', 'typed')
+    assert.equal(useThread.getState().entries.some((e) => e.text.startsWith('Handed Maya → ')), !!actions, text)
+    assert.deepEqual(closed(), gone, text)
+    // the one that took over is still there
+    assert.equal(nodes().filter((n) => n.type === 'console' && !['c0', 'c1', 'sh', 'dev', 'z'].includes(n.id)).length, actions ? 1 : 0, text)
+  }
+})
+
+test('closing "all", a team or an agent’s kind leaves what the same plan has started, and closing "them" does not', async () => {
+  const off = { type: 'handoff', from: ['Maya'], toAgent: 'claude' }
+  const start = { type: 'spawn', agent: 'claude', count: 1, team: 'Backend' }
+  const cases: [object[], string[], boolean][] = [
+    [[off, { type: 'kill', targets: ['all'] }], ['c0', 'c1', 'sh', 'dev'], true],
+    [[start, { type: 'kill', targets: ['Backend'] }], ['c1', 'sh'], true],
+    [[start, { type: 'deleteTeam', team: 'Backend' }], ['c1', 'sh'], true],
+    [[start, { type: 'kill', targets: ['claude'] }], ['c0', 'c1', 'dev'], true],
+    [[off, { type: 'kill', targets: ['them'] }], [], false],
+    // "them" is Maya here
+    [[start, { type: 'pause', targets: ['Maya'] }, { type: 'kill', targets: ['them', 'Backend'] }], ['c0', 'c1', 'sh'], true],
+    // by the name it is going to get
+    [[start, { type: 'kill', targets: ['Zoe', 'Backend'] }], ['c1', 'sh'], false]
+  ]
+  for (const [actions, gone, stays] of cases) {
+    withShells()
+    await withBrief('close them and hand the work on', actions)
+    ipc.handle('pty:kill', () => {})
+    assert.equal(/close [^,]*the new|the new Claude Code/.test(prompt()!), !stays, JSON.stringify(actions))
+    await runCommand('confirm', 'typed')
+    const own = nodes().filter((n) => n.type === 'console' && !['c0', 'c1', 'sh', 'dev'].includes(n.id))
+    assert.deepEqual([closed().filter((id) => ['c0', 'c1', 'sh', 'dev'].includes(String(id))).sort(), own.length], [gone.sort(), stays ? 1 : 0], JSON.stringify(actions))
+  }
+})
+
+test('a group that is gone by the time of "confirm" is said by its name', async () => {
+  for (const type of ['deleteTeam', 'ungroup']) {
+    withShells()
+    await planned('close web, and then the backend group', [{ type: 'kill', targets: ['web'] }, { type, team: 'g1' }])
+    useApp.getState().removeGroup('g1', false)
+    await runCommand('confirm', 'typed')
+    assert.ok(useThread.getState().entries.some((e) => e.text === 'No group called Backend.'), JSON.stringify(useThread.getState().entries.map((e) => e.text)))
+  }
+})
+
+test('part of a name is nobody’s name, and signs are not one name', async () => {
+  // a shell would run the rest: "-José npm test"
+  for (const [name, text] of [['Dev', '@Dev-José npm test'], ['front', '@front-développeur npm test'], ['Maya', '@Maya-Zoë npm test'], ['Zo2', '@Zo2ë npm test'], ['Maya', '@Maya２ npm test']] as const) {
+    withShells()
+    useApp.getState().updateNodeData('c0', { name: 'somebody' })
+    useApp.getState().updateNodeData('sh', { name })
+    await runCommand(text, 'typed')
+    assert.deepEqual(typed(), [], text)
+  }
+  for (const [name, text, rest] of [['Maya', '@Mayaさん npm test', 'さん npm test'], ['Maya', '@Mayaпривет npm test', 'привет npm test'], ['web', '@web. npm test', 'npm test'], ['web', '@web... npm test', 'npm test'], ['web', '@web ./run.sh', './run.sh']] as const) {
+    withShells()
+    useApp.getState().updateNodeData('dev', { name: 'server' })
+    useApp.getState().updateNodeData('sh', { name })
+    useApp.getState().updateNodeData('c0', { name: 'somebody' })
+    await runCommand(text, 'typed')
+    assert.deepEqual(typed(), [['sh', rest, true]], text)
+  }
+  withShells()
+  for (const [id, name] of [['c0', '🔥'], ['c1', '🚀'], ['dev', '⚙️'], ['sh', '…']] as const) useApp.getState().updateNodeData(id, { name })
+  await runCommand('tell 🔥 to stop', 'typed')
+  await runCommand('tell ⚙ to stop', 'typed')
+  assert.deepEqual(typedTo(), ['c0', 'dev'])
+})

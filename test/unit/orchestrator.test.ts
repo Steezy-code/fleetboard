@@ -155,5 +155,6 @@ test('a name with an emoji is one, and the text may follow a mention without a s
   assert.deepEqual(got('@web run the tests'), [['leo'], 'run the tests'])
   assert.deepEqual(got('@Mayaテストを実行して'), [['maya'], 'テストを実行して'])
   assert.deepEqual(got('@Maya, @ivy에게 테스트'), [['maya', 'ivy'], '에게 테스트'])
-  assert.deepEqual(parseMentions('@Mayaë fix it').mentions, [])
+  for (const word of ['Mayaë', 'Maya-Zoë', 'Maya-développeur', 'Ivy2ë', 'Ivy２']) assert.deepEqual(parseMentions(`@${word} fix it`).mentions, [], word)
+  for (const more of ['さん', 'テスト', '에게', 'привет']) assert.deepEqual(parseMentions(`@Maya${more} fix it`), { mentions: ['Maya'], unknown: [], body: `${more} fix it` })
 })

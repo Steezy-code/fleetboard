@@ -113,7 +113,7 @@ export function parseDictation(raw: string): Dictation | null {
     if (!word) break
     const name = mentioned(word) ?? word
     mentions.push(name)
-    rest = rest.slice(1 + name.length).replace(/^[\s,:]+/, '')
+    rest = rest.slice(1 + name.length).replace(/^[.-]*[\s,:]*/, '')
   }
   if (mentions.length) {
     if (!rest.trim()) return null
@@ -381,9 +381,11 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     if (before !== undefined) return before
     const ids = String(resolveRef(n))
     const words = strip(n).split(' ')
+    // beside a name a sign is no part of it, as names are compared without
+    const sign = (w: string) => words.length > 1 && !/[\p{L}\p{M}\p{N}]/u.test(w)
     // a word that is in no name: "maya a", "maya -". One wrong letter in a name is not one: dictation gets names wrong
-    const stray = words.some((w, i) => !norm(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
-    const exact = known.includes(n) || known.includes(`the ${n}`) || (n.split(' ').every(norm) && known.some((k) => norm(k) === norm(n)))
+    const stray = words.some((w, i) => sign(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
+    const exact = known.includes(n) || known.includes(`the ${n}`) || (!n.split(' ').some(sign) && known.some((k) => norm(k) === norm(n)))
     const how = exact ? 'exact' : ids && !stray ? 'near' : ''
     seen.set(n, how)
     return how
