@@ -419,7 +419,35 @@ export const notRead = (files: PatchFile[]): string[] => {
 export const notLookedAt = (r: Pick<FleetReady, 'branch' | 'risksUnread'>): string[] =>
   r.risksUnread ?? (r.branch ? ['This card is from an older version, which did not look through the changes.'] : [])
 
-const TEST_FILE = /\.(test|spec)\.[^/]+$|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|(^|\/)__tests__\//
+const TEST_FILE = /\.(test|spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.(py|rb)$|_(test|spec)\.(py|go|rb|exs|dart|rs|lua|c|cc|cpp)$|[a-z\d](Tests?|IT)\.(java|kt|groovy|scala|cs|swift|php)$|[a-z\d]Spec\.(kt|groovy|scala)$|(^|\/)__tests__\//
+/** Folders for tests, which also hold what the tests only use: a file there is one when a test is declared in it. */
+const TEST_FOLDER = /(^|\/)(tests?|specs?|e2e)\//
+
+/** Where a test is declared, in the languages people mostly write them in; with its name, where that is on the same line. */
+const DECLARES = [
+  // JavaScript: not a method of something else, and not one that a string or a patch in a test quotes
+  /(?<![\w.$'"`+-])(?:(?:Deno|QUnit|t)\.)?[xf]?(?:it|test|specify)(?:\.(?:only|skip|todo|fixme|fails|failing|concurrent|sequential|serial|each|skipIf|runIf))*\((?:\s*(['"`])(?<name>.*?)\1)?/g,
+  // Ruby
+  /^\s*x?(?:it|specify|test) (['"])(?<name>.*?)\1/g,
+  // Python, Go, Swift, Ruby, PHP
+  /\b(?:def|func(?: \([^)]{0,80}\))?|public function) (?<name>[Tt]est\w*|Fuzz\w*)/g,
+  // Rust, then Java and Kotlin, then C#
+  /#\[(?:\w+::)*(?:test|rstest|test_case)\b|@(?:Test|ParameterizedTest|RepeatedTest)\b|\[(?:Test|TestCase|TestMethod|Fact|Theory)[\](]/g
+]
+const COMMENT = /^\s*(\/\/|\/?\*|#(?!\[))/
+const testsIn = (lines: string[]): string[] =>
+  lines.filter((l) => !COMMENT.test(l)).flatMap((l) => DECLARES.flatMap((re) => Array.from(l.matchAll(re), (m) => m.groups?.name ?? m[0])))
+
+/** What of each list is in none of `others`; one there makes up for one here. */
+const without = (lists: string[][], others: string[]): string[][] => {
+  const left = new Map<string, number>()
+  for (const x of others) left.set(x, (left.get(x) ?? 0) + 1)
+  return lists.map((list) => list.filter((x) => {
+    const n = left.get(x) ?? 0
+    if (n) left.set(x, n - 1)
+    return !n
+  }))
+}
 const SKIPS = /\.skip\(|\bxit\(|@pytest\.mark\.skip\b/
 
 /** A lockfile, and the file a person edits to change what it locks. */
@@ -501,6 +529,13 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
   const seen = new Set<string>()
   const paths = files.map((f) => norm(f.path))
   const left = files.flatMap((f) => (f.from === undefined ? [] : [norm(f.from)]))
+  // over the whole diff: a test that turns up in another file was moved
+  const sides = files.map((f, i) => {
+    const hunks = TEST_FILE.test(paths[i]!) || TEST_FOLDER.test(paths[i]!) ? splitPatch(f.patch ?? '')[1] : []
+    return { had: testsIn(side(hunks, '-')), has: testsIn(side(hunks, '+')) }
+  })
+  const lost = without(sides.map((s) => s.had), sides.flatMap((s) => s.has))
+  const fresh = without(sides.map((s) => s.has), sides.flatMap((s) => s.had))
   files.forEach(({ from: was, added, removed, patch, binary }, i) => {
     const file = paths[i]!
     const name = file.slice(file.lastIndexOf('/') + 1)
@@ -511,10 +546,14 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     const [head, hunks] = splitPatch(patch ?? '')
     const plus = side(hunks, '+')
 
-    if (TEST_FILE.test(file)) {
-      if (deletes(head)) flag('tests-removed', 'deletes a test file')
-      else if (patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
-    }
+    const gone = lost[i]!.length
+    const anew = fresh[i]!.length
+    // git shows a few lines around a change, so an end at line 0 is that of a file with nothing in it
+    const empty = hunks.length > 0 && /^@@ -\S+ \+0,0 @@/.test(hunks[0]!)
+    if (deletes(head) || empty) {
+      if (gone || (TEST_FILE.test(file) && !sides[i]!.had.length)) flag('tests-removed', `${empty && !deletes(head) ? 'empties' : 'deletes'} a test file`)
+    } else if (gone && (!anew || gone - anew > 2)) flag('tests-removed', `takes out ${gone} ${gone > 1 ? 'tests' : 'test'}${anew ? ` and adds ${anew}` : ''}`)
+    else if (TEST_FILE.test(file) && patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
     const test = movedAway((p) => TEST_FILE.test(p))
     if (test) flag('tests-removed', `moves a test file to ${file}, which is not a test`, test)
     if (plus.some((l) => (TEST_FILE.test(file) || /(^|\/)tests?\//.test(file)) && SKIPS.test(l))) flag('tests-skipped', 'skips a test')

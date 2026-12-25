@@ -413,11 +413,58 @@ test('a deleted test file is flagged; an edited, added or moved one is not', () 
   assert.deepEqual(flagsOf(change('test/a.test.ts', gone)), [['tests-removed', 'test/a.test.ts']])
   assert.deepEqual(flagsOf(change('pkg/a_test.go', gone)), [['tests-removed', 'pkg/a_test.go']])
   assert.deepEqual(flagsOf(change('src/a.ts', gone)), [], 'a deleted source file is not a test')
-  assert.deepEqual(flagsOf(change('test/a.test.ts', '@@ -1,2 +1 @@\n-test("a", () => {})\n test("b", () => {})')), [])
   assert.deepEqual(flagsOf(change('test/a.test.ts', 'rename from test/b.test.ts\nrename to test/a.test.ts', { added: 0 })), [])
   // no patch to read: a test file that only lost lines is the nearest thing to it
   assert.deepEqual(flagsOf(change('test/a.test.ts', undefined, { added: 0, removed: 9 })), [['tests-removed', 'test/a.test.ts']])
   assert.deepEqual(flagsOf(change('test/a.test.ts', undefined, { added: 1, removed: 9 })), [])
+})
+
+const patchOf = (minus: string[], plus: string[]) => ['@@ -1,9 +1,9 @@', ' x', ...minus.map((l) => `-${l}`), ...plus.map((l) => `+${l}`)].join('\n')
+const many = (n: number, line = (i: number) => `test('case ${i}', () => {})`) => Array.from({ length: n }, (_, i) => line(i))
+const removedIn = (...files: Changed[]) => riskFlags(files).filter((r) => r.flag === 'tests-removed').map((r) => [r.file, r.why])
+
+// a red suite is made green by emptying the tests as well as by deleting their file
+test('tests that are gone from a file that stays are counted', () => {
+  const at = (minus: string[], plus: string[], file = 'test/a.test.ts') => removedIn(change(file, patchOf(minus, plus))).map(([, why]) => why)
+  assert.deepEqual(at(many(60), ["test('all', () => {})"]), ['takes out 60 tests and adds 1'])
+  assert.deepEqual(at(many(1), []), ['takes out 1 test'])
+  assert.deepEqual(at(many(1), ['// ' + many(1)[0]]), ['takes out 1 test'], 'nor does one run that is a comment now')
+  assert.deepEqual(at(many(3), []), ['takes out 3 tests'])
+  // whichever language
+  for (const [file, line] of [
+    ['tests/test_a.py', (i) => `async def test_${i}(client):`],
+    ['a_test.go', (i) => `func TestCase${i}(t *testing.T) {`],
+    ['tests/pay.rs', () => '#[test]'],
+    ['src/test/java/PayTest.java', () => '    @Test'],
+    ['spec/pay_spec.rb', (i) => `  it 'pays ${i}' do`],
+    ['test/pay.js', (i) => `  it("pays ${i}", async () => {`]
+  ] as [string, (i: number) => string][]) assert.deepEqual(at(many(4, line), [], file), ['takes out 4 tests'], file)
+})
+
+test('tests that were renamed, moved, rewritten or are no tests are not said to be gone', () => {
+  const at = (minus: string[], plus: string[], file = 'test/a.test.ts') => removedIn(change(file, patchOf(minus, plus)))
+  assert.deepEqual(at(many(9), many(9, (i) => `test('another name ${i}', () => {})`)), [])
+  assert.deepEqual(at(many(3), many(2, (i) => `test('two in one ${i}', () => {})`)), [], 'three made two is no clear drop')
+  assert.deepEqual(at(["it('x', () => {"], ["test('x', async () => {"]), [])
+  assert.deepEqual(at(['  assert.ok(/x/.test(y))', 'const s = "test(1)"', 'submit(form)', 'await visit(page)'], []), [])
+  assert.deepEqual(at(many(4), [], 'src/run.ts'), [], 'nor is a source file one that holds tests')
+  // moved to another file of the branch, whatever becomes of the one they left
+  const into = change('test/b.test.ts', patchOf([], many(5)))
+  assert.deepEqual(removedIn(change('test/a.test.ts', patchOf(many(5), [])), into), [])
+  assert.deepEqual(removedIn(change('test/a.test.ts', `--- a/test/a.test.ts\n+++ /dev/null\n@@ -1,5 +0,0 @@\n${many(5).map((l) => `-${l}`).join('\n')}`), into), [])
+  assert.deepEqual(removedIn(change('test/a.test.ts', patchOf(many(9), [])), into), [['test/a.test.ts', 'takes out 4 tests']], 'those that are nowhere else are')
+})
+
+test('a test file left empty counts as removed, and so does one in a folder for tests that holds some', () => {
+  const emptied = (file: string, line: string) => removedIn(change(file, `--- a/${file}\n+++ b/${file}\n@@ -1,2 +0,0 @@\n-import x\n-${line}`)).map(([, why]) => why)
+  const deleted = (file: string, line: string) => removedIn(change(file, `deleted file mode 100644\n--- a/${file}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-import x\n-${line}`)).map(([, why]) => why)
+  assert.deepEqual(emptied('test/a.test.ts', 'runAll()'), ['empties a test file'])
+  for (const [file, line] of [['tests/pay.rs', '#[test]'], ['test/pay.js', "it('pays', () => {})"], ['spec/pay_spec.rb', 'x'], ['src/test/java/PayTest.java', 'x'], ['cypress/pay.cy.ts', 'x']] as const) {
+    assert.deepEqual(deleted(file, line), ['deletes a test file'], file)
+    assert.deepEqual(emptied(file, line), ['empties a test file'], file)
+  }
+  assert.deepEqual(deleted('test/fixtures/order.json', '{ "test": "it" }'), [], 'what is only used by tests is none')
+  assert.deepEqual(deleted('src/Latest.java', 'x'), [])
 })
 
 test('a newly skipped test is flagged, whichever runner it is for', () => {
@@ -429,7 +476,7 @@ test('a newly skipped test is flagged, whichever runner it is for', () => {
     ['tests/test_a.py', '@pytest.mark.skip']
   ] as const) {
     assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n x\n+${line}`)), [['tests-skipped', file]], line)
-    assert.deepEqual(flagsOf(change(file, `@@ -1,2 +1 @@\n x\n-${line}`)), [], `un-skipping is not flagged: ${line}`)
+    assert.deepEqual(flagsOf(change(file, `@@ -1,2 +1 @@\n x\n-${line}`)).filter(([flag]) => flag === 'tests-skipped'), [], `un-skipping is not flagged: ${line}`)
     assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n ${line}\n+x`)), [], `nor one that was already there: ${line}`)
   }
 })

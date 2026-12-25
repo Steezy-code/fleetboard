@@ -805,7 +805,7 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
   const range = `${base}..${head}`
   const patch = (how: string, ...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', how, ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
   // the commits without the lines around a change: they are only looked through for secrets
-  const [all, log] = await Promise.all([patch('diff', range), patch('log', '-p', '-U0', '--no-merges', '--root', '--format=tformat:commit %H', range)])
+  const [all, log] = await Promise.all([patch('diff', '-U3', range), patch('log', '-p', '-U0', '--no-merges', '--root', '--format=tformat:commit %H', range)])
   if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksUnread: [RISKS_PARTIAL] }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole

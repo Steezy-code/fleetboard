@@ -162,6 +162,18 @@ test('a secret that a later commit took out again is still in the history, and t
   assert.deepEqual(await readyRisks(repo, was, commit(), []), { risks: [], risksUnread: [] })
 })
 
+test('a test file that is left empty is told from one that only lost its first lines, whatever git shows around a change', async () => {
+  put('test/a.test.ts', '// a\n// b\nrun()\n')
+  put('test/b.test.ts', 'run()\n')
+  const from = commit()
+  sh('config', 'diff.context', '0')
+  put('test/a.test.ts', 'run()\n')
+  put('test/b.test.ts', '')
+  const { risks } = await readyRisks(repo, from, commit(), [])
+  sh('config', '--unset', 'diff.context')
+  assert.deepEqual(risks.map((r) => [r.file, r.why]), [['test/b.test.ts', 'empties a test file']])
+})
+
 test('commits that are too much to read are said not to be looked through', async () => {
   const from = sh('rev-parse', 'HEAD')
   put('data/huge.txt', `${'x'.repeat(99)}\n`.repeat(170_000))
