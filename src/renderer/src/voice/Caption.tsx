@@ -4,6 +4,22 @@ import { useVoice } from './thread'
 import { cancelPending, confirmPending } from './planner'
 import { useMotionReveal } from '../ui/motion'
 
+/** How far above the window's lower edge a box sits that is to be just above the command bar, also when that grows under it: the Inbox is on top of it. */
+export function useAboveBar(up: boolean): number {
+  const [bottom, setBottom] = useState(150)
+  const board = useApp((s) => s.project?.id)
+  useLayoutEffect(() => {
+    const bar = document.querySelector('.bottombar')
+    if (!up || !bar) return
+    const measure = () => setBottom(Math.round(window.innerHeight - bar.getBoundingClientRect().top + 10))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(bar)
+    return () => ro.disconnect()
+  }, [up, board])
+  return bottom
+}
+
 /** Caption bubble above the command bar: live / final transcript, reply, and plans waiting for "confirm". */
 export function Caption() {
   const plan = useMotionReveal({ preset: 'terminal' })
@@ -13,7 +29,6 @@ export function Caption() {
   const until = useVoice((s) => s.captionUntil)
   const pending = useVoice((s) => s.pending)
   const [, tick] = useState(0)
-  const [bottom, setBottom] = useState(150)
 
   // hide once the reply has been shown long enough
   useEffect(() => {
@@ -24,18 +39,7 @@ export function Caption() {
   }, [until])
 
   const visible = phase !== 'idle' || !!pending || Date.now() < until
-
-  // sit just above the bottom bar (chips + hint), whatever its height
-  useLayoutEffect(() => {
-    if (!visible) return
-    const measure = () => {
-      const bar = document.querySelector('.bottombar') as HTMLElement | null
-      if (bar) setBottom(window.innerHeight - bar.getBoundingClientRect().top + 10)
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [visible])
+  const bottom = useAboveBar(visible)
 
   if (!visible) return null
   const listening = phase === 'listening'

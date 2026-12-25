@@ -5,6 +5,7 @@ import { useApp } from '../../state/store'
 import { useInbox } from '../../fleet/inboxModel'
 import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
+import { useAboveBar } from '../Caption'
 import { useVoice } from '../thread'
 import { shownText } from '@shared/ansi'
 import { describeAll, inFull } from '../actions'
@@ -22,33 +23,25 @@ export function HelmCard() {
   const pending = useVoice((s) => !!s.pending)
   const until = useVoice((s) => s.captionUntil)
   const capReply = useVoice((s) => s.reply)
-  const [bottom, setBottom] = useState(150)
+  const [caption, setCaption] = useState(0)
+  const bottom = useAboveBar(!!up) + caption
   const [hover, setHover] = useState(false)
   const [, tick] = useState(0)
   const box = useRef<HTMLDivElement>(null)
 
-  // sit above the caption when it shows, else just above the bottom bar
+  // sit above the caption when it shows. By its height: its place is still moving when it comes up
   useLayoutEffect(() => {
     if (!up) return
-    const measure = () => {
-      const cap = document.querySelector('.voice-caption') as HTMLElement | null
-      const bar = document.querySelector('.bottombar') as HTMLElement | null
-      const top = cap ? cap.getBoundingClientRect().top : bar ? bar.getBoundingClientRect().top : window.innerHeight - 140
-      setBottom(Math.round(window.innerHeight - top + 10))
-    }
+    const cap = document.querySelector<HTMLElement>('.voice-caption')
+    const measure = () => setCaption(cap ? cap.offsetHeight + 10 : 0)
     measure()
-    const raf = requestAnimationFrame(measure)
-    const cap = document.querySelector('.voice-caption') as HTMLElement | null
-    const ro = cap ? new ResizeObserver(measure) : null
-    if (cap) ro!.observe(cap)
+    const ro = new ResizeObserver(measure)
+    if (cap) ro.observe(cap)
     const ms = until - Date.now()
     const t = ms > 0 ? window.setTimeout(() => tick((n) => n + 1), ms + 40) : 0
-    window.addEventListener('resize', measure)
     return () => {
-      cancelAnimationFrame(raf)
-      ro?.disconnect()
+      ro.disconnect()
       window.clearTimeout(t)
-      window.removeEventListener('resize', measure)
     }
   })
 

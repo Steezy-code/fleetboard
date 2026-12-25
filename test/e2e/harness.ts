@@ -465,6 +465,8 @@ export class App {
   async openProject(dir: string) {
     await this.eval((dir) => (window as any).__fleetboard.useApp.getState().openProject(dir), dir)
     await this.waitFor(() => this.eval((dir) => (window as any).__fleetboard.useApp.getState().project?.path === dir, dir), { label: 'project open' })
+    // nobody listens here, and the first reply that is spoken downloads the voice
+    await this.eval(() => (window as any).__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, speakReplies: false } })))
     return this.eval(() => (window as any).__fleetboard.useApp.getState().project.id as string)
   }
 
