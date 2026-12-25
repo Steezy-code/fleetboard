@@ -3,13 +3,13 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { refusedHere } from '../test/support/posix-only.mjs'
 
-const POSIX_ONLY = new Set(['orphans', 'pty-enter-race', 'pty-dispose', 'cli-run', 'pty-send', 'write-text', 'stray-children'])
 const dir = path.join('test', 'unit')
 const files = fs
   .readdirSync(dir)
   .filter((f) => f.endsWith('.test.ts'))
-  .filter((f) => process.platform !== 'win32' || !POSIX_ONLY.has(f.replace(/\.test\.ts$/, '')))
+  .filter((f) => !refusedHere(f))
   .sort()
   .map((f) => path.join(dir, f))
 const r = spawnSync(process.execPath, ['--enable-source-maps', '--import', './test/support/register.mjs', '--test', ...process.argv.slice(2), ...files], { stdio: 'inherit' })
