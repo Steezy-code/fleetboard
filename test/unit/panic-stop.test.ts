@@ -18,6 +18,7 @@ const { usePanic, panicStop, resumeAfterPanic, panicLabel, isPanicKey, onPanicKe
 const { heldRestart, tuneConsole, restarts } = await import('@/engine/tune')
 const { checkLimits } = await import('@/engine/limits')
 const { isReply, tellClaude } = await import('@/voice/bar')
+const { saysStopAll } = await import('@/voice/planner')
 const { parseLocal, runCommand } = await import('@/voice/planner')
 const { confirmReasons } = await import('@/voice/actions')
 const { useVoice } = await import('@/voice/thread')
@@ -338,9 +339,21 @@ test('"stop everything" typed while the bar talks to one Claude stops the board,
 })
 
 test('"stop everything" is the board’s stop with a question or a charter in front as well; words around it make it a reply', () => {
-  for (const t of ['stop everything', 'Stop everything!', ' halt all agents. ', 'panic']) assert.equal(isReply(t), false, t)
-  for (const t of ['yes, stop everything', 'stop everything that writes to the database', 'please stop everything in CI', 'do not stop everything', 'stop', 'no', 'pause the worker'])
-    assert.equal(isReply(t), true, t)
+  const stops = [
+    'stop everything', 'Stop everything!', ' halt all agents. ', 'panic', 'panic stop', 'STOP ALL',
+    'stop everything now', 'stop everything please', 'stop everything, please!', 'please stop everything', 'Please, stop everything now!!',
+    'stop  everything', 'stop\teverything', 'stop everything?', 'stop everything...', 'stop everything ;'
+  ]
+  const replies = [
+    'yes, stop everything', 'ok stop everything', 'no, stop everything now', 'do not stop everything', 'please do not stop everything',
+    'stop everything that writes to the database', 'please stop everything in CI', 'stop everything now that it is merged', 'stop everything right now, then merge',
+    'stop everything. Then merge', 'stop', 'please', 'now', 'no', 'pause the worker', 'stop please'
+  ]
+  for (const t of stops) {
+    assert.equal(isReply(t), false, t)
+    assert.equal(saysStopAll(t), true, `past the reply, it must be the stop: ${t}`)
+  }
+  for (const t of replies) assert.equal(isReply(t), true, t)
   assert.equal(isReply('@Maya stop everything'), false, 'said to somebody else, as before')
   // what the bar does with it: past the reply, where both ways on lead to the stop
   const bar = fs.readFileSync('src/renderer/src/voice/CommandBar.tsx', 'utf8')

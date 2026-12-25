@@ -52,7 +52,7 @@ export function normalize(text: string): string {
   let t = ` ${text.toLowerCase()} `
     .replace(/[“”"]/g, '')
     .replace(/[!?;]+/g, ' ')
-    .replace(/\.(\s|$)/g, ' ')
+    .replace(/\.+(\s|$)/g, ' ')
     .replace(/,/g, ' , ')
   t = t.replace(new RegExp(`\\b(${DIGIT_WORDS})\\b`, 'g'), (w) => String(NUMBER_WORDS[w]))
   t = t.replace(/\s+/g, ' ').trim()
@@ -402,8 +402,9 @@ const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleFocus
 ]
 
-/** The words of the panic stop exactly, for where any other words are an answer: "yes, stop everything" is one. */
-export const onlyStopAll = (text: string) => STOP_ALL.test(text.trim().toLowerCase().replace(/[.!]+$/, ''))
+/** The words of the panic stop, with a "please" or a "now" at most, for where any other words are an answer: "yes, stop everything" is one. */
+export const onlyStopAll = (text: string) =>
+  STOP_ALL.test(text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[ .,;!?]+$/, '').replace(/^please,? /, '').replace(/,? (now|please)$/, ''))
 
 /** The words of the panic stop, and no other command with them; a "please" or a "now" is as good as nothing. */
 export const saysStopAll = (text: string) => !!parseLocal(text)?.actions.every((a) => a.type === 'pauseAll')
