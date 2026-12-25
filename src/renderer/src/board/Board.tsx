@@ -2,7 +2,7 @@ import { isTypingTarget } from '../lib/typing'
 import type { Workspace } from '@shared/types'
 import { offscreen } from './visibility'
 import { useEffect, useRef, useState } from 'react'
-import { EmptyBoard } from '../chrome/EmptyBoard'
+import { EmptyBoard, isEmpty } from '../chrome/EmptyBoard'
 import { dropFiles } from '../engine/consoles'
 import { useApp, screenToWorld, activeWs, stopCameraAnimation, MAX_ZOOM, focusRect } from '../state/store'
 import { NodeFrame } from './NodeFrame'
@@ -459,7 +459,7 @@ export function Board() {
           )}
         </div>
       )}
-      {!ws.nodes.length && !ws.groups.length && !ws.ink.length && <EmptyBoard />}
+      {isEmpty(ws) && <EmptyBoard />}
     </div>
   )
 }

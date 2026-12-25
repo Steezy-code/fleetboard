@@ -58,7 +58,13 @@ Fleetboard now takes out the link and leaves alone what it leads to. It has no c
 
 ## First team
 
-The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places.
+The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places. It stays away from an empty board, which offers first goals itself.
+
+An empty board also says when the agent that the bar starts is missing or does not run, in place of the goals, which lead to it, and of the last conversation, which can be one of another agent and stays in **Sessions** (`/resume` in the bar). The home screen says it of every agent. "It does not run" means that `--version` ended with an error or could not be started, and the reason is the line of its output that names the error. A CLI that is only slow to answer (4 seconds) is called neither. **Open a terminal** takes the place of Start. Fleetboard never runs the install line: it is typed into the new shell once that waits for input, and Enter is left to you. If you have typed something there before that, the line is left out. The board shows and types it only where it fits the shell: OpenCode's is not for Windows, and Antigravity's is only for Windows.
+
+Nor does the bar run it for you. A shell runs what it is sent, and a goal can have the repository's own words, so what you type in the bar does not go to a plain terminal because it is selected: it starts a new agent, as with nothing selected. The same goes for a console that was started for a command, such as a dev server. What you address to a terminal still goes there and is run: `@name`, and "tell it to …" with the terminal selected or "tell everyone to …", when you say it, or type it with the bar on **Team** or while Oracle's card or a "confirm?" is open. Two more ways are open. With Oracle off or failing, the planner may send a terminal a line of its own words without showing it first. And with **Shell** as the default agent in Settings, the bar starts a shell with what you typed.
+
+**Check again** looks once more, but the PATH is read when Fleetboard starts, so a CLI in a folder that is new on the PATH is found after a restart.
 
 ## Morning sweep
 

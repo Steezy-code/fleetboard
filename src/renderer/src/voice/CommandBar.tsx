@@ -83,7 +83,8 @@ export function CommandBar() {
           {!replyTo && !team && <ModelPicker />}
           <CommandInput
             primary
-            placeholder={replyTo ? `Answer ${replyTo} in your own words…` : !team ? (to ? `Message ${to}  ·  / for commands` : 'What do you want to do?  ·  / for commands') : helm ? 'Ask Oracle, or say "brainstorm …"' : 'Hold space to speak · @ to direct…'}
+            // 140 px is all it gets in a window of 900 to 1,000: the text for a new user has to fit that
+            placeholder={replyTo ? `Answer ${replyTo} in your own words…` : !team ? (to ? `Message ${to}` : 'Type what you want') : helm ? 'Ask Oracle, or say "brainstorm …"' : 'Hold space to speak · @ to direct…'}
           />
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import type { AgentAvailability } from '@shared/types'
 import { AGENTS } from '@shared/agents'
+import { stripAnsi } from '@shared/ansi'
 import type { MainContext } from './context'
 import { loginEnv, which } from './env'
 import { GUARDED, IS_WIN, launch, launchOptions } from './platform'
@@ -8,20 +9,31 @@ import { endTree } from './suspend'
 
 let cache: AgentAvailability[] | null = null
 
-/** The first line of `<bin> --version`, or null: a CLI that fails or hangs must not hold up the agent list. */
-export async function probeVersion(bin: string, timeoutMs = 4000): Promise<string | null> {
+/** Of what a CLI printed as it failed, the line that names the error, else the first one. */
+function errorLine(printed: string): string | undefined {
+  const lines = stripAnsi(printed).split('\n').map((l) => l.trim()).filter(Boolean)
+  const line = lines.find((l) => /^\w*error\b/i.test(l)) ?? lines[0]
+  return line && line.length > 160 ? line.slice(0, 159) + '…' : line
+}
+
+/**
+ * The first line of `<bin> --version`, or null, with why when it failed: a CLI that fails or hangs must
+ * not hold up the agent list.
+ */
+export async function probeVersion(bin: string, timeoutMs = 4000): Promise<Pick<AgentAvailability, 'problem'> & { version: string | null }> {
   try {
     const env = { ...(await loginEnv()), ...GUARDED }
     const l = launch(bin, ['--version'], env)
     return await new Promise((resolve) => {
       // detached on POSIX (its own process group), so that giving up ends whatever it started too
-      const child = spawn(l.file, l.args, { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'ignore'], ...launchOptions(l) })
+      const child = spawn(l.file, l.args, { env, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'pipe'], ...launchOptions(l) })
       // first: a spawn that is out of file handles (EMFILE) gives a child with no stdout, and says why in this event
-      child.on('error', () => done(null))
+      child.on('error', (e) => done(null, e.message))
       let out = ''
-      const done = (v: string | null) => {
+      let err = ''
+      const done = (version: string | null, problem?: string) => {
         clearTimeout(timer)
-        resolve(v)
+        resolve({ version, ...(problem ? { problem } : {}) })
       }
       const timer = setTimeout(() => {
         // On Windows not one that has ended, and only left something that holds its output open: its number may
@@ -31,10 +43,14 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
         done(null)
       }, timeoutMs)
       child.stdout?.on('data', (d) => out.length < 4096 && (out += d))
-      child.on('close', (code) => done(code === 0 ? out.trim().split('\n')[0]!.trim().slice(0, 60) || null : null))
+      child.stderr?.on('data', (d) => err.length < 4096 && (err += d))
+      child.on('close', (code, signal) => {
+        if (code === 0) done(out.trim().split('\n')[0]!.trim().slice(0, 60) || null)
+        else done(null, errorLine(err) ?? errorLine(out) ?? `it ended with ${signal ?? `code ${code}`} and no message`)
+      })
     })
-  } catch {
-    return null
+  } catch (e) {
+    return { version: null, problem: (e as Error).message }
   }
 }
 
@@ -47,7 +63,7 @@ export async function detectAgents(force = false): Promise<AgentAvailability[]> 
     })
   )
   // Versions only for installed agents, in the background of this call.
-  await Promise.all(all.filter((a) => a.path && a.id !== 'shell').map(async (a) => (a.version = await probeVersion(a.path!))))
+  await Promise.all(all.filter((a) => a.path && a.id !== 'shell').map(async (a) => Object.assign(a, await probeVersion(a.path!))))
   cache = all
   return all
 }
