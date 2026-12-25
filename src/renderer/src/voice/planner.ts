@@ -9,6 +9,7 @@ import { activeLead, looksLikeBoardCommand, sendGoal } from '../engine/fleet'
 import { AGENTS, readOnlyAgent } from '@shared/agents'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentLabel, isLive, isShell, leftOut } from '../engine/consoles'
+import { mentioned } from '../engine/orchestrator'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
@@ -108,11 +109,11 @@ export function parseDictation(raw: string): Dictation | null {
   const mentions: string[] = []
   let rest = text
   for (;;) {
-    const m = /^@([\p{L}\p{M}\p{N}_.-]+)[\s,:]*/u.exec(rest)
-    const name = m?.[1]
-    if (!m || !name) break
+    const word = /^@([\p{L}\p{M}\p{N}_.-]+)/u.exec(rest)?.[1]
+    if (!word) break
+    const name = mentioned(word) ?? word
     mentions.push(name)
-    rest = rest.slice(m[0].length)
+    rest = rest.slice(1 + name.length).replace(/^[\s,:]+/, '')
   }
   if (mentions.length) {
     if (!rest.trim()) return null
@@ -645,7 +646,7 @@ const QUIET: Action['type'][] = ['zoom', 'focus', 'openPanel']
 
 async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
-  const made = new Set<string>()
+  const made = new Map<string, string>()
   const results: ActionResult[] = []
   for (const a of actions) {
     if (a.type === 'say') continue

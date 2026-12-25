@@ -146,3 +146,14 @@ test('a name in another script is one', () => {
   assert.deepEqual(dispatchCommand('@構築 npm test').sent.map((s) => s.id), ['k'])
   assert.deepEqual(parseMentions('@構築, @テスト npm test, mail a@構築.jp').mentions, ['構築', 'テスト'])
 })
+
+test('a name with an emoji is one, and the text may follow a mention without a space', () => {
+  const { project } = useApp.getState()
+  const [ws] = project!.workspaces
+  useApp.setState({ project: { ...project!, workspaces: [{ ...ws!, nodes: ws!.nodes.map((n) => (n.id === 'leo' ? { ...n, data: { ...n.data, name: '⚙️ Web' } } : n)) }] } as never })
+  const got = (text: string) => { const r = dispatchCommand(text); return [r.sent.map((s) => s.id), r.text] }
+  assert.deepEqual(got('@web run the tests'), [['leo'], 'run the tests'])
+  assert.deepEqual(got('@Mayaテストを実行して'), [['maya'], 'テストを実行して'])
+  assert.deepEqual(got('@Maya, @ivy에게 테스트'), [['maya', 'ivy'], '에게 테스트'])
+  assert.deepEqual(parseMentions('@Mayaë fix it').mentions, [])
+})

@@ -8,7 +8,7 @@ import { extractJson, runCli, uid } from '../../lib/api'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, asksFirst, coerceAction, describeAll, freezeTargets, recipients, resolveRefs } from '../actions'
+import { type Action, IN_VIEW, asksFirst, coerceAction, describeAll, freezeTargets, inFull, recipients, resolveRefs } from '../actions'
 import { shownText } from '@shared/ansi'
 import { setVoice, useThread } from '../thread'
 import { ACTION_SCHEMA, doneThinking, plan, reply, type Source } from '../planner'
@@ -339,9 +339,6 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
   await execOption(o, card.request)
 }
 
-/** About as much of a text as its question shows at once in the smallest window; a longer one says its length before it starts. */
-const IN_VIEW = 600
-
 /**
  * A model's words, Oracle's or the planner's, are about to go to a console that acts on them without a
  * model or a person in between: a shell or command console (it runs the line), or an agent that approves
@@ -364,13 +361,12 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
   }
   if (!risky.size) return true
   const names = [...risky.keys()]
-  const size = (n: number) => `${n.toLocaleString('en-US')} characters`
-  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map((t) => `${t.length > IN_VIEW ? `(${size(t.length)}) ` : ''}“${t}”`).join(', then ')}`)
+  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
   const all = [...risky.values()].flat()
   const total = all.reduce((n, t) => n + t.length, 0)
   return useApp.getState().confirm({
     title: `Send this to ${names.join(', ')}?`,
-    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${size(total)} in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
+    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
     confirm: 'Send',
     danger: true
   })

@@ -284,6 +284,9 @@
   color: var(--accent-2);
 }
 .vc-plan ol {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   margin: 0;
   padding-left: 18px;
   color: var(--text-2);

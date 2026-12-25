@@ -35,18 +35,26 @@ export function resolveMention(word: string): string[] {
 const MENTION_RE = /(^|[\s,(])@([\p{L}\p{M}\p{N}_.-]+)(?![\p{L}\p{M}\p{N}_/@])/gu
 
 /**
+ * What of an @word is a target: all of it, or what stands before letters of another script, as Japanese and Korean put
+ * no space after a name: "@Mayaテストを実行して". But "@Zoë" is not Zo.
+ */
+export const mentioned = (word: string, isTarget: (word: string) => boolean = (w) => resolveMention(w).length > 0) =>
+  [word, /^[\w.-]+(?![\p{Script=Latin}\p{M}])/u.exec(word)?.[0] ?? ''].map((w) => w.replace(/[.-]+$/, '')).find((w) => w && isTarget(w))
+
+/**
  * Split a command into the @mentions that name consoles (taken out of the text) and the rest. Any
  * other @word stays in the text as typed: "@Maya add @types/node and use @Injectable" sends Maya "add
  * @types/node and use @Injectable". `isTarget` tells a mention from an @word.
  */
-export function parseMentions(text: string, isTarget: (word: string) => boolean = (w) => resolveMention(w).length > 0): { mentions: string[]; unknown: string[]; body: string } {
+export function parseMentions(text: string, isTarget?: (word: string) => boolean): { mentions: string[]; unknown: string[]; body: string } {
   const mentions: string[] = []
   const unknown: string[] = []
   const body = text
     .replace(MENTION_RE, (whole, pre: string, word: string) => {
-      const clean = word.replace(/[.-]+$/, '')
-      if (!clean || !isTarget(clean)) {
-        if (clean) unknown.push(clean)
+      const clean = mentioned(word, isTarget)
+      if (!clean) {
+        const said = word.replace(/[.-]+$/, '')
+        if (said) unknown.push(said)
         return whole
       }
       mentions.push(clean)
