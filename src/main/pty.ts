@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import * as pty from 'node-pty'
 import type { WebContents } from 'electron'
 import type { ConsoleStatus, PtyInfo, PtySpawnRequest, Settings } from '@shared/types'
@@ -83,6 +84,35 @@ export function trimBuffer(buffer: string, max = MAX_BUFFER): string {
 /** Everything the console started: its process group (POSIX), its process tree (Windows). */
 const killGroup = (pid: number) => killTree(pid, 'SIGKILL')
 
+/**
+ * Windows: end the thread node-pty reads a console's output on (30 to 40 MB each), once the console has
+ * ended. node-pty (read in 1.1.0) does that only in its own kill(), and that is not for a console that has
+ * ended: it starts process.execPath, which in the packaged app is Fleetboard again, and then ends whatever
+ * has the console's old pid by now. So this reaches for the thread's own dispose(), which ends it a second
+ * later and touches no process. A node-pty made differently is left as it is (test/unit/pty-release.test.ts
+ * then says so).
+ *
+ * ponytail: the console's input pipe stays open, and with it a conhost.exe of about 1.4 MB, until the app
+ * quits. Closing the pipe would end that too, and with it whatever the console left running in its terminal
+ * (`start /b`), and there is no cheap way to know that nothing is.
+ */
+export function releaseReader(proc: pty.IPty) {
+  const reader = (proc as { _agent?: { _conoutSocketWorker?: { dispose?: unknown } } | null })._agent?._conoutSocketWorker
+  if (typeof reader?.dispose === 'function') reader.dispose()
+}
+
+/**
+ * Whether there is no folder at this path, links followed. A slow drive is waited for, and only a plain "not
+ * there" counts: what cannot be looked at (no permission, a share that does not answer) is left to the start.
+ */
+export async function folderGone(dir: string): Promise<boolean> {
+  try {
+    return !(await fs.promises.stat(dir)).isDirectory()
+  } catch (e) {
+    return ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
+  }
+}
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 
@@ -138,6 +168,9 @@ export class PtyManager {
   }
 
   private async start(req: PtySpawnRequest): Promise<PtyInfo> {
+    // Windows would say "Cannot create process, error code: 267"; elsewhere the console would open and end at once
+    if (await folderGone(req.cwd))
+      throw new Error(`The folder ${req.cwd} could not be found. It may have been moved, renamed or deleted, or its drive may not be connected. Once it is back, start this console again.`)
 
     const settings = this.settings()
     const agent = agentById(req.agentId, settings.customAgents)
@@ -215,6 +248,9 @@ export class PtyManager {
     // Windows: an npm wrapper (claude.cmd) runs its script with node instead
     const start = launch(file, args, env)
     // node-pty would escape the quotes of a cmd.exe line in a way cmd does not read; a string goes in as it is
+    // ponytail: on Windows a start that fails here still keeps its reader thread (releaseReader): node-pty throws
+    // and hands back nothing to release it by. A folder that is gone was caught above; what is left is rare: a
+    // file that is no program, a command line that is too long, a share that does not answer
     const proc = pty.spawn(start.file, start.line ?? start.args, {
       name: 'xterm-256color',
       cols: Math.max(20, req.cols | 0),
@@ -299,6 +335,8 @@ export class PtyManager {
         }
       }
     })
+    // node-pty reports the exit only after it has closed the console's output: nothing can still arrive
+    if (IS_WIN) proc.onExit(() => releaseReader(proc))
     return this.info(s)
   }
 
