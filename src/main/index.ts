@@ -90,8 +90,9 @@ async function askToQuitNatively() {
       defaultId: 1,
       cancelId: 1,
       title: 'Quit Fleetboard?',
-      message: `Quit with ${n} console${n === 1 ? '' : 's'} running?`,
-      detail: 'Their processes stop. The window is not responding, so changes it had not saved yet may be lost.'
+      // the last one can have ended while the window was waited for
+      message: n ? `Quit with ${n} console${n === 1 ? '' : 's'} running?` : 'Quit Fleetboard?',
+      detail: `${n ? 'Their processes stop. ' : ''}The window is not responding, so changes it had not saved yet may be lost.`
     })
     if (response !== 0) return
     quitConfirmed = true

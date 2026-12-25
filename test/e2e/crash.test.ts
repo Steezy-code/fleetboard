@@ -35,3 +35,26 @@ test('after the window crashes it reloads onto the same board, and the running c
     await app.close()
   }
 })
+
+test('a window that hangs while its last console ends: the question that main asks then counts no consoles', async () => {
+  const sb = makeSandbox()
+  const app = await App.launch({ sandbox: sb, mainInspector: true })
+  try {
+    await app.openProject(makeRepo(sb))
+    await app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'shell' }))
+    const { pid } = await app.waitFor(async () => (await app.invoke<{ pid: number }[]>('pty:list')).find((p) => p.pid), { label: 'shell running' })
+    // the question itself would wait for a person
+    await app.evalMain(`{
+      const { dialog } = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron')
+      globalThis.asked = []
+      dialog.showMessageBox = async (_win, o) => (asked.push(o.message + ' ' + o.detail), { response: 1 })
+    } 0`)
+    await app.eval(() => void setTimeout(() => { for (const end = Date.now() + 6000; Date.now() < end; ); }, 0))
+    await app.evalMain("process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').BrowserWindow.getAllWindows()[0].close(), 0")
+    process.kill(pid, 'SIGKILL')
+    const asked = await app.waitFor(() => app.evalMain<string | undefined>('asked[0]'), { label: 'main asks' })
+    assert.equal(asked, 'Quit Fleetboard? The window is not responding, so changes it had not saved yet may be lost.')
+  } finally {
+    await app.close()
+  }
+})
