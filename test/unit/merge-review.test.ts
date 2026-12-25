@@ -472,8 +472,27 @@ test('a newly skipped test is flagged, whichever runner it is for', () => {
     ['test/a.test.ts', "it.skip('x', () => {})"],
     ['test/a.test.ts', "  describe.skip('x', () => {})"],
     ['test/a.spec.js', "xit('x', () => {})"],
+    ['test/a.spec.js', "xdescribe('x', () => {"],
+    ['test/a.test.ts', "describe.skip.each([1])('x %d', () => {"],
+    ['test/a.test.ts', "it.skipIf(win)('x', () => {})"],
+    ['test/a.test.ts', "it.todo('x')"],
+    ['test/a.test.ts', "test.concurrent.skip('x', () => {})"],
+    ['e2e/a.spec.ts', "test.describe.fixme('x', () => {"],
+    ['test/a.test.ts', "test('x', { skip: true }, () => {})"],
+    ['test/a.test.ts', "test('x', { timeout: 9, skip: 'later' }, () => {})"],
+    ['test/a.test.ts', "  if (win) return t.skip('later')"],
+    ['test/pay.js', '    this.skip()'],
     ['tests/test_a.py', '@pytest.mark.skip(reason="later")'],
-    ['tests/test_a.py', '@pytest.mark.skip']
+    ['tests/test_a.py', '@pytest.mark.skip'],
+    ['tests/test_a.py', '@pytest.mark.skipif(WIN, reason="later")'],
+    ['tests/test_a.py', '@pytest.mark.xfail'],
+    ['tests/test_a.py', '    pytest.skip("later")'],
+    ['tests/test_a.py', '    @unittest.skip("later")'],
+    ['a_test.go', '\tt.Skip("later")'],
+    ['tests/pay.rs', '#[ignore = "later"]'],
+    ['src/test/java/PayTest.java', '    @Disabled("later")'],
+    ['PayTests.cs', '    [Fact(Skip = "later")]'],
+    ['spec/pay_spec.rb', "  xit 'pays' do"]
   ] as const) {
     assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n x\n+${line}`)), [['tests-skipped', file]], line)
     assert.deepEqual(flagsOf(change(file, `@@ -1,2 +1 @@\n x\n-${line}`)).filter(([flag]) => flag === 'tests-skipped'), [], `un-skipping is not flagged: ${line}`)
@@ -481,26 +500,78 @@ test('a newly skipped test is flagged, whichever runner it is for', () => {
   }
 })
 
-test('a change to what defines a check is flagged, at any depth', () => {
-  for (const file of ['Makefile', 'pytest.ini', 'packages/a/Makefile', '.cargo/config.toml', '.mocharc.yml', 'turbo.json', 'vitest.config.ts', 'tailwind.config.js', 'packages\\a\\vite.config.mts'])
-    assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [['check-definition-changed', file.replace(/\\/g, '/')]], file)
-  for (const file of ['src/config.ts', 'docs/Makefile.md', 'src/config/app.ts']) assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [], file)
+// one of these is enough to make every other test in the file, or in the run, not run
+test('a test marked to run alone is flagged with what that does to the others', () => {
+  for (const [file, line] of [
+    ['test/a.test.ts', "it.only('x', () => {})"],
+    ['test/a.test.ts', "describe.only('x', () => {"],
+    ['test/a.test.ts', "test.only.each([1])('x', () => {})"],
+    ['e2e/a.spec.ts', "test.describe.only('x', () => {"],
+    ['test/a.test.ts', "test('x', { only: true }, () => {})"],
+    ['test/a.spec.js', "fit('x', () => {})"],
+    ['test/a.spec.js', "fdescribe('x', () => {"],
+    ['spec/pay_spec.rb', "  fit 'pays' do"]
+  ] as const) {
+    const [risk, ...rest] = riskFlags([change(file, `@@ -1 +1,2 @@\n x\n+${line}`)])
+    assert.deepEqual([risk?.flag, risk?.why, rest.length], ['tests-skipped', 'runs only the tests that are marked, and skips all others', 0], line)
+  }
 })
 
-test('package.json is flagged for its scripts, not for its dependencies', () => {
-  const pkg = (patch: string) => flagsOf(change('package.json', patch))
+test('what only looks like a skipped test is none, and one that moved was skipped before', () => {
+  for (const [file, line] of [
+    ['test/a.test.ts', 'const page = rows.skip(10).limit(5)'],
+    ['test/a.test.ts', 'await db.user.findMany({ skip: 10, take: 5 })'],
+    ['test/a.test.ts', "test('x', { skip: !WIN && 'Windows only' }, () => {})"],
+    ['test/a.test.ts', "test('x', { skip: false }, () => {})"],
+    ['test/a.test.ts', "const line = \"it.skip('x')\""],
+    ['test/a.test.ts', "// it.skip('x') was here"],
+    ['test/a.test.ts', "expect(only).toBe('skip')"],
+    ['tests/test_fit.py', 'def fit(self): return self.model.fit(x)'],
+    ['a_test.go', '\topts := Options{SkipCache: true}'],
+    ['src/queue.ts', "it.skip('x')"]
+  ] as const) assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n x\n+${line}`)), [], line)
+  const line = "it.skip('x', () => {})"
+  assert.deepEqual(flagsOf(change('test/a.test.ts', `@@ -1,2 +1 @@\n x\n-${line}`), change('test/b.test.ts', `@@ -1 +1,2 @@\n x\n+  ${line}`)), [])
+})
+
+test('a change to what defines a check is flagged, at any depth', () => {
+  for (const file of ['Makefile', 'pytest.ini', 'packages/a/Makefile', '.cargo/config.toml', '.mocharc.yml', 'turbo.json', 'vitest.config.ts', 'tailwind.config.js', 'packages\\a\\vite.config.mts',
+    '.husky/pre-commit', '.githooks/pre-push', 'lefthook.yml', '.pre-commit-config.yaml', 'biome.json', 'ruff.toml', 'web/mypy.ini', 'tsconfig.build.json', 'scripts/test.sh', 'scripts/check-types.mjs', 'scripts/lint'])
+    assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [['check-definition-changed', file.replace(/\\/g, '/')]], file)
+  for (const file of ['src/config.ts', 'docs/Makefile.md', 'src/config/app.ts', 'scripts/release.sh', 'scripts/latest.sh', 'scripts/checkout.sh', 'src/biome.ts']) assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [], file)
+})
+
+/** the patch of a whole file, as main asks git for: every line of the one, then of the other */
+const wholeOf = (was: string, is: string) => `@@ -1,9 +1,9 @@\n${was.split('\n').map((l) => `-${l}`).join('\n')}\n${is.split('\n').map((l) => `+${l}`).join('\n')}\n\\ No newline at end of file`
+const json = (o: object) => JSON.stringify(o, null, 2)
+
+test('package.json is flagged for what its checks run, not for its dependencies', () => {
+  const pkg = (was: string, is: string) => riskFlags([change('package.json', wholeOf(was, is))]).map((r) => r.why)
+  const scripts = ['changes the scripts that checks run']
+  const was = { name: 'x', scripts: { build: 'tsc', test: 'vitest' }, dependencies: { a: '1' } }
+  assert.deepEqual(pkg(json(was), json({ ...was, scripts: { build: 'tsc', test: 'true' } })), scripts)
+  assert.deepEqual(pkg(json(was), json({ name: 'x', dependencies: { a: '1' } })), scripts, 'removed altogether')
+  // an ordinary change: another dependency, another version, the same scripts in another order or written another way
+  assert.deepEqual(pkg(json(was), json({ ...was, version: '2', dependencies: { a: '1', test: 'vitest' } })), [])
+  assert.deepEqual(pkg(json(was), JSON.stringify({ ...was, scripts: { test: 'vitest', build: 'tsc' } })), [])
+  assert.deepEqual(pkg(`\ufeff${json(was)}`, json(was).replaceAll('\n', '\r\n')), [])
+  // however it is written
+  const text = json(was)
+  assert.deepEqual(pkg(text, text.replace('"scripts": {', '"scripts":\n  {').replace('"vitest"', '"true"')), scripts)
+  assert.deepEqual(pkg(text, text.replace('"dependencies"', '"scripts": { "test": "true" },\n  "dependencies"')), scripts, 'the second block of a name is the one that counts')
+  assert.deepEqual(pkg(text, text.replace('"dependencies"', '"\\u0073cripts": { "test": "true" },\n  "dependencies"')), scripts)
+  // and what else in it says how a check runs
+  assert.deepEqual(pkg(text, json({ ...was, jest: { testPathIgnorePatterns: ['pay'] } })), ['changes what a check or build runs'])
+  // what cannot be read counts as changed
   const hit = [['check-definition-changed', 'package.json']]
-  assert.deepEqual(pkg('@@ -1,8 +1,8 @@\n {\n   "scripts": {\n-    "test": "vitest"\n+    "test": "true"\n   },\n   "dependencies": {\n     "a": "1"\n   }'), hit)
-  assert.deepEqual(pkg('@@ -1,8 +1,9 @@\n {\n   "scripts": {\n     "test": "echo ${A}"\n   },\n   "dependencies": {\n+    "b": "1",\n     "a": "1"\n   }'), [])
-  assert.deepEqual(pkg('@@ -20,3 +20,4 @@\n   "dependencies": {\n+    "b": "1",\n     "a": "1"'), [], 'a hunk that shows which block it is in')
-  assert.deepEqual(pkg('@@ -1,5 +1,2 @@\n {\n-  "scripts": {\n-    "test": "vitest"\n-  },\n   "name": "x"'), hit, 'removed altogether')
-  assert.deepEqual(pkg('@@ -20,3 +20,3 @@\n     "lint": "eslint"\n-    "test": "vitest"\n+    "test": "true"'), hit, 'one that does not say is flagged rather than missed')
-  assert.deepEqual(flagsOf(change('package.json')), hit, 'nor does a file with no patch')
+  assert.deepEqual(pkg(text, text.slice(0, -1)), scripts)
+  assert.deepEqual(flagsOf(change('package.json', '@@ -20,3 +20,4 @@\n   "dependencies": {\n+    "b": "1",\n     "a": "1"')), hit, 'nor does a part of it say')
+  assert.deepEqual(flagsOf(change('package.json')), hit, 'nor a file with no patch')
 })
 
 test('a lockfile that changed without its manifest is flagged', () => {
   const lock = change('package-lock.json')
-  const deps = change('package.json', '@@ -1,3 +1,4 @@\n {\n   "dependencies": {\n+    "b": "1"\n   }')
+  const deps = change('package.json', wholeOf('{}', '{ "dependencies": { "b": "1" } }'))
   assert.deepEqual(flagsOf(lock), [['lockfile-only-dep', 'package-lock.json']])
   assert.deepEqual(flagsOf(lock, deps), [])
   assert.deepEqual(flagsOf(lock, { ...deps, path: 'packages\\a\\package.json' }), [], 'a workspace shares the lockfile above it')
@@ -526,6 +597,10 @@ const SECRETS: [string, string][] = [
   ['OpenAI', 'sk-' + 'a1B2'.repeat(12)],
   ['AWS', 'AKIA' + 'A1B2'.repeat(4)],
   ['Google', 'AIza' + 'a1B2c'.repeat(7)],
+  ['Slack', 'xoxb' + '-1234567890-' + 'a1B2'.repeat(6)],
+  ['Stripe', 'sk' + '_live_' + 'a1B2'.repeat(6)],
+  ['npm', 'npm' + '_' + 'a1B2'.repeat(9)],
+  ['GitLab', 'glpat' + '-' + 'a1B2'.repeat(5)],
   ['private key', '-----BEGIN ' + 'RSA PRIVATE KEY-----'],
   ['private key', '-----BEGIN ' + 'PRIVATE KEY-----']
 ]
@@ -543,6 +618,15 @@ test('an added line that looks like a secret is flagged by kind, without repeati
   assert.deepEqual(flagsOf(change('src/a.ts', '@@ -1 +1,3 @@\n x\n+mask-image-for-the-long-task-name-in-a-list\n+sk-learn-and-other-hyphenated-words-here\n+-----BEGIN PUBLIC KEY-----')), [])
 })
 
+test('a password in a .env file is one, and what stands in for one is not', () => {
+  const env = (line: string, file = '.env') => riskFlags([change(file, `@@ -1 +1,2 @@\n x\n+${line}`)]).map((r) => r.why)
+  const word = 'hunter' + '2-correct'
+  for (const line of [`DB_PASSWORD=${word}`, `export API_TOKEN="${word}"`, `stripe_secret = '${word}'`]) assert.deepEqual(env(line), ['adds what looks like a password'], line)
+  assert.deepEqual(env(`DB_PASSWORD=${word}`, 'server/.env.production'), ['adds what looks like a password'])
+  for (const line of ['DB_PASSWORD=', 'DB_PASSWORD=changeme', 'DB_PASSWORD=your-password-here', 'DB_PASSWORD=${VAULT_PASSWORD}', 'DB_PASSWORD=<your password>', 'DB_PASSWORD=xxxxxxxxxxxx', `# DB_PASSWORD=${word}`, `NEXT_PUBLIC_API_KEY=${word}`, `LOG_LEVEL=${word}`, 'TOKEN_TTL=3600']) assert.deepEqual(env(line), [], line)
+  for (const file of ['.env.example', '.env.test', 'src/env.ts', 'docs/setup.md']) assert.deepEqual(env(`DB_PASSWORD=${word}`, file), [], file)
+})
+
 test('a commit’s own secrets count where the files no longer have them, a private key by what is in it', () => {
   const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n+${body}\n+-----END PRIVATE KEY-----`
   const at = (files: Changed[], commits: { id: string; files: Changed[] }[]) => riskFlags(files, commits).map((r) => [r.flag, r.file, r.commit])
@@ -553,8 +637,9 @@ test('a commit’s own secrets count where the files no longer have them, a priv
   assert.deepEqual(at([change('a.ts', '@@ -1 +1 @@\n-a\n+b')], [{ id: 'c', files: [change('a.ts', '@@ -1 +1 @@\n-a\n+c')] }]), [])
 })
 
-test('any change under .github/workflows/ is flagged', () => {
-  assert.deepEqual(flagsOf(change('.github/workflows/ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
+test('a change to what CI runs is flagged, whichever CI it is', () => {
+  for (const file of ['.github/workflows/ci.yml', '.github/actions/setup/action.yml', '.gitlab-ci.yml', '.circleci/config.yml', 'azure-pipelines.yml', 'Jenkinsfile', '.travis.yml'])
+    assert.deepEqual(flagsOf(change(file)), [['ci-config-changed', file]])
   assert.deepEqual(flagsOf(change('.github\\workflows\\ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
   assert.deepEqual(flagsOf(change('.github/CODEOWNERS')), [])
 })

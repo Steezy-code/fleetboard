@@ -438,6 +438,25 @@ const COMMENT = /^\s*(\/\/|\/?\*|#(?!\[))/
 const testsIn = (lines: string[]): string[] =>
   lines.filter((l) => !COMMENT.test(l)).flatMap((l) => DECLARES.flatMap((re) => Array.from(l.matchAll(re), (m) => m.groups?.name ?? m[0])))
 
+/**
+ * What keeps tests from running, by language: one marked to run alone (`only`), which leaves out all others, or one that
+ * is skipped. An option of node's runner counts where it says so outright: `{ skip: !WIN }` is how a test for one system is written.
+ */
+const OFF: { files: RegExp; only?: RegExp; skip: RegExp }[] = [
+  {
+    files: /\.[cm]?[jt]sx?$/,
+    only: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+)*\.only\b|f(?:it|describe|context)(?:\.\w+)*\()|[{,]\s*only:\s*true\b/,
+    skip: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+)*\.(?:skip|skipIf|todo|fixme|ignore)\b|x(?:it|test|specify|describe|context)(?:\.\w+)*\(|(?:t|this|ctx|QUnit)\.(?:skip|todo)\()|[{,]\s*skip:\s*(?:true\b|(['"`]).*?\1\s*[,}])/
+  },
+  { files: /\.py$/, skip: /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)|\.skipTest\(/ },
+  { files: /\.go$/, skip: /\bt\.Skip(?:f|Now)?\(/ },
+  { files: /\.rs$/, skip: /#\[ignore\b/ },
+  { files: /\.rb$/, only: /^\s*f(?:it|describe|context)\b/, skip: /^\s*(?:x(?:it|describe|context)|skip|pending)\b/ },
+  { files: /\.(java|kt|groovy|scala|cs)$/, skip: /@(?:Disabled|Ignore)\b|\[Ignore\b|\bSkip\s*=\s*"/ }
+]
+const offIn = (file: string, lines: string[], how: 'only' | 'skip'): string[] =>
+  lines.filter((l) => !COMMENT.test(l) && OFF.some((o) => o.files.test(file) && o[how]?.test(l))).map((l) => l.trim())
+
 /** What of each list is in none of `others`; one there makes up for one here. */
 const without = (lists: string[][], others: string[]): string[][] => {
   const left = new Map<string, number>()
@@ -448,7 +467,6 @@ const without = (lists: string[][], others: string[]): string[][] => {
     return !n
   }))
 }
-const SKIPS = /\.skip\(|\bxit\(|@pytest\.mark\.skip\b/
 
 /** A lockfile, and the file a person edits to change what it locks. */
 const LOCKS: Record<string, string> = {
@@ -474,46 +492,62 @@ const SECRETS: { kind: string; re: RegExp }[] = [
   { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/g },
   { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g },
   { kind: 'a Google key', re: /\bAIza[\w-]{35}/g },
+  { kind: 'a Slack token', re: /\bxox[abeoprs]-[A-Za-z0-9-]{20,}/g },
+  { kind: 'a Stripe key', re: /\b[sr]k_live_[A-Za-z0-9]{20}/g },
+  { kind: 'an npm token', re: /\bnpm_[A-Za-z0-9]{36}/g },
+  { kind: 'a GitLab token', re: /\bglpat-[\w-]{20}/g },
   // with what follows it: the first line is the same in each
   { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----[^-]*/g }
 ]
 
+/** A password has no shape of its own, so only where one is expected: a .env file, not one that shows others how to write theirs. */
+const ENV_FILE = /\.env(\.[^/]*)?$/
+const ENV_SAMPLE = /(example|sample|template|dist|default|test)[^/]*$/i
+const ENV_SECRET = /^\s*(?:export\s+)?(?!\w*PUBLIC)\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|(?:SECRET|PRIVATE|ACCESS)_?KEY)\s*=\s*(['"]?)([^\s'"]{8,})/i
+/** what stands in for one: a reference to where it is, or words that ask for it */
+const NO_SECRET = /^([$<{%]|\w+:)|change|your|example|placeholder|dummy|replace|xxx|\*\*\*|\.\.\.|^(password|postgres|secret)\d*$/i
+
 /** What looks like a secret in these lines, with its kind. The text is there to be compared, never to be shown. */
-const secretsIn = (lines: string[]): [text: string, kind: string][] => {
+const secretsIn = (file: string, lines: string[]): [text: string, kind: string][] => {
   const all = lines.join('\n')
-  return SECRETS.flatMap((s) => Array.from(all.matchAll(s.re), (m): [string, string] => [m[0], s.kind]))
+  const found = SECRETS.flatMap((s) => Array.from(all.matchAll(s.re), (m): [string, string] => [m[0], s.kind]))
+  if (!ENV_FILE.test(file) || ENV_SAMPLE.test(file)) return found
+  const words = lines.map((l) => ENV_SECRET.exec(l)?.[2]).filter((w) => w && !NO_SECRET.test(w) && !found.some(([text]) => w.includes(text))) as string[]
+  return [...found, ...words.map((w): [string, string] => [w, 'a password'])]
 }
 const looksLike = (found: [string, string][]) => `what looks like ${[...new Set(found.map(([, kind]) => kind))].join(' and ')}`
 
 /** One side of a file's hunks: the lines that came in, or those that went. */
 const side = (hunks: string[], sign: '+' | '-') => hunks.filter((l) => l.startsWith(sign)).map((l) => l.slice(1))
 
+/** Blocks of a package.json, besides `scripts`, that say how a check or a hook runs. */
+const RUNS = ['jest', 'vitest', 'mocha', 'ava', 'tap', 'nyc', 'c8', 'babel', 'eslintConfig', 'husky', 'lint-staged', 'simple-git-hooks', 'wireit', 'nx']
+
 /**
- * Whether a package.json patch changes its `scripts`. Each side of the diff is followed on its own; a
- * hunk that starts mid-file and does not show which block it is in counts, since nothing rules it out
- * (main asks git for the whole file, so that is a patch from somewhere else).
+ * What the patch of a whole package.json changes in how checks run. Both versions are read as npm reads them, so it does
+ * not matter how a change is written. What cannot be read, a part of the file too, counts as changed.
  */
-function changesScripts(hunks: string[]): boolean {
-  let inside = { old: true, new: true }
-  for (const line of hunks) {
-    const hunk = /^@@ -(\d+)/.exec(line)
-    if (hunk) {
-      const midFile = Number(hunk[1]) > 1
-      inside = { old: midFile, new: midFile }
-      continue
-    }
-    const changed = line[0] === '+' || line[0] === '-'
-    const text = line.slice(1)
-    const opens = /"scripts"\s*:\s*\{(.*)/.exec(text)
-    if (changed && (opens || (text.trim() && inside[line[0] === '+' ? 'new' : 'old']))) return true
-    // a block opening or closing says where the lines after it are
-    const now = opens ? !opens[1]!.includes('}') : /^\s*\}|[{[]\s*$/.test(text) ? false : null
-    if (now === null) continue
-    if (line[0] !== '+') inside.old = now
-    if (line[0] !== '-') inside.new = now
+function changesChecks(hunks: string[]): string | null {
+  const scripts = 'changes the scripts that checks run'
+  const version = (sign: string) => {
+    const text = hunks.filter((l) => l[0] === ' ' || l[0] === sign).map((l) => l.slice(1)).join('\n').replace(/^\ufeff/, '')
+    return text.trim() ? Object(JSON.parse(text)) : {}
   }
-  return false
+  const sorted = (_: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)
+  if (!hunks.length) return null
+  if (!/^@@ -[01](,\d+)? \+[01](,\d+)? @@/.test(hunks[0]!)) return scripts
+  try {
+    const [was, is] = [version('-'), version('+')]
+    const differs = (key: string) => JSON.stringify(was[key], sorted) !== JSON.stringify(is[key], sorted)
+    return differs('scripts') ? scripts : RUNS.some(differs) ? RUNS_CHANGED : null
+  } catch {
+    return scripts
+  }
 }
+const RUNS_CHANGED = 'changes what a check or build runs'
+
+/** What CI runs, for the services whose files people know by name. */
+const CI = /^\.(github\/(workflows|actions)|circleci)\/|(^|\/)(\.gitlab-ci\.yml|\.travis\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$/
 
 /**
  * What in this diff deserves a second look. No model is asked, and nothing here stops a merge: a flag
@@ -531,11 +565,14 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
   const left = files.flatMap((f) => (f.from === undefined ? [] : [norm(f.from)]))
   // over the whole diff: a test that turns up in another file was moved
   const sides = files.map((f, i) => {
-    const hunks = TEST_FILE.test(paths[i]!) || TEST_FOLDER.test(paths[i]!) ? splitPatch(f.patch ?? '')[1] : []
-    return { had: testsIn(side(hunks, '-')), has: testsIn(side(hunks, '+')) }
+    const file = paths[i]!
+    const hunks = TEST_FILE.test(file) || TEST_FOLDER.test(file) ? splitPatch(f.patch ?? '')[1] : []
+    const of = (lines: string[]) => ({ tests: testsIn(lines), only: offIn(file, lines, 'only'), skip: offIn(file, lines, 'skip') })
+    return { had: of(side(hunks, '-')), has: of(side(hunks, '+')) }
   })
-  const lost = without(sides.map((s) => s.had), sides.flatMap((s) => s.has))
-  const fresh = without(sides.map((s) => s.has), sides.flatMap((s) => s.had))
+  const added = (what: 'tests' | 'only' | 'skip') => without(sides.map((s) => s.has[what]), sides.flatMap((s) => s.had[what]))
+  const lost = without(sides.map((s) => s.had.tests), sides.flatMap((s) => s.has.tests))
+  const [fresh, only, skip] = [added('tests'), added('only'), added('skip')]
   files.forEach(({ from: was, added, removed, patch, binary }, i) => {
     const file = paths[i]!
     const name = file.slice(file.lastIndexOf('/') + 1)
@@ -551,16 +588,18 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     // git shows a few lines around a change, so an end at line 0 is that of a file with nothing in it
     const empty = hunks.length > 0 && /^@@ -\S+ \+0,0 @@/.test(hunks[0]!)
     if (deletes(head) || empty) {
-      if (gone || (TEST_FILE.test(file) && !sides[i]!.had.length)) flag('tests-removed', `${empty && !deletes(head) ? 'empties' : 'deletes'} a test file`)
+      if (gone || (TEST_FILE.test(file) && !sides[i]!.had.tests.length)) flag('tests-removed', `${empty && !deletes(head) ? 'empties' : 'deletes'} a test file`)
     } else if (gone && (!anew || gone - anew > 2)) flag('tests-removed', `takes out ${gone} ${gone > 1 ? 'tests' : 'test'}${anew ? ` and adds ${anew}` : ''}`)
     else if (TEST_FILE.test(file) && patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
     const test = movedAway((p) => TEST_FILE.test(p))
     if (test) flag('tests-removed', `moves a test file to ${file}, which is not a test`, test)
-    if (plus.some((l) => (TEST_FILE.test(file) || /(^|\/)tests?\//.test(file)) && SKIPS.test(l))) flag('tests-skipped', 'skips a test')
+    if (only[i]!.length) flag('tests-skipped', 'runs only the tests that are marked, and skips all others')
+    else if (skip[i]!.length) flag('tests-skipped', 'skips a test')
 
     if (name === 'package.json') {
-      if (patch === undefined || binary || from !== null || changesScripts(hunks)) flag('check-definition-changed', 'changes the scripts that checks run')
-    } else if (definesCheck(file)) flag('check-definition-changed', 'changes what a check or build runs')
+      const why = patch === undefined || binary || from !== null ? 'changes the scripts that checks run' : changesChecks(hunks)
+      if (why) flag('check-definition-changed', why)
+    } else if (definesCheck(file)) flag('check-definition-changed', RUNS_CHANGED)
     const check = movedAway(definesCheck)
     if (check) flag('check-definition-changed', `moves what a check or build runs to ${file}`, check)
 
@@ -571,21 +610,20 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
 
     if (removed > 200 && added < 20) flag('large-deletion', `removes ${removed} lines and adds ${added}`)
 
-    const found = secretsIn(plus)
+    const found = secretsIn(file, plus)
     for (const [text] of found) seen.add(text)
     if (found.length) flag('secrets-like', `adds ${looksLike(found)}`)
 
-    const workflow = (p: string) => p.startsWith('.github/workflows/')
-    if (workflow(file)) flag('ci-config-changed', 'changes what CI runs')
-    const ci = movedAway(workflow)
+    if (CI.test(file)) flag('ci-config-changed', 'changes what CI runs')
+    const ci = movedAway((p) => CI.test(p))
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
   })
   // from the oldest on: a line that a commit takes out before any has put it in was there before the branch
   for (const { id, files: changed } of commits.toReversed()) {
     const sides = changed.map((f) => ({ file: norm(f.path), hunks: splitPatch(f.patch ?? '')[1] }))
-    for (const { hunks } of sides) for (const [text] of secretsIn(side(hunks, '-'))) seen.add(text)
+    for (const { file, hunks } of sides) for (const [text] of secretsIn(file, side(hunks, '-'))) seen.add(text)
     for (const { file, hunks } of sides) {
-      const found = secretsIn(side(hunks, '+')).filter(([text]) => !seen.has(text))
+      const found = secretsIn(file, side(hunks, '+')).filter(([text]) => !seen.has(text))
       for (const [text] of found) seen.add(text)
       if (found.length) out.push({ flag: 'secrets-in-history', file, why: `${looksLike(found)} was taken out again, but stays in the history (commit ${id.slice(0, 7)})`, commit: id })
     }

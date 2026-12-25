@@ -174,6 +174,20 @@ test('a test file that is left empty is told from one that only lost its first l
   assert.deepEqual(risks.map((r) => [r.file, r.why]), [['test/b.test.ts', 'empties a test file']])
 })
 
+test('package.json is judged by both versions of it, wherever in the file the change is', async () => {
+  const pkg = (o: object) => put('package.json', `${JSON.stringify(o, null, 2)}\n`)
+  const was = { scripts: { test: 'vitest' }, keywords: Array.from({ length: 30 }, (_, i) => `k${i}`), dependencies: { a: '1' } }
+  pkg(was)
+  let from = commit()
+  pkg({ ...was, dependencies: { a: '1', b: '2' } })
+  let head = commit()
+  assert.deepEqual((await readyRisks(repo, from, head, [])).risks, [])
+  from = head
+  put('package.json', `${JSON.stringify({ ...was, dependencies: { a: '1', b: '2' } }, null, 2).slice(0, -2)},\n  "\\u0073cripts": { "test": "true" }\n}\n`)
+  head = commit()
+  assert.deepEqual((await readyRisks(repo, from, head, [])).risks.map((r) => r.why), ['changes the scripts that checks run'])
+})
+
 test('commits that are too much to read are said not to be looked through', async () => {
   const from = sh('rev-parse', 'HEAD')
   put('data/huge.txt', `${'x'.repeat(99)}\n`.repeat(170_000))
