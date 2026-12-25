@@ -339,11 +339,11 @@ function forWhom(targets: string[], { ids, missing }: { ids: string[]; missing: 
 /** It acts on all it is sent with no model or person in between: a shell, or an agent that approves its own prompts. */
 export const actsAlone = (id: string) => isShell(id) || (isNew(id) ? useApp.getState().settings.autoApprove : autoApproves(id))
 
-/** An agent's CLI takes such a text as a command of its own, and runs what follows a "!" in a shell. What nobody sees may come before the sign. */
-const isCommand = (text: string) => /^[\s\p{C}\p{Z}\p{DI}\u2800]*[!/#@]/u.test(text)
+/** An agent's CLI takes such a text as a command of its own, and runs what follows a "!" in a shell. What nobody sees may come before the sign, which can be one in full width. */
+const isCommand = (text: string) => /^[\s\p{C}\p{Z}\p{M}\p{DI}\u2800]*[!/#@！／＃＠]/u.test(text)
 
-/** Whether a model's message to this console is asked about first (mayRunIn). In a shell also a line that is only typed: the next Enter runs it. */
-export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || (a.submit && (isCommand(a.text) || actsAlone(id)))
+/** Whether a model's message to this console is asked about first (mayRunIn). A line for a shell and a command also when they are only typed: the next Enter runs them. */
+export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || isCommand(a.text) || (a.submit && actsAlone(id))
 
 /** The first message a new console gets. A shell gets none: it is a model's (the local rules start consoles without), and would run. */
 const firstMessage = (a: Of<'spawn'>) => (agentFromWord(a.agent) === 'shell' ? undefined : a.prompt)

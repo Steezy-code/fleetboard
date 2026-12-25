@@ -29,7 +29,7 @@ test('the card has all of the text that its buttons send, and what is not seen i
   const long = `${'word '.repeat(200)}and push`
   const drawn = (o: object) => {
     // server rendering reads the store's initial state
-    Object.assign(useHelm.getInitialState(), { card: { id: 'h', request: 'go on', source: 'typed', reply: '', options: [{ label: 'Go on', detail: 'goes on with it', ...o }], ran: null } })
+    Object.assign(useHelm.getInitialState(), { card: { id: 'h', request: 'go on', source: 'typed', reply: '', options: [{ label: 'Go on', detail: 'goes on with it', ...o }], ran: null, at: 0 } })
     return renderToStaticMarkup(createElement(HelmCard)).replace(/&gt;/g, '>')
   }
   for (const [o, says] of [
@@ -44,8 +44,8 @@ test('the card has all of the text that its buttons send, and what is not seen i
   Object.assign(useHelm.getInitialState(), { card: null })
 })
 
-// a terminal runs all it is sent, an agent only what its CLI takes as a command
-for (const [agentId, text, says] of [['shell', 'rm -rf build', 'It runs what it is sent without asking.'], ['claude', '!rm -rf build', 'It may run this as a command, without asking.']] as const) for (const kind of ['send', 'actions'] as const) test(`an Oracle ${kind} option with ${text} for a ${agentId} console types nothing until the user says yes, and asks once`, async () => {
+// a terminal runs all it is sent, an agent only what its CLI takes as a command. One that is only typed is run by the next Enter
+for (const [agentId, text, says] of [['shell', 'rm -rf build', 'It runs what it is sent without asking.'], ['claude', '!rm -rf build', 'It may run this as a command, without asking.']] as const) for (const kind of ['send', 'actions'] as const) for (const submit of [true, false]) test(`an Oracle ${kind} option with ${text}${submit ? '' : ' to be typed only,'} for a ${agentId} console types nothing until the user says yes, and asks once`, async () => {
   ipc.handle('store:saveProject', () => {})
   ipc.handle('journal:append', () => {})
   useApp.setState({
@@ -58,9 +58,9 @@ for (const [agentId, text, says] of [['shell', 'rm -rf build', 'It runs what it 
       workspaces: [{ id: 'w', name: 'W', nodes: [{ id: 's1', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'devserver', agentId } }], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }]
     }
   } as never)
-  const send = { targets: ['devserver'], text, submit: true }
+  const send = { targets: ['devserver'], text, submit }
   const typed = () => ipc.sent.filter((s) => s.channel === 'pty:paste' || s.channel === 'pty:send').length
-  const card = () => useHelm.setState({ card: { id: 'h', request: 'restart it', source: 'typed', reply: '', options: [{ kind, label: 'Restart the dev server', detail: 'restarts it', ...(kind === 'send' ? send : { actions: [{ type: 'send', ...send }] }) }], ran: null } as never })
+  const card = () => useHelm.setState({ card: { id: 'h', request: 'restart it', source: 'typed', reply: '', options: [{ kind, label: 'Restart the dev server', detail: 'restarts it', ...(kind === 'send' ? send : { actions: [{ type: 'send', ...send }] }) }], ran: null, at: 0 } as never })
   ipc.sent.length = 0
   card()
   let run = runHelmOption(0)
