@@ -16,6 +16,7 @@ export const INVOKE_CHANNELS = [
   "fleet:ack",
   "fleet:answer",
   "fleet:checkOff",
+  "fleet:beforePr",
   "fleet:diff",
   "fleet:discard",
   "fleet:done",
@@ -192,7 +193,7 @@ const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'o
 const projectId = (v: unknown) => str(v) && /^[\w-]+$/.test(String(v))
 const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 
-const stringFirst = new Set(['stop:state', 'stop:pauseAll', 'stop:resume', 'store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:openPr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
+const stringFirst = new Set(['stop:state', 'stop:pauseAll', 'stop:resume', 'store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:beforePr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
 
 /** Validate high-privilege requests before touching a process, filesystem or shell. */
 export function validateIpc(channel: string, args: unknown[]): void {
@@ -208,8 +209,9 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'solo:create': ok &&= str(a) && projectId(b) && str(c); break
     case 'solo:sweep': ok &&= str(a) && projectId(b) && Array.isArray(c) && c.every(str); break
     case 'solo:preview': case 'solo:remove': ok &&= str(a) && projectId(b) && str(c); break
-    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e); break
-    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && !!String(args[5]).trim() && str(args[6]); break
+    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]); break
+    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]) && !!String(args[6]).trim() && str(args[7]); break
+    case 'fleet:openPr': ok &&= str(a) && (b === undefined || str(b)) && str(c); break
     case 'usage:sessions': ok &&= Array.isArray(a) && a.length <= 1000 && a.every(str); break
     case 'sessions:search': ok &&= str(a) && String(a).length <= 500; break
     case 'sessions:context': ok &&= str(a) && (b === undefined || str(b)); break

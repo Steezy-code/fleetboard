@@ -276,6 +276,32 @@ describe('the Ready card', () => {
     assert.equal(await merged(), undefined)
   })
 
+  test('“Open draft PR” says where the push goes and what goes along, and asks for the card and the branch it named', async () => {
+    const asked: string[] = []
+    const toasts: string[] = []
+    let yes = false
+    useApp.setState({ confirm: async (q: { body: string }) => (asked.push(q.body), yes), toast: (m: string) => void toasts.push(m) } as any)
+    ipc.handle('fleet:openPr', () => ({ ok: true }))
+    ipc.handle('fleet:beforePr', () => ({ into: 'main', to: ['https://one.invalid/r.git'], own: 0 }))
+    fleet({ members: { [lead.id]: lead }, ready: { ...ready, head: 'abc', hasRemote: true } })
+    const item = await readyItem()
+    const press = () => runAction(item, labels(item).indexOf('Open draft PR'))
+    await press()
+    assert.equal(ipc.callsTo('fleet:openPr').length, 0)
+    ipc.handle('fleet:beforePr', () => ({ into: 'dev', to: ['https://one.invalid/r.git', 'two.invalid:r.git'], own: 2 }))
+    yes = true
+    await press()
+    assert.deepEqual(asked, [
+      `Pushes ${ready.branch} to https://one.invalid/r.git, and opens a draft pull request into main with the team's summary as its description.`,
+      `Pushes ${ready.branch} to https://one.invalid/r.git and two.invalid:r.git, and opens a draft pull request into dev with the team's summary as its description. 2 commits of your own that are not on origin go up with it.`
+    ])
+    assert.deepEqual(ipc.callsTo('fleet:openPr'), [['p', 'abc', 'dev']])
+    ipc.handle('fleet:beforePr', () => Promise.reject(new Error('Your checkout is not on a branch')))
+    toasts.length = 0
+    await press()
+    assert.deepEqual([asked.length, toasts], [2, ['Your checkout is not on a branch']])
+  })
+
   test('work inside what the charter allowed still merges with one click', async () => {
     fleet({ members: { [lead.id]: { ...lead, owns: ['src'] } }, ready, charter: coerceCharter({ understood: 'u', wontTouch: ['docs'] }, 'r') })
     const item = await readyItem()

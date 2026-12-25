@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import { request, invoke } from '../lib/api'
+import { errorText, request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
 import { delivered, useFleet } from '../engine/fleet'
+import { goesAlong } from '../orchestration/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
@@ -307,8 +308,11 @@ export function sayAnswered(item: Extract<InboxItem, { kind: 'ask' }>) {
 
 async function openPr(projectId: string, ready: FleetReady) {
   const app = useApp.getState()
-  if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body: `Pushes ${ready.branch} to origin and opens a draft pull request with the team's summary as its description.`, confirm: 'Open draft PR' }))) return
-  const r = await request('fleet:openPr', projectId)
+  const push = await request('fleet:beforePr', projectId).catch((e) => void app.toast(errorText(e), 'error'))
+  if (!push) return
+  const body = `Pushes ${ready.branch} to ${push.to.join(' and ')}, and opens a draft pull request into ${push.into} with the team's summary as its description.${goesAlong(push.own)}`
+  if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body, confirm: 'Open draft PR' }))) return
+  const r = await request('fleet:openPr', projectId, ready.head, push.into)
   if (r.ok) {
     app.toast('Draft PR opened', 'ok')
     if (r.url) invoke('shell:openExternal', r.url)

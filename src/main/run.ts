@@ -87,6 +87,16 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
   })
 }
 
+/**
+ * History as it is, and not as a file in .git says to see it: a replace ref shows another commit or file in the place of
+ * one, and info/grafts gives a commit other parents. A diff follows them, a push does not, so the user was shown one
+ * change and another was pushed. The grafts file is one that cannot be: of any other git says each time that these are old.
+ *
+ * .git/shallow is not switched off, as a shallow clone cannot be read without it. It can make a list of commits too short.
+ * A diff it does not make smaller: that shows more then, or says that it cannot be read.
+ */
+const TRUE_HISTORY = { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: path.join(process.execPath, 'none') }
+
 let gitCache: Record<string, string> | null = null
 /**
  * git's environment. Nothing may prompt (a prompt in a child of the main process is a hang nobody
@@ -103,6 +113,7 @@ export async function gitEnv(): Promise<Record<string, string>> {
     GCM_INTERACTIVE: 'never',
     GIT_ASKPASS: '',
     SSH_ASKPASS: '',
+    ...TRUE_HISTORY,
     ...GUARDED,
     ...HARDENED_CONFIG_ENV
   }
@@ -121,6 +132,7 @@ export async function ghEnv(): Promise<Record<string, string>> {
     GH_NO_UPDATE_NOTIFIER: '1',
     GH_SPINNER_DISABLED: '1',
     NO_COLOR: '1',
+    ...TRUE_HISTORY,
     ...GUARDED,
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
@@ -145,8 +157,11 @@ export async function ghEnv(): Promise<Record<string, string>> {
  *
  * `diff.submodule=diff` shows the changes in a submodule with a git of its own there, which has none of the options that
  * DIFFS adds: it would run the `diff.external` of the submodule's config.
+ *
+ * `diff.relative` names files from the folder git runs in and leaves out those outside it. Where the project is a folder in
+ * its repository, the user was not shown them, and the check before a merge (wouldTouch, fleet.ts) did not know of them.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false', '-c', 'diff.submodule=short', '-c', 'diff.relative=false']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and
@@ -282,11 +297,40 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  *   remote.<name>.uploadpack, as it asks origin for its branches;
  * - a config that changes between the question and the call;
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
- *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
- * - a submodule's own config, where a push goes on into submodules (push.recurseSubmodules). The other calls do not go
- *   there: with submodule.recurse on, `merge --abort` did, and ran its hooks.
+ *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own.
  */
 const NO_HOOKS = [['core.hooksPath', process.execPath], ['maintenance.auto', 'false']] as const
+
+/** Nor does such a call go on into submodules, which have hooks of their own: with this on, `merge --abort` did. */
+const STAY = ['-c', 'submodule.recurse=false']
+
+/**
+ * A merge that the app makes by itself, and undoing one, brings in what the user was shown, or fails. A config can have it
+ * otherwise, and git reports success all the same:
+ * - `merge.directoryRenames`: where the user has renamed a folder, git puts what the other branch adds under the old name
+ *   into the new one, also when it then calls that a conflict. No diff shows it there, and a file in the way that git
+ *   ignores is overwritten without a word, as nobody looked for one in that folder. Off, a file goes where it was shown;
+ * - `merge.default=union` takes both sides of a conflict. An attribute that says so for a file still counts;
+ * - `branch.<name>.mergeOptions` and `pull.twohead` are not here, but in HOW_TO_MERGE.
+ * What the user merges in the Git card goes by their own settings.
+ */
+const AS_SHOWN = ['-c', 'merge.directoryRenames=false', '-c', 'merge.default=text']
+
+/**
+ * `branch.<name>.mergeOptions`, for every merge into that branch: with `-X theirs` a conflict is settled for the other side,
+ * `-s ours` leaves the work out, and `--no-commit` leaves it uncommitted. An empty one resets it. And `pull.twohead`, which
+ * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `recursive` is in
+ * every git; the newer `ort`, the default since 2.34, is what it means since 2.50. So it is said only where the config has one.
+ */
+const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
+
+/**
+ * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
+ * that an agent made (push.followTags; a release may start from one), options for the server, or commits of a submodule.
+ * Where the commit names one of a submodule that no remote has, git refuses the push and says which. Of a submodule that
+ * is not checked out in the folder it says nothing. The Git card's Push is the user's own, and goes by their settings.
+ */
+const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=check']
 
 /**
  * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
@@ -299,7 +343,8 @@ const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|for-each-ref|stash l
 
 /**
  * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
- * of them includes. As environment and not as -c, which would end a name at the first "=" in it.
+ * of them includes. And what it says of how to merge (HOW_TO_MERGE). As environment and not as -c, which would end a name
+ * at the first "=" in it. A git before 2.31 does not look at this environment: it has no such hooks, but its merges still go by that.
  *
  * Throws where the names cannot be had. Git is not run then: nobody knows what it would run. Next to nothing is refused
  * that would have worked, as a config git cannot read stops the call itself too: only a hook whose name is not UTF-8,
@@ -318,8 +363,9 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const lost = hooks.find((h) => h.includes('\ufffd'))
   if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
   const at = Number(env.GIT_CONFIG_COUNT)
+  const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false'])]
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'recursive' : ''])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
@@ -353,8 +399,7 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  // not on a push: it may have to bring a submodule's commits along, and says so when it cannot
-  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
+  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? ONE_COMMIT : [...STAY, ...AS_SHOWN])]
   const first = [...GIT_OPTS, ...own, ...gitOpts]
   const env = { ...(await gitEnv()), ...more }
   if (!hooks) {
@@ -380,8 +425,10 @@ const uploads = new Map<string, { stop: AbortController; over: Promise<string> }
 /** Before a folder is removed: ends the upload that runs in it. Windows does not remove a folder that a program works in. */
 export async function endUpload(cwd: string): Promise<void> {
   const u = uploads.get(path.resolve(cwd))
-  u?.stop.abort()
-  await u?.over.catch(() => {})
+  if (!u) return
+  u.stop.abort()
+  // ponytail: one that cannot be ended is not waited for. Windows then keeps the folder, and whoever removes it says so
+  await Promise.race([u.over.catch(() => {}), new Promise((r) => setTimeout(r, 5000).unref())])
 }
 
 /** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
@@ -398,17 +445,18 @@ function lfsReason({ stdout, stderr }: RunOut): string {
  * git says nothing of an edit that it was told not to look for (update-index --skip-worktree, --assume-unchanged). Throws
  * where git gives no answer, which is not the same as no such file.
  */
-async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
+async function otherLfsConfig(cwd: string, commit: string, again: string): Promise<string> {
   const it = 'Nothing was pushed: .lfsconfig, which can say what server Git LFS files go to,'
-  const other = `${it} is not the one in the commit you looked at. Undo that change, or commit it and look at the work again.`
+  const other = `${it} is not the one in the commit you looked at. Undo that change, or ${again}.`
   const ask = async (...args: string[]) => {
     const r = await git(cwd, args)
     if (r.code < 0) throw new Error(r.stderr)
     return r
   }
   const own = await ask('cat-file', 'blob', `${commit}:.lfsconfig`)
-  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too
-  if (/\[include/i.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
+  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too. Anywhere but in a comment: a
+  // section may start behind another one in the same line
+  if (/^(?!\s*[#;]).*\[include/im.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
   const file = path.join((await ask('rev-parse', '--show-toplevel')).stdout.trim(), '.lfsconfig')
   if (fs.existsSync(file)) {
     const lines = (s: string) => s.replaceAll('\r\n', '\n')
@@ -426,7 +474,8 @@ async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
  * Before the app pushes `commit` to origin: upload its files that are in Git LFS. Git does not push those, git-lfs does,
  * from a pre-push hook, and on the app's own push no hook runs. Without them the push succeeds, and whoever takes the
  * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on. An upload can take
- * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it.
+ * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it. `again` is how a
+ * changed .lfsconfig gets into a commit that the user has looked at.
  *
  * git-lfs is started by its own name. For `git lfs`, where it is not installed, git looks for an alias, and the
  * repository can name one. It asks for nothing, as git does not (gitEnv): it leaves passwords to git and ssh.
@@ -438,11 +487,11 @@ async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
  * left behind stays so: git-lfs takes what is on a branch of origin to be there. And .lfsconfig is looked at once: what
  * changes it while git-lfs starts gets past.
  */
-export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void): Promise<string> {
+export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void, again = 'commit it and look at the work again'): Promise<string> {
   const at = path.resolve(cwd)
-  if (uploads.has(at)) return 'Nothing was pushed a second time: the Git LFS files of this branch are already being uploaded.'
+  if (uploads.has(at)) return 'Nothing was pushed a second time: this branch is already being pushed.'
   const stop = new AbortController()
-  const over = upload(cwd, commit, say, stop.signal)
+  const over = upload(cwd, commit, say, again, stop.signal)
   uploads.set(at, { stop, over })
   try {
     return await over
@@ -451,7 +500,7 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
   }
 }
 
-async function upload(cwd: string, commit: string, say: (message: string) => void, stop: AbortSignal): Promise<string> {
+async function upload(cwd: string, commit: string, say: (message: string) => void, again: string, stop: AbortSignal): Promise<string> {
   const env = await gitEnv()
   if (!findExecutable('git-lfs', env)) return ''
   const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
@@ -462,9 +511,12 @@ async function upload(cwd: string, commit: string, say: (message: string) => voi
   if (look.code !== 0) return unknown(look.stderr)
   let off: Record<string, string>
   try {
-    const other = await otherLfsConfig(cwd, commit)
+    const other = await otherLfsConfig(cwd, commit, again)
     if (other) return other
     off = await hooksOff(cwd, env, GIT_OPTS)
+    // with this on, a file that is not there is only a remark to git-lfs, and the upload is done
+    const at = Number(off.GIT_CONFIG_COUNT)
+    Object.assign(off, { [`GIT_CONFIG_KEY_${at}`]: 'lfs.allowincompletepush', [`GIT_CONFIG_VALUE_${at}`]: 'false', GIT_CONFIG_COUNT: String(at + 1) })
   } catch (e: any) {
     return unknown(e.message)
   }

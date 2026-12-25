@@ -2,7 +2,7 @@ import type { FleetMember, FleetReady, FleetState, StartLeadRequest } from './fl
 import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { Freeze, PauseResult, StopState } from './stop'
 import type { AskReason, RuleBinding } from './approvals'
-import type { SessionContext, SessionSummary, SoloPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
+import type { SessionContext, SessionSummary, SoloPreview, PushPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
@@ -53,7 +53,7 @@ export interface IpcContract {
   'git:diff': { args: [cwd: string, file: string, opts?: { untracked?: boolean; staged?: boolean }]; result: GitResult<{ diff: string; binary?: boolean; truncated?: boolean }> }
   'git:show': { args: [cwd: string, hash: string]; result: GitResult<{ diff: string }> }
   /** files null commits everything, held to `shown`: the list that was on screen */
-  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]]; result: GitResult<{ hash: string; count: number }> }
+  'git:commit': { args: [cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[], finishing?: boolean]; result: GitResult<{ hash: string; count: number }> }
   'git:push': { args: [cwd: string]; result: GitResult<{ output: string; setUpstream: boolean }> }
   'git:pull': { args: [cwd: string]; result: GitResult<{ output: string }> }
   'git:fetch': { args: [cwd: string]; result: GitResult<{ output: string }> }
@@ -74,7 +74,10 @@ export interface IpcContract {
   'fleet:diff': { args: [projectId: string]; result: string }
   'fleet:mergeReady': { args: [projectId: string, head?: string]; result: { ok: boolean; into?: string; error?: string; commit?: string } }
   'fleet:revertMerge': { args: [projectId: string, commit: string]; result: { ok: boolean; error?: string } }
-  'fleet:openPr': { args: [projectId: string]; result: { ok: boolean; url?: string; error?: string } }
+  /** what the question before fleet:openPr says; `into` is the branch the pull request is for */
+  'fleet:beforePr': { args: [projectId: string]; result: PushPreview & { into: string } }
+  /** `head` and `into` as the user was shown them */
+  'fleet:openPr': { args: [projectId: string, head: string | undefined, into: string]; result: { ok: boolean; url?: string; error?: string } }
   'fleet:done': { args: [projectId: string]; result: boolean }
   'fleet:discard': { args: [projectId: string, leadId?: string]; result: boolean }
   'pty:ruleFingerprint': { args: [id: string]; result: string | null }
@@ -88,8 +91,9 @@ export interface IpcContract {
   'solo:create': { args: [projectPath: string, projectId: string, name: string]; result: { cwd: string; branch: string } }
   'solo:sweep': { args: [projectPath: string, projectId: string, inUse: string[]]; result: number }
   'solo:preview': { args: [projectPath: string, projectId: string, cwd: string]; result: SoloPreview }
-  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, head: string, into: string]; result: { into: string } }
-  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string]; result: { url: string } }
+  /** `branch`, `head` and `into` as the preview had them */
+  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string]; result: { into: string } }
+  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string]; result: { url: string } }
   'solo:remove': { args: [projectPath: string, projectId: string, cwd: string]; result: { removed: boolean; left: string } }
   'usage:sessions': { args: [sessionIds: string[]]; result: Record<string, number> }
   'sessions:list': { args: []; result: SessionSummary[] }

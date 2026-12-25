@@ -217,20 +217,23 @@ async function show(cwd: string, hash: string): Promise<GitResult<{ diff: string
  * `files` null commits everything, which the Git card does when every file is ticked. `shown` is the
  * list that was on screen then: an agent may have written more files since (a new .env.local), and
  * "everything" must not grow past what the user looked at, so the commit is refused if it would.
+ *
+ * `finishing`: for a console's Finish, where no hook runs on the merge or the push that follows, and so none on this.
  */
-async function commit(cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]): Promise<GitResult<{ hash: string; count: number }>> {
+async function commit(cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[], finishing = false): Promise<GitResult<{ hash: string; count: number }>> {
   if (!validCwd(cwd)) return fail('Folder not found')
   const msg = (message ?? '').trim()
   if (!msg) return fail('Write a commit message first')
   const root = (await repoRoot(cwd)) ?? cwd
+  const hooks = !finishing
   let count = 0
   if (files && files.length) {
     const addPaths = files.map((f) => f.path)
     // literal: a path like app/[id]/page.tsx is a file name, not a glob that could stage app/i/page.tsx
-    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths])
+    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths], { hooks })
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
     const spec = [...new Set(files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path])))]
-    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000 })
+    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000, hooks })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
     count = files.length
   } else {
@@ -241,9 +244,9 @@ async function commit(cwd: string, message: string, files?: { path: string; from
       const added = now.status.files.map((f) => f.path).filter((p) => !seen.has(p))
       if (added.length) return fail(`${added.length === 1 ? `${added[0]} changed` : `${added.length} more files changed`} since you looked. Check the list and commit again.`)
     }
-    const add = await git(root, ['add', '-A'])
+    const add = await git(root, ['add', '-A'], { hooks })
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
-    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000 })
+    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000, hooks })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
   }
   const h = await git(root, ['rev-parse', '--short', 'HEAD'])

@@ -128,6 +128,9 @@ export function useInstalledAgents(): string[] {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
+/** What the user reads of a push before they start it, after the sentence that says where it goes (main/fleet.ts beforePush). */
+export const goesAlong = (own: number) => (own ? ` ${plural(own, 'commit')} of your own that ${own === 1 ? 'is' : 'are'} not on origin ${own === 1 ? 'goes' : 'go'} up with it.` : '')
+
 /** Live elapsed time, where seconds matter: `12s`, `5m 03s`. continuity/format's is the coarse one. */
 export function fmtElapsed(ms: number): string {
   if (ms < 0) ms = 0
