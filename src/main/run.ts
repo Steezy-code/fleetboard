@@ -2,7 +2,7 @@ import { execFile, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { loginEnv } from './env'
-import { GUARDED, launch, launchOptions, programFile } from './platform'
+import { GUARDED, findExecutable, killTree, launch, launchOptions, programFile } from './platform'
 
 // One way to run a child process, and one answer to what git's environment and arguments must be.
 //
@@ -14,6 +14,7 @@ import { GUARDED, launch, launchOptions, programFile } from './platform'
 // each call site instead of once.
 
 export interface RunOut {
+  /** the program's own, or -1 where it has none: it could not be started, or was ended. Some programs answer with a 1 */
   code: number
   stdout: string
   stderr: string
@@ -23,6 +24,8 @@ export interface RunOpts {
   cwd: string
   env: Record<string, string>
   timeout?: number
+  /** when the time is over, end also what it started. Without this only the program itself is ended */
+  tree?: boolean
   maxBuffer?: number
   /** written to stdin and closed (a commit message, so it never reaches a command line) */
   input?: string
@@ -36,16 +39,20 @@ export interface RunOpts {
  * `bin` may be a bare name: it is looked up on PATH and never in `cwd` (programFile).
  */
 export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut> {
-  const { cwd, env, timeout = 20_000, maxBuffer = 16 * 1024 * 1024, input } = opts
+  const { cwd, env, timeout = 20_000, tree, maxBuffer = 16 * 1024 * 1024, input } = opts
   const name = path.basename(bin)
-  const failed = (stderr: string): RunOut => ({ code: 1, stdout: '', stderr })
+  const failed = (stderr: string): RunOut => ({ code: -1, stdout: '', stderr })
   return new Promise((resolve) => {
     const file = programFile(bin, env)
     if (!file) return resolve(failed(`${name} is not installed`))
+    let late = false
+    let timer: NodeJS.Timeout | undefined
     const done = (err: any, stdout: string, stderr: string) => {
-      const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0
+      clearTimeout(timer)
+      const code = err ? (typeof err.code === 'number' && !late ? err.code : -1) : 0
       let se = String(stderr ?? '')
-      if (err && !se.trim() && !String(stdout ?? '').trim()) {
+      if (late) se = `${name} timed out`
+      else if (err && !se.trim() && !String(stdout ?? '').trim()) {
         se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? `${name} is not installed` : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
@@ -53,10 +60,17 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
     let child: ChildProcess
     try {
       const l = launch(file, args, env)
-      child = execFile(l.file, l.args, { cwd, env, timeout, maxBuffer, ...launchOptions(l) }, done)
+      // with `tree` its own time limit is only for what the timer below could not end
+      child = execFile(l.file, l.args, { cwd, env, timeout: tree ? timeout + 5000 : timeout, maxBuffer, ...launchOptions(l) }, done)
     } catch (e: any) {
       return resolve(failed(String(e?.message ?? e)))
     }
+    if (tree)
+      timer = setTimeout(() => {
+        late = true
+        // once it has ended, its id may be another program's
+        if (child.exitCode === null) killTree(child.pid, 'SIGTERM')
+      }, timeout)
     if (input != null) {
       child.stdin?.write(input)
       child.stdin?.end()
@@ -233,6 +247,7 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  * What this does not cover:
  * - other programs a config names: filters (git-lfs needs them), merge drivers, gpg.program, and on a push
  *   credential.helper, remote.<name>.receivepack and the hooks of a remote that is a folder on this disk;
+ * - what git-lfs starts when it uploads before a push (uploadLfs): lfs.customtransfer.<name>.path, credential.helper;
  * - a config that changes between the question and the call;
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
  *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
@@ -270,8 +285,9 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const lost = hooks.find((h) => h.includes('\ufffd'))
   if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
   const at = Number(env.GIT_CONFIG_COUNT)
-  const off = hooks.flatMap((h, i) => [[`GIT_CONFIG_KEY_${at + i}`, `${h}.enabled`], [`GIT_CONFIG_VALUE_${at + i}`, 'false']])
-  return { ...Object.fromEntries(off), GIT_CONFIG_COUNT: String(at + hooks.length) }
+  // the folder again, for a git that the app does not start itself (uploadLfs)
+  const off = [['core.hooksPath', process.execPath], ...hooks.map((h) => [`${h}.enabled`, 'false'])]
+  return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
 /** Options for a git call. `gitOpts` go before the subcommand, where git wants them. */
@@ -318,4 +334,49 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
       }
   }
   return run('git', [...first, ...hardened], { cwd, env, ...rest })
+}
+
+/**
+ * How long an upload may take: the largest file GitHub takes on a free plan (2 GB) needs most of an hour at 5 Mbit/s. It is
+ * not for a server that stops answering, which git-lfs gives up on by itself.
+ */
+const LFS_LIMIT = 60 * 60_000
+
+/** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
+function lfsReason({ stdout, stderr }: RunOut): string {
+  const lines = `${stderr}\n${stdout}`.split(/[\r\n]+/).filter((l) => l.trim() && !/^(Uploading LFS objects|hint:|Remote ".*" does not support|Locking support|\s+\$ git)/.test(l))
+  return (lines[0]?.endsWith(':') ? lines.slice(0, 2) : lines.slice(0, 1)).map((l) => l.trim()).join(' ').slice(0, 300) || 'it gave no reason'
+}
+
+/**
+ * Before the app pushes `commit` to origin: upload its files that are in Git LFS. Git does not push those, git-lfs does,
+ * from a pre-push hook, and on the app's own push no hook runs. Without them the push succeeds, and whoever takes the
+ * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on.
+ *
+ * git-lfs is started by its own name. For `git lfs`, where it is not installed, git looks for an alias, and the
+ * repository can name one. It asks for nothing, as git does not (gitEnv): it leaves passwords to git and ssh.
+ *
+ * ponytail: where git-lfs is not on the PATH the push goes on without a word. No console could have put a file into LFS
+ * there, but a program with a git-lfs of its own (GitHub Desktop) could have. Nor is this for a file whose line in
+ * .gitattributes the commit no longer has, or for one in a submodule. Should one of these turn up: look for the pointers
+ * themselves in what is pushed.
+ */
+export async function uploadLfs(cwd: string, commit: string): Promise<string> {
+  const env = await gitEnv()
+  if (!findExecutable('git-lfs', env)) return ''
+  const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
+  const look = await git(cwd, ['grep', '-qF', 'filter=lfs', commit, '--', ':(top,glob)**/.gitattributes'])
+  if (look.code === 1) return ''
+  if (look.code !== 0) return unknown(look.stderr)
+  let off: Record<string, string>
+  try {
+    off = await hooksOff(cwd, env, GIT_OPTS)
+  } catch (e: any) {
+    return unknown(e.message)
+  }
+  // Git for Windows puts a small program in front of git-lfs, and ending that one alone would leave the upload going
+  const r = await run('git-lfs', ['push', 'origin', commit], { cwd, env: { ...env, ...off }, timeout: LFS_LIMIT, tree: true })
+  if (r.code === 0) return ''
+  if (r.stderr === 'git-lfs timed out') return 'Nothing was pushed: after an hour the files in Git LFS were still being uploaded, so that was stopped. Try again, and only those that are not there yet are uploaded. Where one file alone takes longer, push the branch yourself in a terminal.'
+  return `Nothing was pushed, because the files in Git LFS could not be uploaded first. git-lfs says: ${lfsReason(r)}`
 }

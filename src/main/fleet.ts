@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { ghEnv, run, git as runGit } from './run'
+import { ghEnv, run, git as runGit, uploadLfs } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -725,15 +725,18 @@ export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: tru
  * Files the merge would bring in that the user already has here, untracked and ignored: a real .env
  * where the team's branch adds a template. git treats ignored files as expendable and overwrites them
  * on a merge without a word, which is the one way a merge could touch the user's own work; so they
- * are found first and the merge is refused.
+ * are found first and the merge is refused. Throws, for the user to read, where git cannot say.
  */
 export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<string[]> {
-  const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).out
-  const present = top ? incoming.filter((f) => fs.existsSync(path.join(top, f))) : []
+  const unknown = (why: string) => new Error(`Not merged: whether that would overwrite files git ignores here could not be checked (${why.trim().split('\n')[0]}).`)
+  const { ok, out: top, err } = await git(cwd, ['rev-parse', '--show-toplevel'])
+  if (!ok) throw unknown(err)
+  const present = incoming.filter((f) => fs.existsSync(path.join(top, f)))
   if (!present.length) return []
   // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are
   const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
-  return r.code === 0 ? r.stdout.split('\0').filter(Boolean) : []
+  if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
+  return r.stdout.split('\0').filter(Boolean)
 }
 
 /** The files among `touched` an exclusion covers, each named with the rule it hit. */
@@ -1533,7 +1536,10 @@ export async function register(c: MainContext) {
     if (!s?.ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
     const base = (await git(s.projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).out || 'main'
     // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const push = await git(lead.cwd, ['push', '-u', 'origin', `${s.ready.head ?? 'HEAD'}:refs/heads/${lead.branch}`])
+    const head = s.ready.head ?? 'HEAD'
+    const held = await uploadLfs(lead.cwd, head)
+    if (held) return { ok: false, error: held }
+    const push = await git(lead.cwd, ['push', '-u', 'origin', `${head}:refs/heads/${lead.branch}`])
     if (!push.ok) return { ok: false, error: `Push failed: ${push.err.slice(0, 400)}` }
     const summary = s.ready.summary.trim()
     const title = ((summary.split('\n')[0] ?? '').replace(/^[-*#\s]+/, '').slice(0, 72) || lead.task?.slice(0, 72) || lead.branch).replace(/\.$/, '')
@@ -1641,7 +1647,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (!d.ok) return { ok: false, error: `The team's changes could not be checked before merging: ${d.error}` }
       const refusal = excludedMergeRefusal(d.files, s.charter?.wontTouch, s.repoPrefix)
       if (refusal) return { ok: false, error: refusal }
-      const local = await ignoredInTheWay(s.projectPath, d.files)
+      const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
+      if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
         const list = `${local.slice(0, 5).join(', ')}${local.length > 5 ? `, and ${local.length - 5} more` : ''}`
         return { ok: false, error: `Not merged: the team's work brings in ${list}, which you have here as ${local.length === 1 ? 'a file' : 'files'} git ignores, so the merge would overwrite ${local.length === 1 ? 'it' : 'them'} without asking. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again; the work stays on ${lead.branch}.` }

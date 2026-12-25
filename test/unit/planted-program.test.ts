@@ -63,7 +63,7 @@ test('a program that is only in that folder is not installed', windows, async ()
   fs.linkSync(path.join(planted, 'git.exe'), path.join(planted, 'fb-only-here.exe'))
   for (const PATH of [process.env.PATH!, `.;;${process.env.PATH}`]) {
     const r = await run('fb-only-here', ['status'], { cwd: planted, env: { ...(await loginEnv()), PATH } })
-    assert.deepEqual([r.code, r.stderr], [1, 'fb-only-here is not installed'])
+    assert.deepEqual([r.code, r.stderr], [-1, 'fb-only-here is not installed'])
   }
   assert.equal(ran(), '')
 })

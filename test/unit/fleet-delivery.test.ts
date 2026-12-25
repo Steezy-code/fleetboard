@@ -41,6 +41,30 @@ g('switch', '-q', 'main')
 write('being written')
 fs.writeFileSync(stateFileFor('m'), JSON.stringify(merging))
 
+// and one that brings a file in where git cannot say what the user's checkout ignores: to git it is a submodule's
+const unsure = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-unsure-'))
+after(() => fs.rmSync(unsure, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
+{
+  const u = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd: unsure, encoding: 'utf8' }).trim()
+  u('init', '-q', '-b', 'main')
+  u('commit', '-q', '--allow-empty', '-m', 'one')
+  const one = u('rev-parse', 'HEAD')
+  u('switch', '-qc', 'fleet/x')
+  fs.mkdirSync(path.join(unsure, 'sub'))
+  fs.writeFileSync(path.join(unsure, 'sub', 'x'), 'theirs')
+  u('add', '.')
+  u('commit', '-qm', 'theirs')
+  const state = emptyFleet('u', unsure)
+  state.members = { lead: { ...member('lead', 'working'), projectId: 'u', cwd: unsure, branch: 'fleet/x' } }
+  state.ready = { leadId: 'lead', head: u('rev-parse', 'HEAD'), files: [], commits: 1 } as any
+  u('switch', '-q', 'main')
+  u('update-index', '--add', '--cacheinfo', `160000,${one},sub`)
+  u('commit', '-qm', 'a submodule')
+  fs.mkdirSync(path.join(unsure, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(unsure, 'sub', 'x'), 'mine')
+  fs.writeFileSync(stateFileFor('u'), JSON.stringify(state))
+}
+
 // the team server register() starts is left running by the app's quit; it must not hold this process open
 const createServer = http.createServer
 mock.method(http, 'createServer', (...a: Parameters<typeof createServer>) => createServer(...a).unref())
@@ -90,6 +114,14 @@ test('a team’s merge over uncommitted work is refused, also where git is set t
   assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'being written')
   assert.equal(g('stash', 'list'), '')
   assert.ok(fleetState('m')!.ready, 'the work is still offered')
+})
+
+test('a team’s merge is refused where git cannot say which files it ignores', async () => {
+  const r = await mergeReady('u')
+  assert.equal(r.ok, false)
+  assert.match(r.error!, /^Not merged: .* could not be checked \(fatal: Pathspec 'sub\/x' is in submodule 'sub'\)\. .*fleet\/x/)
+  assert.equal(fs.readFileSync(path.join(unsure, 'sub', 'x'), 'utf8'), 'mine')
+  assert.ok(fleetState('u')!.ready, 'the work is still offered')
 })
 
 test('a console counts as starting from the moment it is asked for until it runs or fails', async () => {

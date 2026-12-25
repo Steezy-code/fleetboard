@@ -8,7 +8,7 @@ import { containedIn, createWorktree, ignoredInTheWay, slugify, treesDir, unfini
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { ghEnv, git as runGit, run } from './run'
+import { ghEnv, git as runGit, run, uploadLfs } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -194,6 +194,8 @@ export async function prSolo(projectPath: string, projectId: string, cwd: string
   const { dir, branch } = await soloOf(projectId, cwd)
   await seen(dir, branch, head)
   const into = await intoBranch(projectPath, shown)
+  const held = await uploadLfs(dir, head)
+  if (held) throw new Error(held)
   const push = await git(dir, ['push', 'origin', `${head}:refs/heads/${branch}`])
   if (!push.ok) throw new Error(`Push failed: ${push.err}`)
   const r = await run('gh', ['pr', 'create', '--draft', '--base', into, '--head', branch, '--title', title, '--body', body], { cwd: dir, env: await ghEnv(), timeout: 60_000 })

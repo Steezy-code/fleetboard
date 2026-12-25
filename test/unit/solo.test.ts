@@ -169,6 +169,40 @@ test('a merge that cannot be made leaves the checkout as it was', async () => {
   assert.equal(g(repo, 'status', '--porcelain'), '')
 })
 
+test('where git cannot say which files it ignores, nothing is merged over them', async (t) => {
+  const w = await make()
+  put(path.join(w.cwd, '.env'), 'KEY=theirs')
+  g(w.cwd, 'add', '-f', '.env')
+  g(w.cwd, 'commit', '-qm', '.env')
+  const { head } = await previewSolo(repo, 'proj', w.cwd)
+  put(path.join(repo, '.env'), 'KEY=mine')
+  const real = childProcess.execFile as any
+  let how: (done: (e: unknown, out: string, err: string) => void) => void
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, cb: any) => {
+    if (!args.includes('check-ignore')) return real(file, args, opts, cb)
+    how(cb)
+    return { stdin: { write() {}, end() {} } }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    fs.rmSync(path.join(repo, '.env'), { force: true })
+  })
+  const failed = (e: object) => Object.assign(new Error('Command failed'), e)
+  for (const [what, says] of [
+    [(done) => done(failed({ code: 128 }), '', "fatal: Pathspec 'sub/x' is in submodule 'sub'\n"), /^Not merged: .* could not be checked \(fatal: Pathspec 'sub\/x' is in submodule 'sub'\)/],
+    // ended by the time limit: such a program has no exit code
+    [(done) => done(failed({ code: null, killed: true, signal: 'SIGTERM' }), '', ''), /could not be checked \(git timed out\)/],
+    [(done) => done(failed({ code: 'ENOENT' }), '', ''), /could not be checked \(git is not installed\)/]
+  ] as [typeof how, RegExp][]) {
+    how = what
+    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head, 'main'), (e: Error) => says.test(e.message) || assert.fail(e.message))
+    assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'KEY=mine')
+    assert.notEqual(g(repo, 'rev-parse', 'HEAD'), head)
+  }
+})
+
 test('a merge over uncommitted work is refused, also where git is set to stash that work first', async () => {
   const w = await make()
   put(path.join(w.cwd, 'app', 'a.txt'), 'theirs')
