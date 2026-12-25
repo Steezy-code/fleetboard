@@ -28,6 +28,13 @@ function fleet(members: FleetMember[], ready: Partial<FleetReady> & { files: str
   return s
 }
 
+test('a claim too long to be compared is a claim all the same: what it may not cover is outside', () => {
+  const owns = [Array.from({ length: 16 }, (_, i) => `src/renderer/src/part${i}.tsx`).join(', ')]
+  assert.ok(owns[0]!.length > 300)
+  const r = reviewReady(fleet([member({ id: 'w1', name: 'Nadia', owns, doneWhen: 'npm test passes', report: 'passes' })], { files: ['src/other.ts'] }))!
+  assert.deepEqual([r.flags, r.clean], [[{ path: 'src/other.ts', outside: true }], false])
+})
+
 test('ownedBy: the file itself, a folder holding it, or a trailing star', () => {
   assert.equal(ownedBy('src/main/git.ts', ['src/main/git.ts']), true)
   assert.equal(ownedBy('src/main/git.ts', ['src/main']), true)

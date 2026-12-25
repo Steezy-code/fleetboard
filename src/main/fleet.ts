@@ -878,8 +878,9 @@ const wordsOf = (x: unknown): string => {
  * promised has a length, so it got past every `?? []` and then threw at `owns.join` in the worker's
  * brief, after the worker's console had started (trustedCharter coerces the charter for the same
  * reason). A string field becomes a string, a string-list field a list of strings (a lone value a list
- * of one), and numbers pass through, since each use already guards them. A field that is absent or
- * null stays absent, and a key the schema does not name is dropped.
+ * of one, but for `owns` its parts between commas: files are often named that way, and as one entry they
+ * would match nothing), and numbers pass through, since each use already guards them. A field that is
+ * absent or null stays absent, and a key the schema does not name is dropped.
  */
 export function coerceArgs(schema: ArgSchema | undefined, raw: unknown): Record<string, unknown> {
   const given = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
@@ -888,7 +889,7 @@ export function coerceArgs(schema: ArgSchema | undefined, raw: unknown): Record<
     const v = given[k]
     if (v == null) continue
     if (p.type === 'string') out[k] = String(v)
-    else if (p.type === 'array' && p.items?.type === 'string') out[k] = (Array.isArray(v) ? v : [v]).map(wordsOf)
+    else if (p.type === 'array' && p.items?.type === 'string') out[k] = (Array.isArray(v) ? v : k === 'owns' ? wordsOf(v).split(',').map((f) => f.trim()) : [v]).map(wordsOf)
     else out[k] = v
   }
   return out

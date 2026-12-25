@@ -154,7 +154,9 @@ export const covers = (f: string, raw: string, work = { left: Infinity }): boole
   if (!/[*?]/.test(o)) return file === o || file.startsWith(`${o}/`)
   // the root is the empty name before a first slash
   const path = `/${file}`.split('/')
-  return readings(o.includes('/') ? `/${o}` : `**/${o}`).some((g) => coversPath(globSegments(g), path, work))
+  // four stars or more before a slash have always covered what `**` does without it (`a****/b` on `axb`)
+  const glob = (o.includes('/') ? `/${o}` : `**/${o}`).replace(/\*{4,}\/(\*{2,}\/)*/g, '**')
+  return readings(glob).some((g) => coversPath(globSegments(g), path, work))
 }
 
 /** Is `file` inside one of `owns`? */
@@ -240,11 +242,13 @@ export function reviewReady(s: FleetState): MergeReview | null {
   // too; in a one-member team that is the whole diff.
   // ponytail: claims are written by a model, so there is a limit to comparing them, and a file left uncompared counts as
   // outside. Some 8,000 files against 100 globs reach it; compare folders before files should a real merge get there.
-  const granted = [...crew.flatMap((m) => m.owns ?? []), ...(lead?.owns ?? [])].filter((o) => o.length <= MAX_ENTRY)
+  const claimed = [...crew.flatMap((m) => m.owns ?? []), ...(lead?.owns ?? [])]
+  // one that is too long to compare is still a claim: it covers nothing, so every file is outside of it
+  const granted = claimed.filter((o) => o.length <= MAX_ENTRY)
   const work = { left: MAX_STEPS }
   const flags: FileFlag[] = []
   for (const f of r.files) {
-    const outside = granted.length > 0 && !ownedBy(f, granted, work)
+    const outside = claimed.length > 0 && !ownedBy(f, granted, work)
     const excluded = excludedBy(f, s.charter?.wontTouch, s.repoPrefix)
     const rule = RISKS.find((x) => x.hit(norm(f)))
     if (excluded || outside || rule) flags.push({ path: f, outside, ...(excluded ? { excluded } : {}), ...(rule ? { why: rule.why } : {}) })

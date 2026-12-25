@@ -221,13 +221,17 @@ test('the merge review covers what its regex did, stars inside a name included',
     ['a**b**c', 'axb/yc', true],
     ['a**/b', 'ax/y/b', true],
     ['a**b**c**d**e**f', 'a/b/c/d/e/f', true],
-    ['a**b**c**d**e**f', 'b/a/c', false]
+    ['a**b**c**d**e**f', 'b/a/c', false],
+    // of four stars or more, the slash after them is not needed either
+    ['a****/b', 'axb', true],
+    ['a****/b', 'x/ab', false],
+    ['x/****/.env', 'x/prod.env', true],
+    ['****/b', 'x/ab', true],
+    ['****/**/b', 'ab', true]
   ] as const)
     assert.deepEqual([covers(f, g), meant(g, f)], [want, want], `${g} on ${f}`)
   let more = 0
   for (const [g, f] of pairs(20_000, 6)) {
-    // `****/b` also covered `ab` there, which nobody can have meant
-    if (/\*{4}\//.test(g)) continue
     const [now, was] = [covers(f, g), meant(g, f)]
     assert.ok(now || !was, `${g} on ${f}`)
     if (now === was) continue
