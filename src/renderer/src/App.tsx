@@ -14,6 +14,7 @@ import { BottomBar, BottomLeft, ZoomControl } from './chrome/BottomBar'
 import { Home } from './chrome/Home'
 import { Minimap } from './chrome/Minimap'
 import { FocusBar } from './chrome/FocusBar'
+import { Popouts } from './chrome/Popouts'
 import { Overlays } from './ui/Overlays'
 import { DRAWERS, PANELS } from './panels/registry'
 import { BoardOverlays } from './board/BoardOverlays'
@@ -177,6 +178,7 @@ export function App() {
           {focused && <InboxTray floating />}
           <BoardOverlays />
           <TeamGuide />
+          <Popouts />
           {DrawerC && (
             <Boundary what={`The ${drawer!.name} drawer`} resetKey={drawer} actions={[{ label: 'Close', run: () => useApp.getState().closeDrawer() }]}>
               <DrawerC {...(drawer!.props ?? {})} />

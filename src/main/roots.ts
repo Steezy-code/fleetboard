@@ -33,7 +33,7 @@ export interface Grant {
 const fold = (p: string) => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p)
 
 /** `child` is `root` itself or inside it. Both sides resolved; the separator stops `foo-old` passing as `foo`. */
-function within(child: string, root: string): boolean {
+export function within(child: string, root: string): boolean {
   const c = fold(child)
   const r = fold(path.resolve(root))
   return c === r || c.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
@@ -223,7 +223,7 @@ const PRIVATE = ['profiles', 'hooks', 'fleet', 'gemini-homes', 'agent-profiles',
 const windowsAlias = (abs: string) => process.platform === 'win32' && (/^\\\\[?.]\\/.test(abs) || abs.indexOf(':', 2) >= 0 || /[. ](\\|$)/.test(abs))
 
 /** Where the path really is, through links and Windows' short names (PROFIL~1); what does not exist yet, by the folder it would be in. */
-function realPath(abs: string): string {
+export function realPath(abs: string): string {
   let at = abs
   for (;;) {
     try {

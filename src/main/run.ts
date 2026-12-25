@@ -115,8 +115,12 @@ export async function ghEnv(): Promise<Record<string, string>> {
  * never vetted: the morning sweep walks whole directory trees, and an agent that may edit files but
  * not run commands can write .git/config. This is not the user's own shell, where their config is
  * their business; here it is input.
+ *
+ * `merge.autoStash` runs nothing, but with it on git takes a merge over uncommitted work: it stashes
+ * that work, merges, and reports success also when putting it back ended in conflict markers in the
+ * user's file. The app says "Merged" on that word, so here git refuses such a merge, as it does by default.
  */
-export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false']
+export const GIT_OPTS = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'merge.autoStash=false']
 
 /**
  * GIT_OPTS again, as environment: config given this way ranks with -c, above a repository's own, and
@@ -209,7 +213,9 @@ const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff
 /** The only way this app runs git. */
 export function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
   const { gitOpts = [], ...rest } = opts
-  const [sub, ...tail] = args
-  const hardened = sub !== undefined && DIFFS.has(sub) ? [sub, '--no-ext-diff', '--no-textconv', ...tail] : args
+  // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
+  let at = 0
+  while (args[at] === '-c') at += 2
+  const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
   return gitEnv().then((env) => run('git', [...GIT_OPTS, ...gitOpts, ...hardened], { cwd, env, ...rest }))
 }

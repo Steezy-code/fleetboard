@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { findExecutable, launch, launchOptions, pathOf } from '../../src/main/platform'
-import { AGENTS } from '../../src/shared/agents'
+import { AGENTS, tuneArgs } from '../../src/shared/agents'
 import { TESTED, versionState } from '../../src/shared/capabilities'
 
 // Found and started the way the app does it. On Windows npm puts an extensionless sh script beside the
@@ -46,7 +46,7 @@ for (const agent of AGENTS) {
   test(`${agent.name}: every flag Fleetboard passes exists`, { skip: !bin && `${agent.bin} is not installed` }, () => {
     const base = agent.args ?? []
     // interactive launches: the agent's own args, then these
-    const launches = [agent.yoloArgs, agent.editsArgs, agent.resumeArgs, agent.session?.start?.(ID), agent.session?.resume(ID)].filter((a): a is string[] => !!a?.length).map((a) => [...base, ...a])
+    const launches = [agent.yoloArgs, agent.editsArgs, agent.resumeArgs, agent.session?.start?.(ID), agent.session?.resume(ID), agent.session?.fork?.(ID, ID), ...(agent.tune ? [tuneArgs(agent, { model: 'opus' }), ...agent.tune.efforts.map((effort) => tuneArgs(agent, { effort })), ...agent.tune.modes.map((mode) => tuneArgs(agent, { mode }))] : [])].filter((a): a is string[] => !!a?.length).map((a) => [...base, ...a])
     // headless runs stand alone
     if (agent.headless) launches.push(agent.headless('x'))
     for (const args of launches) {

@@ -75,6 +75,9 @@ src/main/                Electron main process
                          only when the user runs it
   knowledge.ts           what a repo's own files say about its checks, owners and style (plain reads)
   skills.ts              Claude Code skills: SKILL.md folders, personal and per project
+  solo.ts                a worktree for one console without a team; leftovers are cleared at project open, only when empty of work;
+                         merging one into your branch or opening its pull request (panels/FinishPanel.tsx)
+  transcripts.ts         every Claude Code, Codex and Gemini CLI conversation on this computer: list, search, context size (reads only)
   starter.ts             first goals for an empty board, read from the repo (a plan, a TODO), never generated
   activity.ts            what a console is doing, from the tool-call bullets its terminal shows
   suspend.ts             pause: a console's process tree frozen (Windows' own suspend, SIGSTOP elsewhere), and what Resume has to thaw
@@ -98,6 +101,10 @@ src/renderer/src/
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()
   engine/panic.ts        panic stop: the shortcut and what the top bar says; main/stop.ts does it and keeps what it paused
+  engine/limits.ts       pauses a console that used its token limit (shared/limit.ts), from usage.ts totals
+  engine/popouts.ts      which consoles are in windows of their own; chrome/Popouts.tsx draws into them with a
+                         portal: they are the board's page, have no preload and are not trusted senders. A key pressed there
+                         does not reach the board's window, so the panic shortcut is wired in each
   engine/engines.ts      registerEngine(fn) — background engines started once at boot
   board/                 Board (pan/zoom/marquee/drop), NodeFrame, GroupFrame, Wires, InkLayer, BoardOverlays
   nodes/registry.tsx     NODE_DEFS: node type → component; nodes/*Node.tsx
@@ -109,7 +116,8 @@ src/renderer/src/
   continuity/            usage and memory: the top-bar pill, the usage drawer, memory cards
   playbooks/             one-click presets for regular work, each starting a Lead with a written brief
   chrome/                TopBar, Rails, BottomBar, Home, Minimap, FocusBar, UsagePill, BranchBadge, CiBadge
-  voice/CommandBar.tsx   bottom command bar
+  voice/CommandBar.tsx   bottom command bar; voice/bar.ts who it talks to (one Claude, or Oracle and a team),
+                         voice/slash.ts its slash commands
   features/<area>.ts     side-effect entry per feature area: registerEngine(), BOARD_OVERLAYS.push()
   ui/Modal.tsx           <Modal>, <Drawer>, <Switch>, <Seg>
   styles/theme.css       design tokens + primitives (.btn .chip .pill .input .seg .switch .menu .md .label ...)
@@ -213,7 +221,8 @@ src/renderer/src/
   runs a single file against the current build.
 - CI (.github/workflows/ci.yml) runs typecheck (twice: `tsconfig.json` and `tsconfig.strict.json`),
   the linter, two `npm audit` passes, unit and end-to-end tests on Linux, and typecheck, unit tests,
-  a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts) on Windows. It runs on a pull request and on a push to master —
+  a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts,
+  solo-sessions.test.ts, claude-user.test.ts) on Windows. It runs on a pull request and on a push to master —
   a branch with a pull request open would otherwise run all of it twice. The Windows installer is
   built on master as a packaging check and not kept: release.yml builds the shipped one from a
   vX.Y.Z tag on master, after the tests pass.
