@@ -306,6 +306,11 @@ export async function sendStep() {
   const { tried } = useHelm.getState()
   if (!tried?.to || Date.now() - tried.at < SETTLE_MS) return
   const { to, next } = tried
+  // its tile was closed, or it is on another board, where nobody would be asked whether it approves by itself
+  if (!allConsoles().some((c) => c.id === to.id)) {
+    dismissHelm()
+    return useApp.getState().toast(`${to.name} is not on this board, so nothing was sent.`, 'warn')
+  }
   if (!(await mayRunIn([{ type: 'send', targets: [to.id], text: next, submit: true }]))) return
   // a second click, or another card while that was asked
   if (useHelm.getState().tried !== tried) return
@@ -326,6 +331,8 @@ export function watchNotices() {
   const check = () => void (inFront() && makeWay())
   for (const store of [useHelm, useVoice, useInbox, useBar]) store.subscribe(check)
   useApp.subscribe((s, was) => {
+    // Oracle's card is about the board it was asked on, and its buttons type into the consoles there
+    if (s.project?.id !== was.project?.id) dismissHelm()
     if (s.project?.id !== was.project?.id || s.settings.helm !== was.settings.helm || s.settings.oracleSpeaksFirst !== was.settings.oracleSpeaksFirst) {
       last = 0
       makeWay()

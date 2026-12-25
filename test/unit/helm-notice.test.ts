@@ -338,6 +338,24 @@ test('a summary left open keeps no other notice away', async (t) => {
   assert.ok(tried && useHelm.getState().tried === tried)
 })
 
+test('what Oracle’s card says is about the board it was asked on: another one, or none, and it is gone', async (t) => {
+  await watch(t)
+  const cards = [
+    { card: null, tried: { request: 'r', doing: 'd', failed: 'f', tried: 't', next: 'Start it now', to: { id: 'a', name: 'Maya' }, at: 0 } },
+    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null }, tried: null }
+  ]
+  const { project } = useApp.getState()
+  for (const up of cards)
+    for (const next of [{ ...project!, id: 'q' }, null]) {
+      useApp.setState({ project })
+      useHelm.setState(up)
+      useApp.setState({ project: { ...project!, name: 'renamed' } })
+      assert.deepEqual([useHelm.getState().card, useHelm.getState().tried], [up.card, up.tried], 'the same board')
+      useApp.setState({ project: next })
+      assert.deepEqual([useHelm.getState().card, useHelm.getState().tried], [null, null])
+    }
+})
+
 test('a summary that came to nothing leaves the notice with its other buttons', async (t) => {
   await stuck(t)
   later(t, 5000)

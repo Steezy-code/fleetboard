@@ -262,3 +262,14 @@ test('the digest counts each notice once: Maya’s, which made way and came back
   assert.match(digest, /Oracle pointed something out 4 times\./)
   assert.deepEqual(app.rendererErrors, [])
 })
+
+test('Oracle’s card does not come along to another board', async () => {
+  assert.equal((await app.texts('.helm-card')).length, 1, 'Eva’s summary')
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closeProject())
+  await app.waitFor(async () => !(await app.texts('.bottombar')).length, { label: 'the board closed' })
+  await app.openProject(makeRepo(app.sb, 'another'))
+  await app.waitFor(async () => (await app.texts('.bottombar')).length, { label: 'the other board' })
+  await new Promise((r) => setTimeout(r, 500))
+  assert.deepEqual(await app.texts('.helm-card'), [])
+  assert.deepEqual(app.rendererErrors, [])
+})

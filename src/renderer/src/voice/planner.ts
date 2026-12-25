@@ -813,18 +813,20 @@ export async function runCommand(raw: string, source: Source) {
       return runInboxAction(f, i)
     }
   }
-  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it
-  if (useHelm.getState().card) {
-    const pick = pickHelmOption(light)
-    if (pick === 'dismiss') {
-      dismissHelm()
-      stopSpeaking()
-      showReply('Okay.', 1500)
-      return
-    }
-    if (pick != null) return runHelmOption(pick)
+  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it. A summary is
+  // dismissed as well, but no word clicks its button
+  const pick = pickHelmOption(light)
+  if (pick === 'dismiss') {
     dismissHelm()
+    stopSpeaking()
+    // Oracle may be thinking about something else beside a summary
+    useVoice.getState().cancelThinking?.()
+    showReply('Okay.', 1500)
+    return
   }
+  if (pick === 'step' && summaryInView()) return
+  if (typeof pick === 'number') return runHelmOption(pick)
+  if (useHelm.getState().card) dismissHelm()
   if (/^(stop|stop talking|shut up|be quiet|quiet|silence|cancel|never ?mind)$/.test(light)) {
     stopSpeaking()
     useVoice.getState().cancelThinking?.()

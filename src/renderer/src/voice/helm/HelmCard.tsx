@@ -15,7 +15,6 @@ export function HelmCard() {
   const card = useHelm((s) => s.card)
   const tried = useHelm((s) => s.tried)
   const up = card ?? tried
-  const projectId = useApp((s) => s.project?.id)
   // re-measure whenever the caption below may have changed
   const phase = useVoice((s) => s.phase)
   const pending = useVoice((s) => !!s.pending)
@@ -25,15 +24,6 @@ export function HelmCard() {
   const [hover, setHover] = useState(false)
   const [, tick] = useState(0)
   const box = useRef<HTMLDivElement>(null)
-  const firstProject = useRef(projectId)
-
-  // a different project: the card no longer applies
-  useEffect(() => {
-    if (projectId !== firstProject.current) {
-      firstProject.current = projectId
-      dismissHelm()
-    }
-  }, [projectId])
 
   // sit above the caption when it shows, else just above the bottom bar
   useLayoutEffect(() => {

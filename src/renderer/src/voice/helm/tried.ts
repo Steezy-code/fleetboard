@@ -61,10 +61,11 @@ export async function summarise(id: string, name: string): Promise<boolean> {
     const part = (key: string, max = STEP) => (typeof json[key] === 'string' ? plain(json[key], max) : '')
     const said = { doing: part('doing'), failed: part('failed'), tried: part('tried'), next: part('next') }
     if (!said.doing && !said.failed && !said.tried) throw new Error('its reply could not be read')
-    // A sentence of two words or more: a CLI takes "/clear", "!rm", "#note" or "exit" as a command of its own,
-    // and attaches the file that an @ names. And a shell runs what it is sent, which a sentence is not made for.
+    // A sentence of two words or more, or one in a script without spaces: a CLI takes "/clear", "!rm", "#note" or
+    // "exit" as a command of its own, and attaches the file that an @ names (in an address a Latin letter or a
+    // digit is before it). And a shell runs what it is sent, which a sentence is not made for.
     const c = allConsoles().find((x) => x.id === id)
-    const usable = /^[\p{L}\p{N}"'“‘(`]\S* \S/u.test(said.next) && !/(?<![\p{L}\p{N}])@/u.test(said.next) && part('next', Infinity).length <= STEP
+    const usable = /^[\p{L}\p{N}"'“‘(`](\S* \S|\S{12})/u.test(said.next) && !/(?<![a-z0-9])@/i.test(said.next) && part('next', Infinity).length <= STEP
     const listens = c && useApp.getState().live[id] && c.data.agentId !== 'shell' && !c.data.command
     // (the card's head has the request from here on)
     setVoice({ captionUntil: 0, transcript: '' })

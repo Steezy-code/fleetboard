@@ -63,8 +63,8 @@ interface HelmState {
   card: HelmCardData | null
   /**
    * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
-   * answer: this only a click can, so to words in the bar, to speech and to a notice it is not there. While its
-   * button is in view a bare answer goes nowhere (summaryInView in planner.ts).
+   * answer: this only a click can, so to a notice, and to words for anybody else, it is not there. A word can
+   * close it, and while its button is in view a bare answer goes nowhere (summaryInView in planner.ts).
    */
   tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */
@@ -318,14 +318,16 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
 
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 
-/** Spoken / typed follow-up while a card is up: an option index, 'dismiss', or null (a new request). */
-export function pickHelmOption(light: string): number | 'dismiss' | null {
-  const card = useHelm.getState().card
-  if (!card) return null
+/** Spoken / typed follow-up while a card is up: an option index, 'dismiss', 'step' (the button of a summary, which no word clicks), or null (a new request). */
+export function pickHelmOption(light: string): number | 'dismiss' | 'step' | null {
+  const { card, tried } = useHelm.getState()
+  if (!card && !tried) return null
   const t = light.trim()
-  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it)$/.test(t)) return 'dismiss'
-  if (/^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)) return primaryIndex(card)
+  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
+  const yes = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)
   const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
+  if (!card) return yes || m || /^send (it|this|that)( to .+)?$/.test(t) ? 'step' : null
+  if (yes) return primaryIndex(card)
   if (m) {
     const said = m[1] ?? ''
     const i = said === 'last' ? card.options.length - 1 : ORDINALS[said]
