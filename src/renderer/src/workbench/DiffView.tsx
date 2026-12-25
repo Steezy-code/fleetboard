@@ -81,7 +81,7 @@ export async function sendReview(review: string, target: { id: string; name: str
   const text = reviewMessage(comments)
   const took = await (send ? send(text) : request('pty:say', target.id, text)).catch(() => false)
   sending.delete(review)
-  if (!took) return app.toast(send ? `${target.name} could not be reached. Your comments are still here.` : `${target.name} cannot take your comments now: it is paused, asking something or no longer running. They are still here.`, 'warn')
+  if (!took) return app.toast(send ? `${target.name} could not be reached. Your comments are still here.` : `${target.name} cannot take your comments now: it is still starting, paused, asking something or no longer running. They are still here.`, 'warn')
   setComments(review, (useReview.getState().of[review] ?? NONE).filter((c) => !comments.includes(c)))
   app.toast(`Sent ${plural(comments.length, 'comment')} to ${target.name}`, 'ok')
 }

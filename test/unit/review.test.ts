@@ -44,7 +44,7 @@ test('comments are cleared and said to be sent only once the console took them',
   ipc.handle('pty:say', () => false)
   await sendReview('r', maya)
   assert.deepEqual(left(), ['one', 'two'])
-  assert.match(toasts().join(), /Maya cannot take your comments now.*They are still here/)
+  assert.match(toasts().join(), /Maya cannot take your comments now: it is still starting, paused, asking something or no longer running\. They are still here/)
   // on its way: pressed again it is not sent twice, and one written meanwhile is not lost
   let took!: (ok: boolean) => void
   ipc.calls.length = 0
