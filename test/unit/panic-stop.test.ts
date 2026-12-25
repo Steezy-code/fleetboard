@@ -558,6 +558,26 @@ test('a console that is started again for another model is not, once the board i
   assert.match(fs.readFileSync('src/renderer/src/nodes/ConsoleNode.tsx', 'utf8'), /if \(heldRestart\(node\.id\) \|\| node\.data\.launch === 'ask'\) setPhase\('ask'\)\s+else launch\(node\.data\.launch === 'resume'\)/)
 })
 
+test('one that could not be ended for another model is not started again whenever it does end', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  for (const id of ['a', 'b']) {
+    setStatus(id, 'idle')
+    tuneConsole(id, { model: 'opus' })
+  }
+  t.mock.timers.tick(1200)
+  assert.deepEqual(ipc.callsTo('pty:kill').flat(), ['a', 'b'])
+  // b has ended, and its tile, in the other workspace, is only drawn later
+  ends('b')
+  t.mock.timers.tick(9000)
+  assert.equal(restarts('a'), true, 'on a busy machine it takes seconds, and more when others are closed before it')
+  t.mock.timers.tick(1000)
+  const launch = (ws: number, id: string) => useApp.getState().project!.workspaces[ws]!.nodes.find((n) => n.id === id)!.data.launch
+  assert.equal(restarts('a'), false)
+  assert.equal(launch(0, 'a'), 'ask', 'nor when it is next drawn')
+  assert.equal(restarts('b'), true)
+  assert.equal(launch(1, 'b'), 'resume')
+})
+
 test('a console that used its tokens is only said to be paused when it is, and one that could not be is tried again', async () => {
   const limited = () => useApp.getState().updateNodeData('a', { sessionId: 's1', limit: { tokens: 10, used: 0, session: 's1', total: 0 } } as any)
   const limit = () => nodesOf().find((n) => n.id === 'a').data.limit

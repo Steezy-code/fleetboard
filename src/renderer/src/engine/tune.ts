@@ -18,11 +18,16 @@ export const restarting = new Map<string, number>()
 /** Its terminal is to start it again: not once the board was stopped, which leaves that to its Resume button. */
 export const restarts = (id: string) => restarting.get(id) === stopCount()
 
-/** Ended to be started again, and the board was stopped before it was: it waits to be resumed, here and whenever it is next drawn. */
-export function heldRestart(id: string): boolean {
-  if (!restarting.has(id) || restarts(id)) return false
+/** It waits to be resumed, here and whenever it is next drawn. */
+function hold(id: string) {
   restarting.delete(id)
   useApp.getState().updateNodeData(id, { launch: 'ask' })
+}
+
+/** Ended to be started again, and the board was stopped before it was. */
+export function heldRestart(id: string): boolean {
+  if (!restarting.has(id) || restarts(id)) return false
+  hold(id)
   return true
 }
 
@@ -47,5 +52,13 @@ export function tuneConsole(id: string, patch: { model?: string; effort?: string
     restarting.set(id, stopCount())
     app().updateNodeData(id, { launch: 'resume' })
     void request('pty:kill', id)
+    // Still there after 10 s, which is long also on a busy machine with others to end before it: it could not be
+    // ended, and main says so. It is not to be started again, unasked, whenever it does end.
+    let left = 25
+    const late = setInterval(() => {
+      if (restarting.has(id) && app().live[id] && --left) return
+      clearInterval(late)
+      if (!left) hold(id)
+    }, 400)
   }, 400)
 }
