@@ -6,6 +6,7 @@ import { agentColor, agentLabel } from '../engine/consoles'
 import {
   describeLoop,
   fmtEvery,
+  loopTargets,
   newLoop,
   nextRunAt,
   rateEstimate,
@@ -248,6 +249,7 @@ function LoopEditor({ draft, setDraft, isNew, onDone }: { draft: Loop; setDraft:
   const t = draft.trigger
   const s = draft.stop
   const pickIds = draft.target.kind === 'pick' ? draft.target.ids : []
+  const canPick = loopTargets({ target: { kind: 'pick', ids: fleet.consoles.map((c) => c.id) } })
   const outputBad = t.kind === 'output' && t.regex && (() => {
     try {
       new RegExp(t.pattern)
@@ -398,17 +400,17 @@ function LoopEditor({ draft, setDraft, isNew, onDone }: { draft: Loop; setDraft:
           <Seg
             value={draft.target.kind}
             options={[
-              { value: 'all', label: `All consoles · ${fleet.consoles.length}` },
+              { value: 'all', label: `All agents · ${loopTargets({ target: { kind: 'all' } }).length}` },
               { value: 'pick', label: 'Pick consoles' }
             ]}
             onChange={(v) => set({ target: v === 'all' ? { kind: 'all' } : { kind: 'pick', ids: pickIds } })}
           />
           {draft.target.kind === 'all' ? (
-            <div className="dim small">Every console on the board, plus any opened later.</div>
+            <div className="dim small">Every agent on the board, plus any opened later. A terminal would run the instruction as a command, so it gets it only when you pick it.</div>
           ) : (
             <div className="lp-picks scrollable">
-              {!fleet.consoles.length && <div className="dim small">No consoles yet.</div>}
-              {fleet.consoles.map((c) => {
+              {!canPick.length && <div className="dim small">No consoles to pick yet.</div>}
+              {fleet.consoles.filter((c) => canPick.includes(c.id)).map((c) => {
                 const on = pickIds.includes(c.id)
                 return (
                   <button

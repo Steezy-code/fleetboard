@@ -20,8 +20,10 @@ import { shownText } from '@shared/ansi'
 import { dayKey } from '@shared/time'
 
 /**
- * `at` is who a step is for and `starts` the consoles it starts, both as read when the plan was made (freezeTargets).
+ * `at` is who a step is for (of a handoff, whose work it is; `takes` is who gets it) and `starts` the consoles it
+ * starts, all as read when the plan was made (freezeTargets). `stays`: started by the plan itself, so a close spares it.
  * `spoken`: said aloud, so in a shell the Enter is left to the user, as a word misheard would run.
+ * `byModel`: a model made the plan, so the brief of its handoff is asked about before an agent acts on it by itself.
  */
 export type Action =
   | { type: 'spawn'; agent: string; count: number; team?: string; role?: Role | string; prompt?: string; starts?: string[] }
@@ -29,13 +31,13 @@ export type Action =
   | { type: 'pause'; targets: string[]; at?: string[] }
   | { type: 'resume'; targets: string[]; at?: string[] }
   | { type: 'pauseAll' }
-  | { type: 'kill'; targets: string[]; at?: string[] }
+  | { type: 'kill'; targets: string[]; at?: string[]; stays?: string[] }
   | { type: 'group'; targets: string[]; name: string; role?: Role | string; at?: string[] }
   | { type: 'ungroup'; team: string; id?: string }
   | { type: 'deleteTeam'; team: string; id?: string; at?: string[] }
   | { type: 'wire'; from: string; to: string }
   | { type: 'orchestrator' }
-  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; starts?: string[] }
+  | { type: 'handoff'; from: string[]; toAgent?: string; to?: string[]; note?: string; at?: string[]; takes?: string[]; starts?: string[]; byModel?: boolean }
   | { type: 'openPanel'; name: string }
   | { type: 'focus'; target: string; at?: string[] }
   | { type: 'zoom'; mode: 'in' | 'out' | 'fit' }
@@ -374,18 +376,20 @@ export function freezeTargets(actions: Action[]): Action[] {
       }
       case 'handoff': {
         const at = handsOff(said(a.from))
-        const to = resolveRefs(a.to ?? []).ids
+        const takes = resolveRefs(said(a.to ?? [])).ids.filter((id) => !at.includes(id))
         const agentId = agentFromWord(a.toAgent ?? '')
-        const starts = !to.length && agentId && agentId !== 'shell' && installed(agentId) ? [newId()] : []
-        them = to.length ? to : starts
-        return { ...a, at, starts }
+        const starts = !takes.length && agentId && agentId !== 'shell' && installed(agentId) ? [newId()] : []
+        them = takes.length ? takes.filter((id) => !isShell(id)) : starts
+        // by the names they have now, for when they are gone
+        return { ...a, from: at.length ? at.map(nameOf) : a.from, to: takes.length ? takes.map(nameOf) : a.to, at, takes, starts }
       }
       case 'kill': {
         // "all", a team or an agent's kind is not said of what the plan itself has just started
         const own = a.targets.some(isPronoun) ? them : []
-        const ids = read(a.targets, 'workspace').ids.filter((id) => !isNew(id) || own?.includes(id) || isNamed(a.targets, id))
+        const all = read(a.targets, 'workspace').ids
+        const ids = all.filter((id) => !isNew(id) || own?.includes(id) || isNamed(a.targets, id))
         them = selectedConsoles().filter((id) => !ids.includes(id))
-        return { ...a, at: ids }
+        return { ...a, at: ids, stays: all.filter((id) => !ids.includes(id)) }
       }
       case 'send':
         return a.at ? a : { ...a, at: forWhom(a.targets, read(a.targets)) }
@@ -499,12 +503,26 @@ export function panelFor(word: string): { name: string; drawer?: boolean } | nul
 // ---------------------------------------------------------------- describe / safety
 
 /** About as much of a text as its question shows at once in the smallest window. */
-export const IN_VIEW = 600
+const IN_VIEW = 600
 
 /** A text that is acted on without anyone reading it in between: all of it, its length first where it does not fit at once. */
-export const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
+const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
 
-/** `full`: with all of the first message to an agent that approves its own prompts. */
+/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves. */
+export function askToSend(risky: Map<string, string[]>): Promise<boolean> {
+  const names = [...risky.keys()]
+  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
+  const all = [...risky.values()].flat()
+  const total = all.reduce((n, t) => n + t.length, 0)
+  return useApp.getState().confirm({
+    title: `Send this to ${names.join(', ')}?`,
+    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
+    confirm: 'Send',
+    danger: true
+  })
+}
+
+/** `full`: with all of a text that goes to a new agent which approves its own prompts. */
 export function describe(a: Action, full = false): string {
   switch (a.type) {
     case 'spawn': {
@@ -514,7 +532,7 @@ export function describe(a: Action, full = false): string {
     case 'send': {
       const { ids } = recipients(a)
       // of those that act on it by themselves, the others have a question of their own (mayRunIn)
-      const text = ids.some((id) => isNew(id) && asksFirst(a, id)) ? inFull(shownText(a.text)) : `“${clip(a.text)}”`
+      const text = full && ids.some((id) => isNew(id) && asksFirst(a, id)) ? inFull(shownText(a.text)) : `“${clip(a.text)}”`
       return `${a.submit ? 'send' : 'type'} ${text} → ${who(a, ids)}`
     }
     case 'pause':
@@ -525,7 +543,7 @@ export function describe(a: Action, full = false): string {
       return 'pause every console'
     case 'kill': {
       const ids = idsOf(a)
-      return ids.length ? `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}` : `close ${a.targets.join(', ')}`
+      return ids.length ? `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}` : closesNobody(a)
     }
     case 'group':
       return `group ${who(a, idsOf(a))} as ${a.name}`
@@ -540,12 +558,15 @@ export function describe(a: Action, full = false): string {
       return `wire ${refLabel(a.from)} → ${refLabel(a.to)}`
     case 'orchestrator':
       return 'add an orchestrator'
-    case 'handoff':
-      return `hand off ${namesOf(a.at ?? resolveRefs(a.from).ids) || 'the current console'} → ${a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ')}${a.note ? ` with “${clip(a.note)}”` : ''}`
+    case 'handoff': {
+      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from.join(', ') : 'the current console')
+      const to = namesOf(there(a.takes ?? []).filter((id) => !isShell(id)))
+      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ') || 'nobody')}${a.note ? ` with “${clip(a.note)}”` : ''}`
+    }
     case 'openPanel':
       return `open ${a.name}`
     case 'focus':
-      return `go to ${a.at ? namesOf(a.at) || resolveTeam(a.target)?.name || a.target : a.target}`
+      return `go to ${a.at ? namesOf(there(a.at)) || resolveTeam(a.target)?.name || a.target : a.target}`
     case 'zoom':
       return a.mode === 'fit' ? 'fit the board' : `zoom ${a.mode}`
     case 'newWorkspace':
@@ -557,8 +578,12 @@ export function describe(a: Action, full = false): string {
   }
 }
 
-/** Each step of a plan in words. */
-export const describeAll = (actions: Action[]) => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, true))).filter(Boolean)
+/** A close that finds nobody, and who of those it means stays. */
+const closesNobody = ({ targets, stays = [] }: Of<'kill'>) =>
+  `close ${targets.join(', ')}${stays.length ? `, but ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}` : ''}`
+
+/** Each step of a plan in words: with `full`, as they are asked about. */
+export const describeAll = (actions: Action[], full = true) => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, full))).filter(Boolean)
 
 /** Names for a step's targets; pronouns stay as said until a plan is made of it. */
 function who({ targets, at }: { targets: string[]; at?: unknown }, ids: string[]) {
@@ -651,7 +676,7 @@ export function confirmPrompt(actions: Action[]): string {
     if (a.type === 'kill') {
       const ids = idsOf(a)
       names = names.concat(ids.filter((id) => !isNew(id)).map(nameOf))
-      parts.push(ids.length && !ids.some(isNew) ? `close ${ids.length} console${ids.length === 1 ? '' : 's'}` : `close ${namesOf(ids) || a.targets.join(', ')}`)
+      parts.push(!ids.length ? closesNobody(a) : ids.some(isNew) ? `close ${namesOf(ids)}` : `close ${ids.length} console${ids.length === 1 ? '' : 's'}`)
     } else if (a.type === 'deleteTeam') {
       const g = resolveTeam(a.id ?? a.team)
       const m = goesWith(a)
@@ -771,7 +796,10 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'kill': {
       const ids = idsOf(a, made)
-      if (!ids.length) return { ok: false, line: `No console here matches ${a.targets.join(', ')}.` }
+      const stays = there(a.stays ?? [], made)
+      if (!ids.length) {
+        return { ok: false, line: stays.length ? `Nothing was closed. ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}, as this plan has just started ${stays.length > 1 ? 'them' : 'it'}.` : `No console here matches ${a.targets.join(', ')}.` }
+      }
       const names = namesOf(ids)
       await killConsoles(ids, { confirm: false })
       lastIds = []
@@ -797,6 +825,7 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'ungroup': {
       const g = resolveTeam(a.id ?? a.team)
+      // also where the same plan has made another one of that name since: the step is for the one there was before
       if (!g) return { ok: false, line: `No group called ${a.team}.` }
       touch(teamMembers(g.id))
       app.removeGroup(g.id, false)
@@ -804,6 +833,7 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
     }
     case 'deleteTeam': {
       const g = resolveTeam(a.id ?? a.team)
+      // as above
       if (!g) return { ok: false, line: `No group called ${a.team}.` }
       const members = goesWith(a)
       // who joined it since stays, on the board and without the group
@@ -830,19 +860,32 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       return { ok: true, line: `Wired ${nameOrKind(from)} → ${nameOrKind(to)}` }
     }
     case 'handoff': {
+      const away = (names: string[]) => `${names.join(', ').replace(/^the new/, 'The new')} ${names.length > 1 ? 'are' : 'is'} no longer there`
+      const gone = (names: string[] = []) => ({ ok: false, line: `${away(names)}, so nothing was handed off.` })
+      const lost = (ids: string[] = [], names: string[] = []) => names.filter((_, i) => ids[i] && !there([ids[i]], made).length)
       const fromIds = a.at ? there(a.at, made) : handsOff(a.from)
-      if (!fromIds.length) return { ok: false, line: 'Select the console to hand off first.' }
+      if (!fromIds.length) return a.at?.length ? gone(a.from) : { ok: false, line: 'Select the console to hand off first.' }
       const toAgentId = a.toAgent ? agentFromWord(a.toAgent) : null
-      const toIds = a.to?.length ? resolveRefs(a.to).ids : []
+      const toIds = a.takes ? there(a.takes, made) : resolveRefs(a.to ?? []).ids
+      if (a.takes?.length && !toIds.length) return gone(a.to)
       if (!toAgentId && !toIds.length) return { ok: false, line: `I don't know who should take it.` }
       if (toAgentId && !installed(toAgentId)) return { ok: false, line: `${agentLabel(toAgentId)} isn't installed.` }
+      const ask = async (text: string) => {
+        const names = toIds.length ? there(toIds).filter((id) => !isShell(id) && autoApproves(id)).map(nameOf) : useApp.getState().settings.autoApprove ? [`the new ${agentLabel(toAgentId ?? '')}`] : []
+        return !names.length || askToSend(new Map(names.map((name) => [name, [shownText(text)]])))
+      }
+      const shells = toIds.filter(isShell)
+      const terminals = shells.length ? `Left out ${namesOf(shells)}: a terminal cannot take over work.` : ''
+      // by name before it starts: one that is closed while the brief is written or asked about has none after it
+      const from = namesOf(fromIds)
       try {
-        const ids = await handoff({ fromIds, toAgentId: toAgentId ?? undefined, toIds: toIds.length ? toIds : undefined, note: a.note })
+        const ids = await handoff({ fromIds, toAgentId: toAgentId ?? undefined, toIds: toIds.length ? toIds : undefined, note: a.note, ask: a.byModel ? ask : undefined })
+        if (!ids.length) return { ok: false, line: 'Nothing was handed off.' }
         touch(ids)
         if (!toIds.length && ids[0]) made?.set(a.starts?.[0] ?? '', ids[0])
-        const shells = toIds.filter(isShell)
-        const note = shells.length ? `Left out ${namesOf(shells)}: a terminal cannot take over work.` : ''
-        return { ok: true, line: `Handed ${namesOf(fromIds)} → ${ids.length ? namesOf(ids) : toAgentId ? agentLabel(toAgentId) : namesOf(toIds)}${note && `. ${note}`}`, note }
+        const missing = [...lost(a.at, a.from), ...lost(a.takes, a.to)]
+        const note = [missing.length && `${away(missing)}.`, terminals].filter(Boolean).join(' ')
+        return { ok: true, line: `Handed ${from} → ${namesOf(ids)}${note && `. ${note}`}`, note }
       } catch (e: any) {
         return { ok: false, line: `Handoff failed: ${e?.message ?? e}` }
       }

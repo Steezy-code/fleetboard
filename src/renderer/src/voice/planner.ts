@@ -35,7 +35,7 @@ import {
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
+import { YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
@@ -650,22 +650,38 @@ async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
   const made = new Map<string, string>()
   const results: ActionResult[] = []
+  const sayActions: string[] = []
+  // Work that did not reach the next agent is still with the one before. So a handoff that fails ends the plan, and
+  // after a start or a message that failed nobody is closed: they may have been the replacement, and the word to it.
+  // ponytail: after those two that goes for whoever would be closed, also one that has nothing to do with it
+  let failed: 'handoff' | 'other' | undefined
+  const left: Action[] = []
   for (const a of actions) {
-    if (a.type === 'say') continue
-    try {
-      results.push(await runAction(a, made))
-    } catch (e: any) {
-      results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
+    if (failed === 'handoff' || (failed && (a.type === 'kill' || a.type === 'deleteTeam'))) {
+      left.push(a)
+      continue
     }
+    if (a.type === 'say') {
+      sayActions.push(a.text)
+      continue
+    }
+    const r = await runAction(a, made).catch((e): ActionResult => ({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` }))
+    results.push(r)
+    if (!r.ok && a.type === 'handoff') failed = 'handoff'
+    else if (!r.ok && (a.type === 'spawn' || a.type === 'send')) failed = 'other'
   }
+  // in short: it is read aloud too, and the plan has shown all of it
+  const steps = describeAll(left, false).join(', ')
+  const rest = steps && `Not done after that: ${steps}`
+  if (rest) results.push({ ok: false, line: rest })
   for (const r of results) if (r.line) thread().add(r.ok ? 'system' : 'error', r.line)
-  const sayActions = actions.flatMap((a) => (a.type === 'say' ? [a.text] : []))
   sayActions.forEach((x) => thread().add('system', x))
   const failures = results.filter((r) => !r.ok)
   const words = [sayText, ...sayActions].filter(Boolean)
   const said = words.length ? [...words, ...results.map((r) => r.note)].filter(Boolean).join(' ') : ''
   const quiet = actions.every((a) => QUIET.includes(a.type))
-  const spoken = failures[0]?.line ?? (said || (quiet ? '' : results[results.length - 1]?.line || 'Done.'))
+  const wrong = failures[0]?.line
+  const spoken = wrong ? (rest ? `${wrong.replace(/\.$/, '')}. ${rest}` : wrong) : said || (quiet ? '' : results[results.length - 1]?.line || 'Done.')
   const caption = failures.length ? failures.map((r) => r.line).join(' · ') : said || results.map((r) => r.line).filter(Boolean).join(' · ')
   if (caption) showReply(caption)
   if (spoken) speak(spoken)
@@ -715,7 +731,7 @@ export async function plan(said: Action[], sayText: string, userText: string, fr
     return
   }
   // what is asked about is what runs, whatever comes to the board or leaves it meanwhile
-  const actions = freezeTargets(said)
+  const actions = freezeTargets(said).map((a) => (fromPlanner && a.type === 'handoff' ? { ...a, byModel: true } : a))
   const steps = describeAll(actions)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
   // a model's words, which nobody has read yet
@@ -794,15 +810,16 @@ export async function runCommand(raw: string, source: Source) {
     return plan(stop.actions, stop.say, text, false)
   }
 
-  // what it is to Oracle's card, if one is up
-  const pick = pickHelmOption(light)
+  // what it is to Oracle's card, if one is up. It can be a number, or have a name in any script
+  const pick = pickHelmOption(text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' '))
   const { tried } = useHelm.getState()
 
-  // 1. confirmation. With a summary up as well, the words that close it are not for the plan, and a yes may be for its
-  // button: then the plan takes only the "confirm" that it asked for
-  const closes = !!tried && pick === 'dismiss' && !CANCEL_RE.test(light)
+  // 1. confirmation. With a card of Oracle's up as well, the words that close it are not for the plan, and a yes may be
+  // for a button of it: then the plan takes only the "confirm" that it asked for
+  const closes = pick === 'dismiss' && !CANCEL_RE.test(light)
   if (livePending() && !closes) {
-    if (tried?.to && (pick === 'step' || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
+    const button = !!tried?.to || primaryIndex() !== null
+    if (button && (pick === 'step' || YES.test(light) || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
       return app.toast('Nothing was answered. Say “confirm” for the plan, or click a button.', 'warn')
     }
     if (CANCEL_RE.test(light)) return cancelPending()
@@ -841,8 +858,8 @@ export async function runCommand(raw: string, source: Source) {
   if (pick === 'dismiss') {
     dismissHelm()
     stopSpeaking()
-    // Oracle may be thinking about something else beside a summary
-    useVoice.getState().cancelThinking?.()
+    // Oracle may be at a question or a charter beside it: these two words are for that as well, "close it" is not
+    if (/^(cancel|never ?mind)$/.test(light)) useVoice.getState().cancelThinking?.()
     showReply('Okay.', 1500)
     return
   }

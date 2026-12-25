@@ -8,10 +8,10 @@ import { extractJson, runCli, uid } from '../../lib/api'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, IN_VIEW, asksFirst, coerceAction, describeAll, freezeTargets, inFull, recipients, resolveRefs } from '../actions'
+import { type Action, agentFromWord, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, norm, recipients, resolveRefs } from '../actions'
 import { shownText } from '@shared/ansi'
 import { setVoice, useThread } from '../thread'
-import { ACTION_SCHEMA, doneThinking, plan, reply, type Source } from '../planner'
+import { ACTION_SCHEMA, doneThinking, normalize, plan, reply, type Source } from '../planner'
 import { boardContext, playbookCatalog } from './context'
 import { ciItems, fixCi, useCi } from '../../workbench/ciStore'
 import { routeFeedback, trustedAuthor, unsent, useFeedback } from '../../workbench/prFeedback'
@@ -319,15 +319,31 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
 
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 
+/**
+ * Whether "send it to …" can mean the step of a summary: it names nobody, or the summary's own agent. For anybody else
+ * it is a request like any other, and without a summary one that hands work on.
+ */
+function meansStep(t: string, to: Tried['to']): boolean {
+  const m = /^send (?:it|this|that)(?: to(?: (.+))?)?$/.exec(normalize(t))
+  const name = m?.[1]
+  if (!name) return !!m
+  if (/^(him|her|it|them)$/.test(name) || norm(name) === norm(normalize(to?.name ?? ''))) return true
+  const { ids } = resolveRefs([name])
+  return !agentFromWord(name) && ids.length === 1 && ids[0] === to?.id
+}
+
+/** A yes to a card, which names none of its routes. */
+export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one)( please)?$/
+
 /** Spoken / typed follow-up while a card is up: an option index, 'dismiss', 'step' (the button of a summary, which no word clicks), or null (a new request). */
 export function pickHelmOption(light: string): number | 'dismiss' | 'step' | null {
   const { card, tried } = useHelm.getState()
   if (!card && !tried) return null
   const t = light.trim()
   if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
-  const yes = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/.test(t)
+  const yes = YES.test(t)
   const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
-  if (!card) return yes || m || /^send (it|this|that)( to .+)?$/.test(t) ? 'step' : null
+  if (!card) return yes || m || meansStep(t, tried?.to ?? null) ? 'step' : null
   if (yes) return primaryIndex(card)
   if (m) {
     const said = m[1] ?? ''
@@ -374,17 +390,7 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
       }
     }
   }
-  if (!risky.size) return true
-  const names = [...risky.keys()]
-  const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
-  const all = [...risky.values()].flat()
-  const total = all.reduce((n, t) => n + t.length, 0)
-  return useApp.getState().confirm({
-    title: `Send this to ${names.join(', ')}?`,
-    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
-    confirm: 'Send',
-    danger: true
-  })
+  return !risky.size || askToSend(risky)
 }
 
 async function execOption(o: HelmOption, request: string) {

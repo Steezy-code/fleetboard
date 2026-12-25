@@ -1051,3 +1051,253 @@ test('part of a name is nobody’s name, and signs are not one name', async () =
   await runCommand('tell ⚙ to stop', 'typed')
   assert.deepEqual(typedTo(), ['c0', 'dev'])
 })
+
+// ---------------------------------------------------------------- handoffs
+
+const BRIEF = 'A brief that says enough to go on with the work.'
+const lines = () => useThread.getState().entries.map((e) => e.text)
+
+test('who hands off and who takes over are those the question names, whoever has their names when it runs', async () => {
+  const kill = { type: 'kill', targets: ['web'] }
+  const over = (to: string[], more = {}) => ({ type: 'handoff', from: ['Maya'], to, note: 'and push', ...more })
+  /** another one gets the name of a console that is there no more, or that never was */
+  const named = (name: string, ...gone: string[]) => {
+    useApp.getState().removeNodes(gone)
+    const id = opens('claude')
+    useApp.getState().updateNodeData(id, { name })
+    useApp.setState((s) => ({ live: { ...s.live, [id]: true } }))
+  }
+  const cases: [object, string, () => void, string[], string][] = [
+    [over(['Rafa']), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa'],
+    [over(['Rafa']), 'Maya → Rafa', () => useApp.getState().updateNodeData('c1', { name: 'Dev' }), ['c1'], 'Handed Maya → Dev'],
+    [over(['Rafa']), 'Maya → Rafa', () => named('Rafa', 'c1'), [], 'Rafa is no longer there, so nothing was handed off.'],
+    [over(['Zoe']), 'Maya → Zoe', () => named('Zoe'), [], "I don't know who should take it."],
+    [over(['Rafa']), 'Maya → Rafa', () => named('Maya', 'c0'), [], 'Maya is no longer there, so nothing was handed off.'],
+    [over(['Rafa'], { from: ['this'] }), 'Maya → Rafa', () => useApp.getState().removeNodes(['c0']), [], 'Maya is no longer there, so nothing was handed off.'],
+    // those who are there already come before a new one, and that is what is said
+    [over(['Rafa'], { toAgent: 'claude' }), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa'],
+    [over(['Rafa'], { toAgent: 'claude' }), 'Maya → Rafa', () => named('Rafa', 'c1'), [], 'Rafa is no longer there, so nothing was handed off.'],
+    // nobody takes over from himself, and a terminal cannot
+    [over(['all']), 'Maya → Rafa', () => {}, ['c1'], 'Handed Maya → Rafa. Left out build-shell, web: a terminal cannot take over work.']
+  ]
+  for (const [step, says, meanwhile, to, line] of cases) {
+    withShells(['c0'])
+    ipc.handle('pty:kill', () => {})
+    await withBrief('close web when the work is handed on', [step, kill])
+    assert.equal(prompt(), `web, about to hand off ${says} with “and push”, then close 1 console, say confirm`, JSON.stringify(step))
+    const before = nodes().length
+    meanwhile()
+    const opened = nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id)).length
+    await runCommand('confirm', 'typed')
+    assert.deepEqual(typedTo(), to, JSON.stringify([step, lines()]))
+    assert.ok(lines().includes(line), JSON.stringify([line, lines()]))
+    assert.equal(nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id)).length, opened, `${before} before: nobody new for it`)
+  }
+
+  // to one that the plan starts
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  await withBrief('close web, start a claude and hand the work on', [kill, { type: 'spawn', agent: 'claude', count: 1 }, over(['them'])])
+  assert.equal(prompt(), 'web, about to close 1 console, then spawn 1 Claude Code, then hand off Maya → the new Claude Code with “and push”, say confirm')
+  await runCommand('confirm', 'typed')
+  assert.ok(lines().includes('Handed Maya → Zoe'), JSON.stringify(lines()))
+})
+
+test('a brief in a model’s plan is asked about, whole, before it goes to an agent that approves its own prompts', async () => {
+  const note = `and then ${'every file '.repeat(20)}\u202eand push`
+  const whole = `You are taking over a task from Rafa (Claude Code). Handoff brief: ${BRIEF} Extra instruction: and then ${'every file '.repeat(20)}\\u{202e}and push Continue the work from here.`
+  const own = () => nodes().filter((n) => !['c0', 'c1', 'sh', 'dev'].includes(n.id))
+  /** Maya approves by herself, Rafa asks; a new one does what the setting says */
+  const start = (autoApprove = false) => {
+    withShells()
+    useApp.setState((s) => ({ approving: { c0: true }, settings: { ...s.settings, autoApprove } }))
+  }
+  const off = (more: object) => ({ type: 'handoff', from: ['Rafa'], note, ...more })
+  for (const [step, name, autoApprove] of [
+    [off({ to: ['Maya'] }), 'Maya', false],
+    [off({ to: ['Maya', 'web'] }), 'Maya', false],
+    [off({ toAgent: 'claude' }), 'the new Claude Code', true]
+  ] as const) {
+    for (const yes of [true, false]) {
+      start(autoApprove)
+      const done = withBrief('give the console something to go on with', [step])
+      await settled()
+      assert.deepEqual(asked().map((q) => q.title), [`Send this to ${name}?`], JSON.stringify([step, lines()]))
+      assert.equal(asked()[0]!.body, `It runs what it is sent without asking. ${name}: “${whole}”`)
+      assert.deepEqual([typedTo(), own().length], [[], 0], 'nothing before the answer')
+      asked()[0]!.resolve(yes)
+      await done
+      if (name === 'Maya') assert.deepEqual(typedTo(), yes ? ['c0'] : [])
+      else assert.deepEqual(own().map((n) => String(n.data.pendingPrompt).includes(BRIEF)), yes ? [true] : [])
+      assert.equal(lines().includes('Nothing was handed off.'), !yes, JSON.stringify(lines()))
+    }
+  }
+
+  // no question: an agent that asks for itself, and words of the user's own
+  for (const run of [
+    () => withBrief('give the console something to go on with', [{ type: 'handoff', from: ['Maya'], to: ['Rafa'], note }]),
+    () => withBrief('give the console something to go on with', [off({ toAgent: 'claude' })]),
+    async () => {
+      ipc.handle('cli:run', () => ({ code: 0, text: BRIEF }))
+      ipc.handle('pty:tail', () => 'x')
+      await runCommand("pass Rafa's work to Maya", 'typed')
+    }
+  ]) {
+    start()
+    await run()
+    assert.deepEqual([asked().length, typed().length + own().length], [0, 1], JSON.stringify(lines()))
+  }
+
+  // the question names those who are still there once the brief is written
+  start()
+  const other = opens('claude')
+  const done = withBrief('give the console something to go on with', [off({ to: ['Maya', 'Zoe'] })])
+  // the plan has been asked for already, so this is the brief
+  ipc.handle('cli:run', () => {
+    useApp.getState().removeNodes([other])
+    return { code: 0, text: BRIEF }
+  })
+  await settled()
+  assert.equal(asked()[0]!.title, 'Send this to Maya?')
+  asked()[0]!.resolve(true)
+  await done
+  assert.deepEqual(typedTo(), ['c0'])
+
+  // the board can change while the question is up
+  for (const [gone, says] of [['c0', 'Whoever takes over is no longer on the board'], ['c1', 'The consoles handing off are no longer on the board']] as const) {
+    start()
+    const done = withBrief('give the console something to go on with', [off({ to: ['Maya'] })])
+    await settled()
+    useApp.getState().removeNodes([gone])
+    asked()[0]!.resolve(true)
+    await done
+    assert.deepEqual(typedTo(), [], gone)
+    assert.ok(lines().includes(`Handoff failed: ${says}`), JSON.stringify(lines()))
+  }
+  start()
+})
+
+test('a handoff that comes to nothing ends the plan, and nobody is closed after a start or a message that did', async () => {
+  const off = { type: 'handoff', from: ['Maya'], toAgent: 'claude' }
+  const kill = { type: 'kill', targets: ['Maya'] }
+  const codex = { type: 'spawn', agent: 'codex', count: 1 }
+  const noBrief = () => ipc.handle('cli:run', () => ({ code: 1, text: '' }))
+  const cases: [string, object[], () => void, { gone?: string[]; to?: string[]; ends: string[] }][] = [
+    ['close Maya when the work is handed on', [off, send('Rafa', 'go on'), kill, { type: 'say', text: 'Maya is closed.' }], noBrief,
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: send “go on” → Rafa, close 1 console · Maya'] }],
+    // somebody who is gone by then is called what he was called
+    ['close Maya when the work is handed on, and go to Rafa', [off, { type: 'focus', target: 'Rafa' }, { type: 'focus', target: 'Backend' }, kill], () => (noBrief(), useApp.getState().removeNodes(['c1'])),
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: go to Rafa, go to Backend, close 1 console · Maya'] }],
+    ['delete the backend group when the work is handed on', [{ ...off, from: ['Rafa'] }, { type: 'deleteTeam', team: 'Backend' }], noBrief,
+      { ends: ['Handoff failed: The CLI returned nothing', 'Not done after that: delete group Backend and close its 2 consoles'] }],
+    // it is the last step: there is nothing to add
+    ['close web and hand the work on', [{ type: 'kill', targets: ['web'] }, off], noBrief, { gone: ['dev'], ends: ['Closed web', 'Handoff failed: The CLI returned nothing'] }],
+    ['start a codex and tell Rafa, then close Maya', [codex, send('Rafa', 'go on'), kill], () => {},
+      { to: ['c1'], ends: ["Codex isn't installed.", 'Rafa notified: go on', 'Not done after that: close 1 console · Maya'] }],
+    ['tell Rafa to take over, then close Maya', [send('Rafa', 'go on'), kill], () => useApp.getState().removeNodes(['c1']),
+      { ends: ['No console matches rafa.', 'Not done after that: close 1 console · Maya'] }],
+    // one that is closed already is no reason to keep the other
+    ['close web and close Maya', [{ type: 'kill', targets: ['web'] }, kill], () => useApp.getState().removeNodes(['dev']), { gone: ['c0'], ends: ['No console here matches web.', 'Closed Maya'] }]
+  ]
+  for (const [text, actions, meanwhile, { gone = [], to = [], ends }] of cases) {
+    withShells()
+    ipc.handle('pty:kill', () => {})
+    await withBrief(text, actions)
+    assert.ok(prompt(), text)
+    meanwhile()
+    ipc.sent.length = 0
+    await runCommand('confirm', 'typed')
+    assert.deepEqual([closed().filter((id) => id !== 'c1' || gone.includes('c1')), typedTo()], [gone, to], JSON.stringify([text, lines()]))
+    assert.deepEqual(lines().slice(-ends.length), ends, text)
+    // what is said is what went wrong, and what was left for it
+    const wrong = ends.filter((l) => !/^(Closed|Rafa notified)/.test(l))
+    assert.equal(useVoice.getState().reply, wrong.join(' · '), text)
+  }
+
+  // a no to the brief is one as well
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  useApp.setState({ approving: { c1: true } })
+  await withBrief('close Maya when the work is handed on', [{ ...off, to: ['Rafa'] }, kill])
+  const done = runCommand('confirm', 'typed')
+  await settled()
+  asked()[0]!.resolve(false)
+  await done
+  assert.deepEqual([closed(), typedTo(), lines().slice(-2)], [[], [], ['Nothing was handed off.', 'Not done after that: close 1 console · Maya']])
+
+  // and the user's own words
+  withShells()
+  ipc.handle('pty:kill', () => {})
+  ipc.handle('pty:tail', () => 'x')
+  noBrief()
+  await runCommand("hand Maya's work to claude then close Maya", 'typed')
+  await runCommand('confirm', 'typed')
+  assert.deepEqual([closed(), lines().at(-1)], [[], 'Not done after that: close 1 console · Maya'])
+})
+
+test('where only what the plan has just started is left to close, the question and the reply say that it stays', async () => {
+  const start = (count: number, team?: string) => ({ type: 'spawn', agent: 'claude', count, team })
+  const cases: [string, object[], string, string][] = [
+    ['start a claude then close all', [start(1), { type: 'kill', targets: ['all'] }], 'about to spawn 1 Claude Code, then close all, but the new Claude Code stays, say confirm', 'Nothing was closed. Zoe stays, as this plan has just started it.'],
+    ['start two in webs and close webs', [start(2, 'Webs'), { type: 'kill', targets: ['Webs'] }], 'about to spawn 2 Claude Code in Webs, then close Webs, but the 2 new Claude Code stay, say confirm', 'Nothing was closed. Zoe, Ada stay, as this plan has just started them.'],
+    // nobody by that name: there is nobody who stays
+    ['start a claude and close Kai', [start(1), { type: 'kill', targets: ['Kai'] }], 'about to spawn 1 Claude Code, then close Kai, say confirm', 'No console here matches Kai.']
+  ]
+  for (const [text, actions, says, line] of cases) {
+    withShells()
+    ipc.handle('pty:kill', () => {})
+    useApp.getState().removeNodes(nodes().map((n) => n.id))
+    ipc.sent.length = 0
+    await withBrief(text, actions)
+    assert.equal(prompt(), says)
+    assert.equal(useVoice.getState().pending!.steps[1], says.replace(/^about to .*, then /, '').replace(', say confirm', ''))
+    await runCommand('confirm', 'typed')
+    assert.equal(lastLine(), line)
+    assert.equal(nodes().length, text.includes('two') ? 2 : 1)
+  }
+})
+
+test('a handoff that somebody misses says who, by the name he had, and goes to and from the others', async () => {
+  const step = (from: string[], to: string[]) => ({ type: 'handoff', from, to })
+  const kill = { type: 'kill', targets: ['web'] }
+  const cases: [string[], string[], string[], string, string][] = [
+    [['Maya'], ['Dax', 'Nova'], ['c3'], 'Maya', 'Nova is no longer there.'],
+    [['Maya', 'Rafa'], ['Dax'], ['c0'], 'Rafa', 'Maya is no longer there.'],
+    [['Maya', 'Rafa'], ['Dax', 'Nova', 'web'], ['c0', 'c3'], 'Rafa', 'Maya, Nova are no longer there. Left out web: a terminal cannot take over work.']
+  ]
+  for (const [from, to, gone, left, note] of cases) {
+    // closed while "confirm?" is open, or while the question about the brief is
+    for (const early of [true, false]) {
+      withShells([], 2)
+      ipc.handle('pty:kill', () => {})
+      useApp.setState({ approving: { c2: true } })
+      await withBrief('close web when the work is handed on', [step(from, to), kill])
+      if (early) useApp.getState().removeNodes(gone)
+      const done = runCommand('confirm', 'typed')
+      await settled()
+      if (!early) useApp.getState().removeNodes(gone)
+      asked()[0]!.resolve(true)
+      await done
+      assert.deepEqual(typedTo(), ['c2'], JSON.stringify(lines()))
+      // the brief has the work of everyone who was there when it was written
+      assert.ok(lines().includes(`Handed ${early ? left : from.join(', ')} → Dax. ${note}`), JSON.stringify(lines()))
+      assert.equal(useVoice.getState().reply, `On it. ${note}`)
+    }
+  }
+})
+
+test('what a plan did not do is said in short, and a handoff to nobody is one', async () => {
+  const long = 'look at every file. '.repeat(75).trim()
+  withShells()
+  useApp.setState((s) => ({ settings: { ...s.settings, autoApprove: true } }))
+  await withBrief('close web when the work is handed on', [
+    { type: 'handoff', from: ['Rafa'], note: 'go on' }, { type: 'spawn', agent: 'claude', count: 1, prompt: long }, send('them', long), { type: 'kill', targets: ['web'] }
+  ])
+  const { steps } = useVoice.getState().pending!
+  assert.equal(steps[0], 'hand off Rafa → nobody with “go on”')
+  assert.ok(steps[1]!.includes(long) && steps[2]!.includes(long), 'the plan itself shows all of it')
+  await runCommand('confirm', 'typed')
+  const short = '“look at every file. look at every file. look at every file.…”'
+  assert.equal(lastLine(), `Not done after that: spawn 1 Claude Code, told ${short}, send ${short} → the new Claude Code, close 1 console · web`)
+  useApp.setState((s) => ({ settings: { ...s.settings, autoApprove: false } }))
+})
