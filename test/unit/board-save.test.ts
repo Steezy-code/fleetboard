@@ -318,12 +318,12 @@ test('a board opened after leaving one that failed has its own first warning', a
   assert.match(texts().at(-1) ?? '', /^Could not save the board/)
 })
 
-test('left anyway, but the other board is refused: the first one is saved again by itself', async () => {
+for (const step of ['store:projectId', 'store:loadProject']) test(`left anyway, but the other board is refused (${step}): the first one is saved again by itself`, async () => {
   await reset()
   edit()
   ipc.handle('store:saveProject', locked)
-  ipc.handle('store:loadProject', () => { throw new Error('saved by a newer version') })
-  const leaving = app().openProject('/tmp/q')
+  ipc.handle(step, () => { throw new Error('saved by a newer version') })
+  const leaving = app().openProject('/tmp/q').catch((e: Error) => assert.equal(e.message, 'saved by a newer version'))
   await settle()
   mock.timers.tick(1000)
   await settle()
@@ -360,8 +360,42 @@ test('pressed twice: one question, and the second press never reaches another bo
   assert.equal(app().project?.id, 'p')
 })
 
-test('a folder opened while the project is still being closed is not dropped without a word', async () => {
+test('a quit that waits behind that question goes with its yes: the board it would ask about is gone', async () => {
   for (const verb of ['Close', 'Leave'] as const) {
+    await reset()
+    ipc.handle('store:saveProject', locked)
+    const going = leaveBy[verb]()
+    await settle()
+    mock.timers.tick(1000)
+    await settle()
+    const quitting = savedBeforeLeaving('Quit')
+    await settle()
+    mock.timers.tick(1000)
+    await settle()
+    assert.deepEqual(app().confirms.map((c) => c.confirm), [`${verb} anyway`, 'Quit anyway'])
+    app().confirms[0]!.resolve(true)
+    await settle()
+    assert.deepEqual(app().confirms, [])
+    assert.equal(await quitting, true)
+    await going
+  }
+})
+
+test('opening the folder that is open reads nothing, and so loses nothing', async () => {
+  await reset()
+  ipc.calls.length = 0
+  // what is on disk is behind, and an engine goes on changing the board while it is read
+  ipc.handle('store:projectId', () => 'p')
+  ipc.handle('store:loadProject', () => (edit(), project))
+  edit()
+  await app().openProject('/tmp/p')
+  await settle()
+  assert.equal(nodes(app().project), 1)
+  assert.deepEqual(ipc.calls, [])
+})
+
+test('a folder opened while the project is still being closed is not dropped without a word', async () => {
+  for (const [verb, folder] of [['Close', '/tmp/r'], ['Leave', '/tmp/r'], ['Close', '/tmp/p']] as const) {
     await reset()
     let saved = () => {}
     ipc.handle('store:saveProject', () => new Promise<void>((r) => (saved = r)))
@@ -369,7 +403,7 @@ test('a folder opened while the project is still being closed is not dropped wit
     await settle()
     await app().closeProject()
     assert.deepEqual(texts(), [], 'closing it twice is one wish')
-    await app().openProject('/tmp/r')
+    await app().openProject(folder)
     assert.deepEqual(texts(), ['The project is still being closed. Try again in a moment.'])
     saved()
     ipc.handle('store:saveProject', () => {})

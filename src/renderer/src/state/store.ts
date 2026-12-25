@@ -425,6 +425,8 @@ async function saveOrAsk(verb: string): Promise<boolean> {
       scheduleSave(useApp.getState().project)
       return false
     }
+    // a quit that waits behind this question asks the same of the same board
+    useApp.getState().confirms.find((c) => c.confirm === 'Quit anyway')?.resolve(true)
     // the file may have come free while the question was up; the user has decided, so no more is said
     await Promise.race([saveOpenBoard(1), wait(1000)])
   }
@@ -514,12 +516,17 @@ export const useApp = create<AppState>((set, get) => {
     refreshAgents: async (force) => set({ agents: await request('agents:detect', force) }),
 
     openProject: async (path) => {
+      // it is open: what is on disk can be behind, and a change made while that is read would be lost
+      if (!leaving && get().project?.path === path) return
       // from a playbook or by voice as well as the home screen: an editor's unsaved work goes only if the user says so
       if (get().project && get().project!.path !== path && !(await mayDropUnsaved('Open another project'))) return
       // before main hears of the other folder: a "no" here leaves everything as it was
       const left = get().project
       if (!(await savedBeforeLeaving('Leave'))) return
-      const id = await request('store:projectId', path)
+      const id = await request('store:projectId', path).catch((e) => {
+        scheduleSave(get().project)
+        throw e
+      })
       // null means there is no board for this folder yet. A *refusal* means there is one and this
       // build must not touch it — opening a blank board over that id would be a board that can never
       // save, so stay where we are and say why.
