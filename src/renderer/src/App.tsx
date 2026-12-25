@@ -1,8 +1,8 @@
 import { TeamGuide } from './chrome/TeamGuide'
 import { useEffect, useRef } from 'react'
-import { savedBeforeLeaving, useApp } from './state/store'
+import { useApp } from './state/store'
 import { SCHEMA_VERSION, type Recovery } from '@shared/types'
-import { fb, on, invoke } from './lib/api'
+import { on, invoke } from './lib/api'
 import { wireConsoleEvents } from './engine/consoles'
 import { wirePanic } from './engine/panic'
 import { wireFleet } from './engine/fleet'
@@ -24,7 +24,7 @@ import { Boundary } from './ui/Boundary'
 import { useThemeSync } from './ui/theme'
 import { InboxTray } from './fleet/InboxTray'
 import { useInboxWatcher } from './fleet/inboxModel'
-import { mayDropUnsaved } from './lib/unsaved'
+import { wireQuit } from './lib/quit'
 import { markBoardRevealed, waveKey } from './lib/reveal'
 import { currentMotion, useMotionSync, useMotionReveal } from './ui/motion'
 import { useWorkspaceSwap } from './ui/workspaceSwap'
@@ -78,37 +78,7 @@ export function App() {
     wirePanic()
     wireFleet()
     startEngines()
-    /** Save the board now (the normal save is debounced), then quit. */
-    const saveThenQuit = async () => {
-      // a save that fails must not keep the app from quitting, nor lose the board without a word
-      if (await savedBeforeLeaving('Quit')) invoke('app:quit')
-    }
-    const offConfirm = on('app:confirmQuit', async (n: number) => {
-      // heard: main waits for the answer instead of asking natively (index.ts)
-      fb.send('app:quitAck')
-      if (!(await mayDropUnsaved('Quit'))) return
-      const ok = await useApp.getState().confirm({
-        title: `Quit with ${n} console${n === 1 ? '' : 's'} running?`,
-        body: 'Their processes stop. When you reopen, each console comes back in place and offers to resume its conversation.',
-        confirm: 'Quit',
-        danger: true
-      })
-      if (ok) await saveThenQuit()
-    })
-    // Closing with nothing running asks nothing, but the board still has to be written: the debounced
-    // save may be mid-wait. The ack goes first, so the main process knows this page is alive and does
-    // not close the window out from under the save.
-    const offSaveAndQuit = on('app:saveAndQuit', async () => {
-      fb.send('app:quitAck')
-      // unsaved edits in an editor: asked first, and "no" leaves the window open (nothing quits
-      // until this page says app:quit)
-      if (!(await mayDropUnsaved('Quit'))) return
-      void saveThenQuit()
-    })
-    return () => {
-      offConfirm()
-      offSaveAndQuit()
-    }
+    return wireQuit()
   }, [])
 
   // a state file that could not be read was set aside and restored from a snapshot: say so

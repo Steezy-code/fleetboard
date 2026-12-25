@@ -384,9 +384,10 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
   // These are repos found by walking the user's folders, not ones they opened, so nothing they name is
   // run: through run.ts (no fsmonitor, no signature program), hooks pointed at an empty folder (husky
   // and the like set a hooks path in the repo's own config), and a repo whose config names any other
-  // program for git to run is left alone below.
+  // program for git to run is left alone below. Nor does git fetch by itself what a partial clone lacks, as it would
+  // for a status: only the fetch the user asked for uses the network, and that one may need such an object.
   const g = (args: string[], timeout?: number) =>
-    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS })
+    git(cwd, args, { timeout: timeout ?? CMD_TIMEOUT, maxBuffer: 16 * 1024 * 1024, gitOpts: NO_HOOKS, env: args[0] === 'fetch' ? {} : { GIT_NO_LAZY_FETCH: '1' } })
   const r: SweepRepo = {
     name: c.name,
     path: toRendererPath(c.path),
@@ -432,15 +433,17 @@ async function inspect(c: SweepCandidate, opts: { fetch: boolean; gh: string | n
       r.slug = parseSlug(r.remoteUrl)
     }
     if (opts.fetch && remote) {
-      const f = await g(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote], FETCH_TIMEOUT)
+      const f = await g(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', remote], FETCH_TIMEOUT)
       if (f.code === 0) r.fetched = true
       else r.fetchError = firstLine(f.stderr) || 'fetch failed'
     }
 
+    // git would run in each submodule too, whose own config was not read: a filter named there ran. So uncommitted
+    // work in a submodule is no change of this repository's here; another commit checked out in it still is.
     const [head, up, status, stash, last, branches, originHead] = await Promise.all([
       g(['symbolic-ref', '--short', '-q', 'HEAD']),
       g(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']),
-      g(['status', '--porcelain=v1', '-z', '--untracked-files=normal']),
+      g(['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=dirty']),
       g(['stash', 'list', '--format=%gd']),
       g(['log', '-1', '--format=%s%x1f%cr%x1f%an%x1f%ct']),
       g(['for-each-ref', '--format=%(refname:short)%1f%(committerdate:unix)', 'refs/heads']),

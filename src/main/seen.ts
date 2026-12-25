@@ -26,7 +26,12 @@ export function tellSeen(win: BrowserWindow, emit: (channel: string, ...args: un
     asleep = true
     tell()
   })
-  powerMonitor.on('resume', awake)
+  powerMonitor.on('resume', () => {
+    // told again also when a focus came first: the page starts over with it, and what it counted since then may be
+    // the end of the sleep
+    told = false
+    awake()
+  })
   // 'resume' does not always follow, and these say as much: somebody is there
   win.on('restore', awake)
   win.on('show', awake)

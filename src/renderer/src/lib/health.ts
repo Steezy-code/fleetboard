@@ -29,14 +29,18 @@ type Sample = { start: number; ms: number }
 /**
  * Half of the window went to frames this slow or slower; 0 when the long ones do not fill half of it. By
  * time and not by count: four seconds frozen are one frame, and the good second after them is sixty.
- * Never on the word of the slowest one alone: a single freeze is not a slow app.
+ * Never on the word of the slowest one alone, so the others have to fill a second of it: a single freeze is not
+ * a slow app, nor is one with a slow frame after it.
  */
 export function frameMs(long: Sample[], now: number): number {
   let filled = 0
+  let others = 0
   for (const [i, f] of long.toSorted((a, b) => b.ms - a.ms).entries()) {
     // of one that began before the window, only the part inside it
-    filled += Math.min(f.ms, f.start + f.ms - (now - WINDOW_MS))
-    if (i > 0 && filled >= WINDOW_MS / 2) return f.ms
+    const inside = Math.min(f.ms, f.start + f.ms - (now - WINDOW_MS))
+    filled += inside
+    if (i > 0) others += inside
+    if (filled >= WINDOW_MS / 2 && others >= 1000) return f.ms
   }
   return 0
 }

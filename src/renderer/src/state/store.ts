@@ -370,7 +370,7 @@ async function saveNow(p: Project, retry = 0) {
  * Save the open board until what is on disk is what is on screen: consoles and engines go on changing
  * it while main writes. Null once it is, else why not. Not for ever, on a board that never settles.
  */
-async function saveOpenBoard(rounds = 5): Promise<string | null> {
+async function saveOpenBoard(rounds = 5): Promise<null | 'changing' | { error: string }> {
   for (let i = 0; i < rounds; i++) {
     const p = useApp.getState().project
     if (!p) return null
@@ -378,11 +378,11 @@ async function saveOpenBoard(rounds = 5): Promise<string | null> {
     try {
       await saveBoard(p)
     } catch (e) {
-      return errorText(e)
+      return { error: errorText(e) }
     }
     if (useApp.getState().project === p) return null
   }
-  return 'It keeps changing while it is being saved'
+  return 'changing'
 }
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
 
@@ -395,7 +395,11 @@ let leaving = false
 export async function savedBeforeLeaving(verb: 'Quit' | 'Close' | 'Leave'): Promise<boolean> {
   // quitting neither waits for the others nor holds them up
   if (verb === 'Quit') return saveOrAsk(verb)
-  if (leaving) return false
+  if (leaving) {
+    // a second Close is the same wish, but another folder is a new one
+    if (verb === 'Leave') useApp.getState().toast('The project is still being closed. Try again in a moment.', 'warn')
+    return false
+  }
   leaving = true
   try {
     return await saveOrAsk(verb)
@@ -411,8 +415,9 @@ async function saveOrAsk(verb: string): Promise<boolean> {
   }
   if (failed !== null) {
     const anyway = await useApp.getState().confirm({
-      title: 'The board could not be saved',
-      body: `${failed.replace(/\.$/, '')}. ${verb} anyway? Changes since the last save are lost.`,
+      ...(failed === 'changing'
+        ? { title: 'The board is still changing', body: `${verb} anyway? The newest change may not be saved.` }
+        : { title: 'The board could not be saved', body: `${failed.error.replace(/\.$/, '')}. ${verb} anyway? Changes since the last save are lost.` }),
       confirm: `${verb} anyway`,
       danger: true
     })
