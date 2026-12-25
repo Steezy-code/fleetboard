@@ -500,6 +500,7 @@ test('routes of Oracle’s that come up beside a plan that waits: a yes may be f
     ['close it', [false, true, [], undefined]],
     // a number is for the routes only
     ['the second one', [false, false, [], 'memory']],
+    ['the first one, please', [false, false, [], 'loops']],
     ['Option 1.', [false, false, [], 'loops']]
   ]
   for (const [word, is] of words) {

@@ -333,7 +333,7 @@ function meansStep(t: string, to: Tried['to']): boolean {
 }
 
 /** A yes to a card, which names none of its routes. */
-export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one|the first one please)( please)?$/
+export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one)( please)?$/
 
 /** Spoken / typed follow-up while a card is up: an option index, 'dismiss', 'step' (the button of a summary, which no word clicks), or null (a new request). */
 export function pickHelmOption(light: string): number | 'dismiss' | 'step' | null {
