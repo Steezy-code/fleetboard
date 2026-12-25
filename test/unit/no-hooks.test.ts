@@ -70,7 +70,7 @@ test('from a console’s own worktree to its work merged and the worktree gone, 
   assert.equal((await git(w.cwd, ['commit', '-m', 'work'])).code, 0)
   assert.deepEqual(ran(), [], 'committing in it')
   const p = await previewSolo(d, 'proj', w.cwd)
-  await mergeSolo(d, 'proj', w.cwd, p.head, p.into)
+  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into)
   assert.deepEqual([fs.existsSync(path.join(d, 'b')), ran()], [true, []], 'merging it')
   assert.equal(await sweepSolo(d, 'proj', () => []), 1)
   assert.deepEqual(ran(), [], 'clearing it away')
@@ -206,7 +206,7 @@ test('nor does git when it cleans up after a merge, in a process of its own that
   }
   loose()
   const p = await previewSolo(d, 'proj', w.cwd)
-  await mergeSolo(d, 'proj', w.cwd, p.head, p.into)
+  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into)
   assert.deepEqual([fs.existsSync(path.join(d, '.gitshared')), ran()], [true, []])
   // the same merge, made by the user
   g(d, 'reset', '-q', '--hard', 'HEAD~1')

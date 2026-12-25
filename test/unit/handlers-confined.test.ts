@@ -68,6 +68,7 @@ const EXEMPT: Record<string, string> = {
   'sessions:search query': 'the words to look for in the conversations listSessions() found; never part of a path',
   'sessions:context profileId': 'only compared with the ids of the sign-ins the app has; the folder is the one the match names',
   'solo:sweep inUse': 'only compared with the folders of this project’s own worktrees, to leave those alone; none is opened',
+  'fleet:openPr into': 'the branch the user was shown, only compared with the one the checkout is on',
   'solo:merge into': 'the branch the user was shown, only compared with the one the checkout is on',
   'solo:pr into': 'the branch the user was shown, only compared with the one the checkout is on',
   'solo:pr title': 'the text of the pull request, given to gh after --title',

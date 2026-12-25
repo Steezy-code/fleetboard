@@ -4,11 +4,11 @@ import crypto from 'node:crypto'
 import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { containedIn, createWorktree, ignoredInTheWay, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { endUpload, ghEnv, git as runGit, run, uploadLfs } from './run'
+import { endUpload, git as runGit, uploadLfs } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -121,8 +121,8 @@ async function removeOne(projectPath: string, dir: string, inUse: () => string[]
 
 // ---------------------------------------------------------------- finishing one: merge it here, or open a pull request
 
-/** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. */
-async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; branch: string }> {
+/** The worktree a console's folder is in, and the branch it is on. Only ever one of this project's solo worktrees. With `shown`, only if it is still on that branch. */
+async function soloOf(projectId: string, cwd: string, shown?: string): Promise<{ dir: string; branch: string }> {
   const dir = madeHere(projectId, path.relative(path.join(treesDir, projectId), cwd).split(path.sep)[0] ?? '')
   const on = dir ? await git(dir, ['branch', '--show-current']) : null
   const branch = on?.stdout.trim() ?? ''
@@ -130,6 +130,7 @@ async function soloOf(projectId: string, cwd: string): Promise<{ dir: string; br
   // on a team's branch it is a team's worktree (removeOne); on any other, one whose agent changed branches
   if (!dir || branch.startsWith('fleet/')) throw new Error('That console has no worktree of its own.')
   if (!branch) throw new Error('The worktree is not on a branch (detached HEAD). Put its work on a branch first.')
+  if (shown !== undefined && branch !== shown) throw new Error(`The worktree is on ${branch} now, not ${shown}. Look again, then retry.`)
   return { dir, branch }
 }
 
@@ -138,34 +139,23 @@ async function seen(dir: string, branch: string, head: string) {
   if (!/^[0-9a-f]{40,64}$/.test(head) || !(await containedIn(dir, head, `refs/heads/${branch}`))) throw new Error('The branch changed since you looked at it. Look again, then retry.')
 }
 
-/** The branch the user's checkout is on, if it is still the one they were shown. */
-async function intoBranch(projectPath: string, shown: string): Promise<string> {
-  const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim()
-  if (!into) throw new Error('Your checkout is not on a branch (detached HEAD). Check out the branch this is for first.')
-  if (into !== shown) throw new Error(`Your checkout is on ${into} now, not ${shown}. Look again, then retry.`)
-  return into
-}
-
-/** The address of the pull request a branch already has, from what `gh pr create` says when it refuses to open a second. */
-export const existingPr = (err: string) => (/already exists/i.test(err) ? /https?:\/\/\S+/.exec(err)?.[0] : undefined)
-
 export async function previewSolo(projectPath: string, projectId: string, cwd: string): Promise<SoloPreview> {
   const { dir, branch } = await soloOf(projectId, cwd)
-  const head = (await git(dir, ['rev-parse', `refs/heads/${branch}`])).stdout.trim()
-  const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).stdout.trim()
-  const log = await git(projectPath, ['log', '--format=%s', `HEAD..${head}`])
-  return {
-    branch,
-    head,
-    into,
-    commits: log.stdout.split('\n').filter(Boolean),
-    diff: await shownDiff(projectPath, `HEAD...${head}`)
-  }
+  const [head = '', ...parents] = (await git(dir, ['log', '-1', '--format=%H %P', `refs/heads/${branch}`])).stdout.trim().split(' ')
+  const mine = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
+  const [into, log, diff, push] = await Promise.all([
+    git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD']),
+    git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
+    shownDiff(projectPath, `${mine}...${head}`),
+    // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
+    beforePush(dir, mine, head)
+  ])
+  return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
 }
 
 /** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). */
-export async function mergeSolo(projectPath: string, projectId: string, cwd: string, head: string, shown: string): Promise<{ into: string }> {
-  const { dir, branch } = await soloOf(projectId, cwd)
+export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string): Promise<{ into: string }> {
+  const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
   const into = await intoBranch(projectPath, shown)
   const busy = await unfinishedOperation(projectPath)
@@ -190,20 +180,15 @@ export async function notMerged(projectPath: string, err: string): Promise<strin
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */
-export async function prSolo(projectPath: string, projectId: string, cwd: string, head: string, shown: string, title: string, body: string, say: (message: string) => void): Promise<{ url: string }> {
-  const { dir, branch } = await soloOf(projectId, cwd)
+export async function prSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, title: string, body: string, say: (message: string) => void): Promise<{ url: string }> {
+  const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
   const into = await intoBranch(projectPath, shown)
   const held = await uploadLfs(dir, head, say)
   if (held) throw new Error(held)
-  const push = await git(dir, ['push', 'origin', `${head}:refs/heads/${branch}`])
-  if (!push.ok) throw new Error(`Push failed: ${push.err}`)
-  const r = await run('gh', ['pr', 'create', '--draft', '--base', into, '--head', branch, '--title', title, '--body', body], { cwd: dir, env: await ghEnv(), timeout: 60_000 })
-  const had = r.code !== 0 && existingPr(r.stderr)
-  if (had) return { url: had }
-  if (r.code !== 0) throw new Error(`The branch was pushed, but the pull request was not opened: ${r.stderr.trim().slice(0, 400)}`)
-  const out = r.stdout.trim()
-  return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
+  const r = await openDraft(dir, head, branch, into, title, body)
+  if ('error' in r) throw new Error(r.error)
+  return r
 }
 
 export function register({ ipc, ptys, emit }: MainContext) {
@@ -216,8 +201,8 @@ export function register({ ipc, ptys, emit }: MainContext) {
   ipc.handle('solo:create', (_e, projectPath: string, projectId: string, name: string) => createSolo(folder(projectPath, 'solo:create'), projectId, name))
   ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, () => [...inUse, ...ptys.folders()]))
   ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
-  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), head, into))
-  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), head, into, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
+  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), branch, head, into))
+  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), branch, head, into, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
   ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => {
     const project = folder(projectPath, 'solo:remove')
     const { dir } = await soloOf(projectId, folder(cwd, 'solo:remove'))

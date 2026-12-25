@@ -2,7 +2,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import type { PtySpawnRequest } from '@shared/types'
+import type { PtySpawnRequest, PushPreview } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
 import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
@@ -738,6 +738,48 @@ export async function shownDiff(cwd: string, range: string): Promise<string> {
   // one too large to read whole fails as well, and what came of it is shown. The backslash is how git marks its own remarks
   // in a diff, which are no line of a file
   return d.ok && d.out.length <= SHOWN ? d.out : `${d.out.slice(0, SHOWN)}\n\\ The changes go on after this. The rest is not shown here.`
+}
+
+/** An address without its user name and password. Those are before the first slash: an @ after it is a part of the path, and cut there it would read as another server. */
+export const bareAddress = (url: string) => url.replace(/([a-z][\w+.-]*:\/\/)[^/\\?#]*@/gi, '$1').replace(/^[^/\\:]*@(?=[^/\\]*:)/, '')
+
+/**
+ * What a push of `head` does that its diff does not say: where it goes, and how many commits go up with it that are not in
+ * the diff, as `from`, which that is measured against, has them too.
+ *
+ * ponytail: what origin has is what git last saw there. One that was pushed from elsewhere since is counted, and a ref that
+ * an agent wrote under refs/remotes/origin hides some. To know, the server would have to be asked each time.
+ */
+export async function beforePush(cwd: string, from: string, head: string): Promise<PushPreview> {
+  const [urls, bases] = await Promise.all([git(cwd, ['remote', 'get-url', '--push', '--all', 'origin']), git(cwd, ['merge-base', '--all', from, head])])
+  if (!urls.ok) return { to: [], own: 0 }
+  const shared = bases.out.split('\n').filter(Boolean)
+  const own = shared.length ? await git(cwd, ['rev-list', '--count', ...shared, '--not', '--remotes=origin']) : { ok: true, out: '0', err: '' }
+  if (!own.ok) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
+  return { to: urls.out.split('\n').map(bareAddress), own: Number(own.out) }
+}
+
+/** The branch the user's checkout is on. With `shown`, only if it is still the one they were shown. */
+export async function intoBranch(projectPath: string, shown?: string): Promise<string> {
+  const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).out
+  if (!into) throw new Error('Your checkout is not on a branch (detached HEAD). Check out the branch this is for first.')
+  if (shown !== undefined && into !== shown) throw new Error(`Your checkout is on ${into} now, not ${shown}. Look again, then retry.`)
+  return into
+}
+
+/** The address of the pull request a branch already has, from what `gh pr create` says when it refuses to open a second. */
+export const existingPr = (err: string) => (/already exists/i.test(err) ? /https?:\/\/\S+/.exec(err)?.[0] : undefined)
+
+/** Push `head` to origin as `branch` and open a draft pull request into `into`. One the branch already has gets the new commits. */
+export async function openDraft(cwd: string, head: string, branch: string, into: string, title: string, body: string): Promise<{ url: string } | { error: string }> {
+  const push = await git(cwd, ['push', 'origin', `${head}:refs/heads/${branch}`])
+  if (!push.ok) return { error: `Push failed: ${push.err.slice(0, 400)}` }
+  const r = await run('gh', ['pr', 'create', '--draft', '--base', into, '--head', branch, '--title', title, '--body', body], { cwd, env: await ghEnv(), timeout: 60_000 })
+  const had = r.code !== 0 && existingPr(r.stderr)
+  if (had) return { url: had }
+  if (r.code !== 0) return { error: `The branch was pushed, but the pull request was not opened: ${r.stderr.trim().slice(0, 400)}` }
+  const out = r.stdout.trim()
+  return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
 
 /**
@@ -1578,48 +1620,55 @@ export async function register(c: MainContext) {
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
-  /** Push the team's branch and open a draft PR whose description is the lead's summary. */
+  /** What the user reads before they press "Open draft PR". */
+  ipc.handle('fleet:beforePr', async (_e, projectId: string) => {
+    const s = states.get(projectId)
+    const lead = s?.ready ? s.members[s.ready.leadId] : undefined
+    if (!s || !lead?.branch) throw new Error('Nothing to open a PR for.')
+    const head = s.ready!.head ?? 'HEAD'
+    const into = await intoBranch(s.projectPath)
+    const push = await beforePush(lead.cwd, lead.base ?? `${head}~1`, head)
+    if (!push.to.length) throw new Error('This repository has no origin to push to.')
+    return { into, ...push }
+  })
+  /** Push the team's branch and open a draft PR whose description is the lead's summary: the card and the branch the user was asked about. */
   const opening = new Set<string>()
-  ipc.handle('fleet:openPr', async (_e, projectId: string) => {
+  ipc.handle('fleet:openPr', async (_e, projectId: string, head: string | undefined, into: string) => {
     // an upload can take long, and the button can be pressed again meanwhile
     if (opening.has(projectId)) return { ok: false, error: "The pull request for this team's work is already being opened. Nothing was pushed a second time." }
     opening.add(projectId)
     try {
-      return await openPr(projectId)
+      return await openPr(projectId, head, into)
     } finally {
       opening.delete(projectId)
     }
   })
-  const openPr = async (projectId: string) => {
+  const openPr = async (projectId: string, head: string | undefined, shown: string) => {
     const s = states.get(projectId)
     const ready = s?.ready
     const lead = ready ? s.members[ready.leadId] : undefined
     if (!ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
-    // the branch the user is on now, not after the upload. Not waited for here, so that a Discard finds the upload to end
-    const on = git(s.projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    // as Merge does: the card the user confirmed, and not one that took its place while they were asked
+    if (head !== ready.head) return { ok: false, error: 'The Ready card changed since you looked at it. Check it again, then open the pull request.' }
+    const gone = () => s.ready !== ready || lead.status === 'closed' || closing.has(lead.id) || merging.has(projectId)
+    const meanwhile = { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
+    const into = await intoBranch(s.projectPath, shown).catch((e: Error) => e)
+    if (into instanceof Error) return { ok: false, error: into.message }
     // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const head = ready.head ?? 'HEAD'
-    const held = await uploadLfs(lead.cwd, head, (message) => trouble(s, message, 'info'))
-    const base = (await on).out || 'main'
-    if (s.ready !== ready || lead.status === 'closed' || merging.has(projectId))
-      return { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
+    const at = ready.head ?? 'HEAD'
+    // right before the upload too: a Discard that came earlier has found none to end
+    if (gone()) return meanwhile
+    const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'))
+    if (gone()) return meanwhile
     if (held) return { ok: false, error: held }
-    const push = await git(lead.cwd, ['push', '-u', 'origin', `${head}:refs/heads/${lead.branch}`])
-    if (!push.ok) return { ok: false, error: `Push failed: ${push.err.slice(0, 400)}` }
     const summary = ready.summary.trim()
     const title = ((summary.split('\n')[0] ?? '').replace(/^[-*#\s]+/, '').slice(0, 72) || lead.task?.slice(0, 72) || lead.branch).replace(/\.$/, '')
     const body = `${summary}\n\n---\nGoal: ${lead.task ?? ''}\n\nBuilt by a Fleetboard team (${lead.name} and ${Object.values(s.members).filter((x) => x.leadId === lead.id).length} helpers). ${ready.commits} commits, ${ready.files.length} files.`
-    const r = await run('gh', ['pr', 'create', '--draft', '--base', base, '--head', lead.branch, '--title', title, '--body', body], {
-      cwd: lead.cwd,
-      env: await ghEnv(),
-      timeout: 60_000
-    })
-    if (r.code !== 0) return { ok: false, error: `gh pr create failed: ${r.stderr.trim().slice(0, 400)}` }
-    const out = r.stdout.trim()
-    const url = out.split('\n').find((l) => l.startsWith('http')) ?? out
-    ready.prUrl = url
+    const r = await openDraft(lead.cwd, at, lead.branch, into, title, body)
+    if ('error' in r) return { ok: false, error: r.error }
+    ready.prUrl = r.url
     changed(s)
-    return { ok: true, url }
+    return { ok: true, url: r.url }
   }
   /** Close the team. A pushed branch (PR) is kept; an empty report-only branch is deleted. */
   ipc.handle('fleet:done', async (_e, projectId: string) => {
@@ -1812,7 +1861,11 @@ export async function commitsSinceReady(s: FleetState, lead: FleetMember): Promi
   return r.ok ? Number(r.out) || 0 : 1
 }
 
+/** Leads whose team is closed or being closed: its card stays until the last console has ended, but nothing is pushed for it (openPr). */
+const closing = new Set<string>()
+
 async function dismissTeam(s: FleetState, lead: FleetMember, branch: 'merged' | 'force' | 'keep') {
+  closing.add(lead.id)
   verifications.get(s.projectId)?.abort()
   verifications.delete(s.projectId)
   // its worktree is about to go: a check still running in it has nothing left to check

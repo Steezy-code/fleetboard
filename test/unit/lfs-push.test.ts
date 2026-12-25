@@ -135,7 +135,7 @@ async function solo(id: string, head = lfs) {
   declareProject(r.d)
   const w = await createSolo(r.d, id, 'Maya')
   g(w.cwd, 'reset', '-q', '--hard', head)
-  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, head, 'main', 'title', 'body').then(() => '', (e: Error) => e.message)
+  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, w.branch, head, 'main', 'title', 'body').then(() => '', (e: Error) => e.message)
   return { ...r, head, cwd: w.cwd, branch: w.branch, push }
 }
 async function team(id: string) {
@@ -148,7 +148,7 @@ async function team(id: string) {
   s.ready = { leadId: id, branch, head: lfs, files: [], commits: 1, summary: 'work', at: 0 }
   fs.mkdirSync(path.dirname(fleet.stateFileFor(id)), { recursive: true })
   fs.writeFileSync(fleet.stateFileFor(id), JSON.stringify(s))
-  const push = async (): Promise<string> => (await ipcMain.invoke('fleet:openPr', id)).error ?? ''
+  const push = async (): Promise<string> => (await ipcMain.invoke('fleet:openPr', id, lfs, 'main')).error ?? ''
   return { ...r, id, head: lfs, cwd, branch, push }
 }
 const { declareProject } = await import('../../src/main/roots')
@@ -244,7 +244,7 @@ for (const how of ['discard', 'merge'])
     else assert.equal(await ipcMain.invoke('fleet:discard', at.id), true)
     assert.equal(fs.existsSync(at.cwd), false, whats(/^warn/).join())
     assert.throws(() => process.kill(pid(), 0), { code: 'ESRCH' })
-    assert.equal(await press, how === 'merge' ? MEANWHILE : 'Nothing was pushed: the folder of this work is being removed, so the upload of its Git LFS files was stopped.')
+    assert.equal(await press, MEANWHILE)
     assert.deepEqual([whats(/git push|^gh|^warn/), g(at.remote, 'branch', '--list', at.branch)], [[], ''])
     assert.equal(fleet.fleetState(at.id)!.ready, null)
   })

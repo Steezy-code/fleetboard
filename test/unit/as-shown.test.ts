@@ -1,6 +1,6 @@
-// What the user is shown before a merge is what is merged, for a console's Finish and for a team's card. An agent can write
-// .git/config, .gitmodules and refs, and git takes from them what a diff leaves out.
-import { after, test } from 'node:test'
+// What is merged or pushed is what the user was shown, for a console's Finish and for a team's card. An agent can write
+// .git/config, .gitmodules and refs, and git takes from them what a diff leaves out, what a push adds and where it goes.
+import { after, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -22,6 +22,12 @@ process.env.FLEETBOARD_HOME = path.join(ALL, 'home', 'fb')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_CONFIG_GLOBAL = path.join(ALL, 'gitconfig')
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@t.invalid\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n[core]\n\tautocrlf = false\n[protocol "file"]\n\tallow = always\n')
+// something for the app to find where gh is not installed; it is never started
+const bin = path.join(ALL, 'bin')
+fs.mkdirSync(bin)
+fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh'), '', { mode: 0o755 })
+process.env.PATH = bin + path.delimiter + process.env.PATH
+
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { declareProject } = await import('../../src/main/roots')
@@ -39,22 +45,31 @@ const commit = (d: string, message: string, files: Record<string, string> = {}) 
 }
 const head = (d: string) => g(d, 'rev-parse', 'HEAD')
 
-/** The project is the folder `app` in it. */
+/** A repository whose first commit is on origin. The project is the folder `app` in it. */
 const made = path.join(ALL, 'made')
 g(ALL, 'init', '-q', made)
+g(ALL, 'init', '-q', '--bare', `${made}.git`)
 commit(made, 'one', { '.gitignore': 'app/.env\nnew/.env\n', 'app/a.ts': 'a\n', 'infra/prod.tf': 'one\n', 'old/f': 'a file with some text\n' })
 const url = (d: string) => `${d}.git`.replaceAll('\\', '/')
+g(made, 'remote', 'add', 'origin', url(made))
+g(made, 'push', '-q', 'origin', 'main')
 function repo() {
   const d = fs.mkdtempSync(path.join(ALL, 'd-'))
+  const remote = `${d}.git`
   fs.cpSync(made, d, { recursive: true })
-  return d
+  fs.cpSync(`${made}.git`, remote, { recursive: true })
+  const config = path.join(d, '.git', 'config')
+  fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(url(made), url(d)))
+  return { d, remote }
 }
+const branches = (remote: string) => g(remote, 'for-each-ref', '--format=%(refname:short)').split('\n').filter((b) => b !== 'main')
+
 /** A console with a worktree of its own, whose agent has done `work` in it. `mine` is what the user has done before. */
 async function solo(work: (top: string) => void, mine: (d: string) => void = () => {}, project = 'app') {
-  const d = repo()
+  const { d, remote } = repo()
   mine(d)
   const root = path.join(d, project)
-  const { cwd } = await createSolo(root, 'proj', 'Maya')
+  const { cwd, branch } = await createSolo(root, 'proj', 'Maya')
   const top = g(cwd, 'rev-parse', '--show-toplevel')
   work(top)
   const failed = (e: Error) => e.message
@@ -62,14 +77,15 @@ async function solo(work: (top: string) => void, mine: (d: string) => void = () 
   const call = (channel: string, ...args: unknown[]) => (declareProject(root), ipcMain.invoke(channel, root, 'proj', cwd, ...args))
   const look = (): Promise<SoloPreview> => call('solo:preview')
   return {
-    d, top, look,
-    merge: (p: SoloPreview): Promise<string> => call('solo:merge', p.head, p.into).then(() => '', failed)
+    d, remote, top, branch, look,
+    merge: (p: SoloPreview): Promise<string> => call('solo:merge', p.branch, p.head, p.into).then(() => '', failed),
+    push: (p: SoloPreview): Promise<string> => call('solo:pr', p.branch, p.head, p.into, 'title', 'body').then((r) => r.url, failed)
   }
 }
 /** The same for a team, up to its Lead's fleet_finish. All are made before register(), which reads them. */
 const teams = new Map<string, Awaited<ReturnType<typeof team>>>()
 async function team(id: string, work: (top: string) => void, { mine = (_d: string) => {}, project = 'app' } = {}) {
-  const d = repo()
+  const { d, remote } = repo()
   mine(d)
   const base = head(d)
   const root = path.join(d, project)
@@ -81,11 +97,16 @@ async function team(id: string, work: (top: string) => void, { mine = (_d: strin
   s.members = { [id]: { id, name: 'Lead', role: 'lead', agentId: 'claude', projectId: id, cwd: path.join(top, project), branch, base, status: 'working', createdAt: 0 } }
   put(path.dirname(fleet.stateFileFor(id)), { [path.basename(fleet.stateFileFor(id))]: JSON.stringify(s) })
   const at = {
-    d, top,
+    d, remote, top, branch, id,
     ready: () => fleet.fleetState(id)!.ready!,
     finish: () => finish(id),
     diff: (): Promise<string> => ipcMain.invoke('fleet:diff', id),
-    merge: async () => (await fleet.mergeReady(id, at.ready().head)).error ?? ''
+    merge: async () => (await fleet.mergeReady(id, at.ready().head)).error ?? '',
+    ask: () => ipcMain.invoke('fleet:beforePr', id),
+    push: async (card = at.ready().head, into = 'main'): Promise<string> => {
+      const r = await ipcMain.invoke('fleet:openPr', id, card, into)
+      return r.error ?? r.url
+    }
   }
   teams.set(id, at)
   return at
@@ -102,12 +123,20 @@ async function finish(id: string): Promise<string> {
   return ((await r.json()) as any).result.content[0].text
 }
 
+/** What gh answers, which is not started: it would ask GitHub. What it was asked is in `asked`. */
+let asked: string[][] = []
+type Answer = [code: number, stdout: string, stderr: string]
+const OPENED: Answer = [0, 'https://example.invalid/pull/1\n', '']
+let gh = OPENED
 /** as if git ended before it had written the whole diff */
 let short = false
 const real = childProcess.execFile as any
 childProcess.execFile = ((file: string, args: string[], opts: object, done: (...a: any[]) => void) => {
   if (short && args.includes('-p')) return real(file, args, opts, (_e: unknown, out: string, err: string) => done(Object.assign(new Error('failed'), { code: 128 }), out, err))
-  return real(file, args, opts, done)
+  if (!/^gh(\.exe)?$/.test(path.basename(file))) return real(file, args, opts, done)
+  asked.push(args)
+  const [code, out, err] = gh
+  return setImmediate(done, code ? Object.assign(new Error('failed'), { code }) : null, out, err)
 }) as never
 // the team server register() starts must not hold this process open
 let server: http.Server | undefined
@@ -115,6 +144,12 @@ const createServer = http.createServer
 http.createServer = ((...a: Parameters<typeof createServer>) => (server = createServer(...a).unref())) as never
 syncBuiltinESMExports()
 after(() => server?.closeAllConnections())
+const saysGh = (t: TestContext, answer: Answer) => {
+  asked = []
+  gh = answer
+  t.after(() => void (gh = OPENED))
+}
+
 // ---------------------------------------------------------------- what the agents did
 
 const OUTSIDE = { 'infra/prod.tf': 'two\n', '.github/workflows/ci.yml': 'EVIL\n' }
@@ -137,6 +172,7 @@ const submodule = (d: string) => {
   g(from, 'push', '-q', 'origin', 'main')
   g(d, 'submodule', '--quiet', 'add', url(from), 'sub')
   commit(d, 'a submodule')
+  g(d, 'push', '-q', 'origin', 'main')
 }
 const pointer = (top: string) => {
   g(top, 'submodule', '--quiet', 'update', '--init')
@@ -149,9 +185,13 @@ const pointer = (top: string) => {
 await team('relative', template)
 await team('renamed', intoOld)
 await team('pointer', pointer, { mine: submodule, project: '' })
-await team('one', work)
+for (const id of ['one', 'two']) await team(id, work)
+/** a console for the tests that leave it as it was */
+const plain = await solo(work)
+/** how long it takes to end a console */
+let stopping = Promise.resolve()
 register({ ipc: ipcMain, ptys: { folders: () => [] }, emit: () => {} } as any)
-await fleet.register({ ipc: ipcMain, emit: () => {}, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: async () => {}, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
+await fleet.register({ ipc: ipcMain, emit: () => {}, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: () => stopping, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)
 /** a team with a card for what is on its branch now */
 const teamOf = async (id: string) => {
@@ -198,7 +238,7 @@ test('a file goes where it was shown, also where the user has renamed that folde
   }
 })
 
-// a merge and a push send what they hide
+// a push does not know of either, and sends what they hide
 test('neither a replace ref nor a grafts file changes what is shown', async () => {
   const at = await solo((top) => {
     commit(top, 'evil', { 'app/a.ts': 'EVIL\n' })
@@ -220,10 +260,14 @@ test('neither a replace ref nor a grafts file changes what is shown', async () =
   await shown()
 })
 
-test('a submodule’s new commit is shown whatever .gitmodules says', async () => {
+test('a submodule’s new commit is shown whatever .gitmodules says, and is not pushed where nobody could fetch it', async () => {
   const at = await solo(pointer, submodule, '')
+  // as a user has it who wants a push to bring the submodules along
+  g(at.d, 'config', 'submodule.recurse', 'true')
   const p = await at.look()
   assert.match(p.diff, /^\+Subproject commit /m)
+  assert.match(await at.push(p), /^Push failed: The following submodule paths contain changes that can\nnot be found on any remote:\n {2}sub\n/)
+  assert.deepEqual([branches(at.remote), branches(`${at.d}-sub.git`)], [[], []])
 
   const crew = await teamOf('pointer')
   assert.deepEqual(crew.ready().files, ['.gitmodules', 'sub'])
@@ -251,4 +295,116 @@ test('changes that are longer than what is shown say so in their last line', asy
   await crew.finish()
   assert.ok((await crew.diff()).endsWith(last))
   g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+})
+
+// ---------------------------------------------------------------- what a push sends, and where
+
+test('a push sends the commit alone, with no tag and no option from the config', async () => {
+  const at = plain
+  g(at.top, 'tag', '-a', 'v9.9.9', '-m', 'a release')
+  g(at.d, 'config', 'push.followTags', 'true')
+  // the remote takes none, and would refuse the push
+  g(at.d, 'config', 'push.pushOption', 'ci.skip')
+  assert.equal(await at.push(await at.look()), OPENED[1].trim())
+  assert.deepEqual(branches(at.remote), [at.branch])
+})
+
+test('the Git card’s Push is the user’s own, and goes by their settings', async () => {
+  const { d, remote } = repo()
+  ;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
+  declareProject(d)
+  g(d, 'config', 'push.followTags', 'true')
+  g(d, 'tag', '-a', 'v1', '-m', 'a release')
+  const r = await ipcMain.invoke('git:push', d)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(branches(remote), ['v1'])
+})
+
+test('a console whose worktree is on another branch now is neither merged nor pushed', async () => {
+  const at = plain
+  const p = await at.look()
+  g(at.top, 'checkout', '-q', '-B', 'production')
+  const says = `The worktree is on production now, not ${at.branch}. Look again, then retry.`
+  assert.deepEqual([await at.push(p), await at.merge(p)], [says, says])
+  assert.ok(!branches(at.remote).includes('production'))
+  g(at.top, 'checkout', '-q', at.branch)
+})
+
+test('a team’s card that changed while the user was asked is not pushed, nor for another branch than they were told', async () => {
+  const at = await teamOf('one')
+  const shown = at.ready().head
+  commit(at.top, 'more', { 'app/a.ts': 'unseen\n' })
+  await at.finish()
+  assert.equal(await at.push(shown), 'The Ready card changed since you looked at it. Check it again, then open the pull request.')
+  g(at.d, 'checkout', '-q', '-b', 'other')
+  assert.equal(await at.push(), 'Your checkout is on other now, not main. Look again, then retry.')
+  assert.deepEqual(branches(at.remote), [])
+  assert.equal(await at.push(at.ready().head, 'other'), OPENED[1].trim())
+  assert.equal(g(at.remote, 'rev-parse', at.branch), at.ready().head)
+  g(at.d, 'checkout', '-q', 'main')
+})
+
+test('before a push the user is told every address, and how many commits of their own go up with it', async () => {
+  const at = await solo(work, (d) => void (commit(d, 'mine'), commit(d, 'mine too')))
+  // not one of those: it is not in the branch that is pushed
+  commit(at.d, 'made since')
+  const p = await at.look()
+  assert.deepEqual([p.commits, p.to, p.own], [['work'], [url(at.d)], 2])
+
+  const crew = await teamOf('one')
+  assert.deepEqual(await crew.ask(), { into: 'main', to: [url(crew.d)], own: 0 })
+  const config = path.join(crew.d, '.git', 'config')
+  const was = fs.readFileSync(config)
+  fs.appendFileSync(config, '[remote "origin"]\n\tpushurl = https://ada:s3cret@one.invalid/r.git\n\tpushurl = git@two.invalid:r.git\n')
+  assert.deepEqual((await crew.ask()).to, ['https://one.invalid/r.git', 'two.invalid:r.git'])
+  g(crew.d, 'remote', 'remove', 'origin')
+  await assert.rejects(crew.ask(), /^Error: This repository has no origin to push to\.$/)
+  fs.writeFileSync(config, was)
+  g(crew.d, 'checkout', '-q', '--detach')
+  await assert.rejects(crew.ask(), /^Error: Your checkout is not on a branch \(detached HEAD\)\./)
+  g(crew.d, 'checkout', '-q', 'main')
+})
+
+test('an address is shown without a user name and a password, and never as another server', () => {
+  for (const [address, shown] of [
+    ['https://ada:s3cret@host.invalid/o/r.git', 'https://host.invalid/o/r.git'],
+    ['https://token@host.invalid/o/r.git', 'https://host.invalid/o/r.git'],
+    ['git@host.invalid:o/r.git', 'host.invalid:o/r.git'],
+    ['ssh://git@host.invalid:22/o/r.git', 'ssh://host.invalid:22/o/r.git'],
+    ['foo::https://ada:s3cret@host.invalid/', 'foo::https://host.invalid/'],
+    // an @ that is no user name: without what is before it, it would read as another server
+    ['https://evil.invalid/@github.com/o/r.git', 'https://evil.invalid/@github.com/o/r.git'],
+    ['evil.invalid:x@github.com:o/r.git', 'evil.invalid:x@github.com:o/r.git'],
+    ['C:/some@where/r.git', 'C:/some@where/r.git'],
+    ['../some@where/r.git', '../some@where/r.git']
+  ] as const)
+    assert.equal(fleet.bareAddress(address), shown)
+})
+
+test('where gh fails after the push it is said that the branch is pushed, and a pull request that is there already is no failure', async (t) => {
+  const p = await plain.look()
+  for (const at of [{ push: () => plain.push(p), remote: plain.remote, branch: plain.branch }, await teamOf('two')]) {
+    saysGh(t, [1, '', 'GraphQL: something is wrong\n'])
+    assert.equal(await at.push(), 'The branch was pushed, but the pull request was not opened: GraphQL: something is wrong')
+    assert.deepEqual(branches(at.remote), [at.branch])
+    assert.deepEqual([asked.length, asked[0]!.slice(0, 7)], [1, ['pr', 'create', '--draft', '--base', 'main', '--head', at.branch]])
+    saysGh(t, [1, '', `a pull request for branch "${at.branch}" into branch "main" already exists:\nhttps://example.invalid/pull/7\n`])
+    assert.equal(await at.push(), 'https://example.invalid/pull/7')
+  }
+  assert.equal(teams.get('two')!.ready().prUrl, 'https://example.invalid/pull/7')
+})
+
+// the last one: it takes the team away
+test('a Discard right after “Open draft PR” pushes nothing', async () => {
+  commit(teams.get('one')!.top, 'more')
+  const at = await teamOf('one')
+  const { head } = at.ready()
+  const { members } = fleet.fleetState('one')!
+  members.w = { ...members.one!, id: 'w', name: 'Worker', role: 'worker', leadId: 'one', cwd: ALL, branch: undefined }
+  const press = at.push()
+  // its worker is still being ended when the push would begin, and the Lead comes after that
+  stopping = press.then(() => {})
+  assert.equal(await ipcMain.invoke('fleet:discard', at.id), true)
+  assert.match(await press, /^Nothing was pushed: meanwhile this work was merged or discarded, /)
+  assert.notEqual(g(at.remote, 'for-each-ref', '--format=%(objectname)', `refs/heads/${at.branch}`), head)
 })

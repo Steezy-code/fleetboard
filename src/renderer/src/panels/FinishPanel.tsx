@@ -5,11 +5,21 @@ import { LINKED_DIRS } from '@shared/fleet'
 import { errorText, invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { killConsoles } from '../engine/consoles'
-import { plural } from '../orchestration/fleet'
+import { goesAlong, plural } from '../orchestration/fleet'
 import { DiffLines, ReviewBar } from '../workbench/DiffView'
 import { git, refreshGit, useGitStatus } from '../workbench/gitStore'
 import { sameFolder } from '../workbench/paths'
 import { Modal, Switch } from '../ui/Modal'
+
+/** After the panel's own commit: why `now` is not what was on screen with just that commit on top of it, or ''. */
+export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
+  now.into !== seen.into
+    ? `Your files were committed, but your checkout is now on ${now.into || 'no branch'}, not ${seen.into}. Look again, then retry.`
+    : now.branch !== seen.branch
+      ? `Your files were committed, but the worktree is now on ${now.branch}, not ${seen.branch}. Look again, then retry.`
+      : now.parents.join() !== seen.head
+        ? `Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`
+        : ''
 
 /** Finish a console's own worktree: look at what it did, then merge it into your branch or open a pull request. */
 export default function FinishPanel({ id }: { id?: string }) {
@@ -51,8 +61,8 @@ export default function FinishPanel({ id }: { id?: string }) {
     const now = await look()
     if (!now) throw new Error('The project was closed.')
     setSeen(now)
-    if (now.into !== seen.into) throw new Error(`Your files were committed, but your checkout is now on ${now.into || 'no branch'}, not ${seen.into}. Look again, then retry.`)
-    if (now.commits.length !== seen.commits.length + 1) throw new Error(`Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`)
+    const why = movedOn(seen, now, name)
+    if (why) throw new Error(why)
     return now
   }
 
@@ -64,11 +74,11 @@ export default function FinishPanel({ id }: { id?: string }) {
     try {
       const p = await settle()
       if (how === 'pr') {
-        const { url } = await request('solo:pr', ...at, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
+        const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
         return app.closePanel()
       }
-      const { into } = await request('solo:merge', ...at, p.head, p.into)
+      const { into } = await request('solo:merge', ...at, p.branch, p.head, p.into)
       void refreshGit(at[0])
       app.closePanel()
       // merged: from here on nothing may read as "not merged"
@@ -126,6 +136,7 @@ export default function FinishPanel({ id }: { id?: string }) {
               {plural(seen.commits.length, 'commit')}
               {files.length > 0 && `, and ${plural(files.length, 'file')} to commit first: ${files.slice(0, 6).map((f) => f.path).join(', ')}${files.length > 6 ? ` and ${files.length - 6} more` : ''}`}
             </div>
+            {seen.to.length > 0 && <div className="muted small">{`Open draft PR pushes ${seen.branch} to ${seen.to.join(' and ')}.${goesAlong(seen.own)}`}</div>}
           </div>
           {files.length > 0 && (
             <button className="btn sm" onClick={() => (useApp.getState().closePanel(), useApp.getState().openDrawer('git', { path: cwd }))}>

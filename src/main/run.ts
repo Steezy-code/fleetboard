@@ -301,11 +301,20 @@ export async function programsInRepoConfig(cwd: string): Promise<string[]> {
  *   remote.<name>.uploadpack, as it asks origin for its branches;
  * - a config that changes between the question and the call;
  * - a config that is another one in the folder or on the branch git goes on to (includeIf). `worktree add` is the one call
- *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own;
- * - a submodule's own config, where a push goes on into submodules (push.recurseSubmodules). The other calls do not go
- *   there: with submodule.recurse on, `merge --abort` did, and ran its hooks.
+ *   here that does, to write the files, so createWorktree (fleet.ts) does that in a call of its own.
  */
 const NO_HOOKS = [['core.hooksPath', process.execPath], ['maintenance.auto', 'false']] as const
+
+/** Nor does such a call go on into submodules, which have hooks of their own: with this on, `merge --abort` did. */
+const STAY = ['-c', 'submodule.recurse=false']
+
+/**
+ * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
+ * that an agent made (push.followTags; a release may start from one), options for the server, or commits of a submodule.
+ * Where the commit names one of a submodule that no remote has, git refuses the push and says which. Of a submodule that
+ * is not checked out in the folder it says nothing. The Git card's Push is the user's own, and goes by their settings.
+ */
+const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c', 'push.recurseSubmodules=check']
 
 /**
  * Calls that only look at refs, commits, the index or the config. Git runs no hook on them, so it need not be asked, which
@@ -372,8 +381,7 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
   let at = 0
   while (args[at] === '-c') at += 2
   const hardened = DIFFS.has(args[at] ?? '') ? [...args.slice(0, at + 1), '--no-ext-diff', '--no-textconv', ...args.slice(at + 1)] : args
-  // not on a push: it may have to bring a submodule's commits along, and says so when it cannot
-  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? [] : ['-c', 'submodule.recurse=false'])]
+  const own = hooks ? [] : [...NO_HOOKS.flatMap(([k, v]) => ['-c', `${k}=${v}`]), ...(args[at] === 'push' ? ONE_COMMIT : STAY)]
   const first = [...GIT_OPTS, ...own, ...gitOpts]
   const env = { ...(await gitEnv()), ...more }
   if (!hooks) {
