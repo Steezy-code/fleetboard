@@ -54,17 +54,20 @@ export function estimate(history: PastTeam[], tasks: number): Estimate | null {
   return { tokens: withTokens ? range((t) => t.tokens!) : null, ms: range((t) => t.ms), basedOn: teams.length }
 }
 
+/** More than any team has had. A record past one of these is not a team's: a damaged line, or a clock that jumped. */
+const MOST = { tasks: 1000, tokens: 1e9, ms: 365 * 86_400_000 }
+
 /**
  * The teams in a list of Night log entries, in its order. A team that planned more than once, or was
  * sent back to work after a Ready card, is left out: what it cost is not the cost of the tasks in its
- * last plan, which are the only ones recorded.
+ * last plan, which are the only ones recorded. So is a record that cannot be true.
  */
 export function pastTeams(entries: { kind: string; detail?: Record<string, unknown> }[]): PastTeam[] {
-  const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  const upTo = (v: unknown, most: number): v is number => typeof v === 'number' && v >= 0 && v <= most
   return entries.flatMap(({ kind, detail }) => {
     if (kind !== 'team' || !detail) return []
     const { tasks, tokens, ms, plans, cards } = detail
-    return plans === 1 && cards === 1 && count(tasks) && (tokens === null || count(tokens)) && count(ms) ? [{ tasks, tokens, ms }] : []
+    return plans === 1 && cards === 1 && upTo(tasks, MOST.tasks) && Number.isInteger(tasks) && (tokens === null || upTo(tokens, MOST.tokens)) && upTo(ms, MOST.ms) ? [{ tasks, tokens, ms }] : []
   })
 }
 

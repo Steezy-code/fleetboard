@@ -88,6 +88,13 @@ test('one number when both ends round to the same', () => {
   assert.equal(label([1_210_000, 1_240_000], [0.1, 0.2]), 'Likely 1.2M tokens, 1 min (from your last 5 teams)', 'never "0 min"')
 })
 
+test('a record that cannot be true is no past team', () => {
+  const real = { tasks: 200, tokens: 400_000_000, ms: 60 * 86_400_000, plans: 1, cards: 1 }
+  const of = (wrong: object) => pastTeams([{ kind: 'team', detail: { ...real, ...wrong } }])
+  assert.equal(of({}).length, 1, 'a very large team, open for two months, can be')
+  for (const wrong of [{ tasks: 1e-300 }, { tasks: 1.5 }, { tasks: 1e6 }, { tokens: 1e300 }, { tokens: 2e9 }, { ms: 1e300 }, { ms: 400 * 86_400_000 }]) assert.deepEqual(of(wrong), [], JSON.stringify(wrong))
+})
+
 test('past teams come from their records: one plan and one Ready card, or its cost is not that of its tasks', () => {
   const rec = (detail: object | undefined) => ({ kind: 'team', detail: detail && { plans: 1, cards: 1, ...detail } })
   assert.deepEqual(
