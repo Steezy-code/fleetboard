@@ -29,18 +29,19 @@ export function wireConsoleEvents() {
     }
     app().setStatus(id, status)
   })
-  on('pty:doubt', (id: string, doubt: Doubt | null) =>
+  const setDoubt = (id: string, doubt: Doubt | null) =>
     useApp.setState((s) => {
       const { [id]: _was, ...rest } = s.doubts
       return { doubts: doubt ? { ...rest, [id]: doubt } : rest }
     })
-  )
+  on('pty:doubt', setDoubt)
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
     closing.delete(id)
     app().setLive(id, false)
     app().setStatus(id, 'exited')
+    setDoubt(id, null)
   })
   // the conversation a console runs under: what reopening the board resumes
   on('pty:session', (id: string, sessionId: string) => {

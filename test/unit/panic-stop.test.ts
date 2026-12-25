@@ -36,6 +36,7 @@ const running = new Map<string, string>()
 let refuses: string[] = []
 /** ids whose freeze is less than whole, and how */
 let doubts: Record<string, 'partial' | 'unconfirmed'> = {}
+const setDoubt = (id: string, doubt: string | null) => ipc.emit('pty:doubt', id, doubt)
 let paused: string[] = []
 let resumed: string[] = []
 /** closed by the user, and waiting for their turn to be ended: on Windows one goes after another */
@@ -54,11 +55,11 @@ const ctx = {
     pauseMany: async (ids: string[]) => {
       const fresh = ids.filter((id) => running.get(id) !== 'paused')
       paused.push(...fresh)
-      fresh.forEach((id) => setStatus(id, 'paused'))
+      fresh.forEach((id) => (setDoubt(id, 'pausing'), setStatus(id, 'paused')))
       await gate
       const bad = fresh.filter((id) => refuses.includes(id))
       bad.forEach((id) => setStatus(id, 'working'))
-      ids.forEach((id) => ipc.emit('pty:doubt', id, doubts[id] ?? null))
+      ids.forEach((id) => setDoubt(id, doubts[id] ?? null))
       return ids.map((id) => (bad.includes(id) ? 'failed' : (doubts[id] ?? 'ok')))
     },
     resumeMany: async (ids: string[]) => {
@@ -157,6 +158,36 @@ test('while the freeze is on its way the bar says so, and only then that all are
   open()
   await stop
   assert.equal(label(), 'All paused')
+})
+
+test('while one console is still pausing the bar says so, also when it was paused again by hand during the stop', async () => {
+  // no stop yet: the bar is not there for a pause on one tile
+  setDoubt('mine', 'pausing')
+  assert.equal(label(), null)
+  setDoubt('mine', null)
+  let open = () => {}
+  gate = new Promise((r) => (open = r))
+  const stop = panicStop()
+  await settle()
+  // one freeze has landed, the others not yet
+  setDoubt('a', null)
+  assert.deepEqual([useApp.getState().doubts.a, useApp.getState().doubts.b], [undefined, 'pausing'])
+  assert.equal(label(), 'Pausing…')
+  open()
+  await stop
+  assert.equal(label(), 'All paused')
+  // resumed and paused again on its own tile, once the stop is through
+  await resumeAll(['a'])
+  setDoubt('a', 'pausing')
+  setStatus('a', 'paused')
+  assert.equal(label(), 'Pausing…')
+  setDoubt('a', null)
+  assert.equal(label(), 'All paused')
+  // it ends while it pauses: nothing is left of that, for the bar or anyone else
+  setDoubt('a', 'pausing')
+  ends('a')
+  assert.equal(label(), 'All paused')
+  assert.ok(!('a' in useApp.getState().doubts))
 })
 
 test('a console whose freeze failed is named, and a second press tries it again', async () => {

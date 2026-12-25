@@ -15,6 +15,7 @@ import {
   goToItem,
   plural,
   statusOf,
+  statusText,
   useFleet,
   type Bucket,
   type FleetConsole,
@@ -66,6 +67,7 @@ const curve = (x1: number, y1: number, x2: number, y2: number) => {
 export default function MissionMapPanel({ filter: initialFilter }: { filter?: Filter }) {
   const fleet = useFleet()
   const statuses = useApp((s) => s.statuses)
+  const doubts = useApp((s) => s.doubts)
   const live = useApp((s) => s.live)
   const projectName = useApp((s) => s.project?.name ?? 'Board')
   const loopsActive = useApp((s) => ((s.project?.extras.loops as any[]) ?? []).filter((l) => l.enabled).length)
@@ -342,7 +344,7 @@ export default function MissionMapPanel({ filter: initialFilter }: { filter?: Fi
                                 {agentLabel(r.agentId)}
                               </span>
                               <span className="spacer" />
-                              <span className="mm-row-status">{STATUS_TEXT[status]}</span>
+                              <span className="mm-row-status">{statusText(status, doubts[r.id])}</span>
                             </div>
                           )
                         })}
@@ -429,6 +431,7 @@ function Details({
     const c = fleet.consoles.find((x) => x.id === sel.id)
     if (!c) return null
     const status = st(c.id)
+    const text = statusText(status, app.doubts[c.id])
     const team = fleet.teams.find((t) => t.id === c.groupId)
     const pty = ptys[c.id]
     const live = !!app.live[c.id]
@@ -441,13 +444,13 @@ function Details({
             <span className={`st-${status}`}>
               <span className="status-pill">
                 <span className="status-dot" />
-                {STATUS_TEXT[status]}
+                {text}
               </span>
             </span>
           </div>
         </div>
         <DetailRow k="Agent" v={agentLabel(c.agentId)} />
-        <DetailRow k="Status" v={STATUS_TEXT[status]} />
+        <DetailRow k="Status" v={text} />
         <DetailRow k="Team" v={team ? team.name : '—'} />
         <DetailRow k="Workspace" v={c.workspaceName} />
         <DetailRow k="Uptime" v={pty && live ? fmtElapsed(Date.now() - pty.startedAt) : 'not running'} />
