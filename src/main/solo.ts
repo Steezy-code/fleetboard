@@ -38,9 +38,11 @@ export async function removable(projectPath: string, dir: string): Promise<boole
     const link = (LINKED_DIRS as readonly string[]).includes(file) && fs.lstatSync(path.join(dir, file), { throwIfNoEntry: false })?.isSymbolicLink()
     if (!link && !(e.startsWith('!!') && (HEAVY_DIRS as readonly string[]).includes(file))) return false
   }
-  // files git was told not to look at (skip-worktree is S, assume-unchanged a small letter): an edit to one is not in the status
-  const unseen = await git(dir, ['ls-files', '-v', '-z'])
-  if (!unseen.ok || /(^|\0)[a-zS] /.test(unseen.stdout)) return false
+  // files git was told not to look at (skip-worktree is S, assume-unchanged a small letter): an edit to one is not in the
+  // status. A sparse checkout marks every file it leaves out, and those are not on disk
+  const files = await git(dir, ['ls-files', '-v', '-z'])
+  const unseen = files.stdout.split('\0').filter((e) => /^[a-zS] /.test(e))
+  if (!files.ok || unseen.some((e) => fs.lstatSync(path.join(dir, e.slice(2)), { throwIfNoEntry: false }))) return false
   const head = await git(dir, ['rev-parse', 'HEAD'])
   return head.ok && containedIn(projectPath, head.stdout.trim(), 'HEAD')
 }

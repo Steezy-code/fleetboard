@@ -67,6 +67,34 @@ test('a file git was told not to look at keeps it: an edit there does not show i
   }
 })
 
+for (const cone of ['--cone', '--no-cone'])
+  test(`a sparse checkout (${cone}): files that are not there keep nothing, one that is there does`, async () => {
+    const at = path.join(tmp, `sparse${cone}`)
+    fs.mkdirSync(at)
+    g(at, 'init', '-q', '-b', 'main')
+    for (const f of ['in/a.txt', 'out/b.txt', 'out/deep/c.txt', 'top.txt']) put(path.join(at, f), 'committed')
+    g(at, 'add', '.')
+    g(at, 'commit', '-qm', 'one')
+    g(at, 'sparse-checkout', 'set', cone, ...(cone === '--cone' ? ['in'] : ['/in/']))
+    const id = `sparse${cone}`
+    const one = () => createSolo(at, id, 'Maya')
+    const clear = () => sweepSolo(at, id, () => [])
+    const w = await one()
+    assert.equal(fs.existsSync(path.join(w.cwd, 'out')), false, 'the worktree is sparse as well')
+    assert.match(g(w.cwd, 'ls-files', '-v'), /^S out\/b\.txt$/m)
+    assert.equal(await clear(), 1)
+    assert.equal(fs.existsSync(w.cwd), false)
+    // an edit git was told not to look at, and a file put back where the patterns leave it out
+    const hidden = await one()
+    g(hidden.cwd, 'update-index', '--assume-unchanged', 'in/a.txt')
+    put(path.join(hidden.cwd, 'in', 'a.txt'), 'mine, unseen')
+    const back = await one()
+    put(path.join(back.cwd, 'out', 'b.txt'), 'mine, outside')
+    assert.equal(await clear(), 0)
+    assert.equal(fs.readFileSync(path.join(hidden.cwd, 'in', 'a.txt'), 'utf8'), 'mine, unseen')
+    assert.equal(fs.readFileSync(path.join(back.cwd, 'out', 'b.txt'), 'utf8'), 'mine, outside')
+  })
+
 test('a team’s worktree is not one of these, whatever its goal was called', async () => {
   const { createWorktree } = await import('../../src/main/fleet')
   // what startLead makes for the goal "Solo queue matchmaking", clean, with no tile on the board
