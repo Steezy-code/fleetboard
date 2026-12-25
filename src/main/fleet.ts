@@ -736,12 +736,21 @@ export async function wouldTouch(cwd: string, commit: string, undo = false): Pro
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
 }
 
+/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
+const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/', '-M']
+
 const SHOWN = 400_000
 /** The changes the user is shown before they merge or push them: all of them, or one file's. */
 export async function shownDiff(cwd: string, range: string, file?: string): Promise<string> {
-  // the name as it is, from the top of the repository: never a pattern
-  const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
-  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range, ...only])
+  let names = file === undefined ? [] : [file]
+  if (file !== undefined) {
+    // asked for one name of a file that moved, git shows all of it as new, or as gone
+    const moved = (await git(cwd, ['diff', '--name-status', '-z', '-M', '--diff-filter=R', range])).out.split('\0')
+    for (let i = 0; i + 2 < moved.length; i += 3) if (moved[i + 1] === file || moved[i + 2] === file) names = [moved[i + 1]!, moved[i + 2]!]
+  }
+  // the names as they are, from the top of the repository: never a pattern
+  const only = names.length ? ['--', ...names.map((n) => `:(top,literal)${n}`)] : []
+  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, '--stat', '-p', range, ...only])
   if (!d.ok && !d.out) return `The changes could not be read: ${d.err}`
   if (d.ok && d.out.length <= SHOWN) return d.out
   // one too large to read whole fails as well, and what came of it is shown, up to its last whole line. The backslash is
@@ -791,9 +800,6 @@ export async function openDraft(cwd: string, head: string, branch: string, into:
   const out = r.stdout.trim()
   return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
-
-/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
-const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/', '-M']
 
 /**
  * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch

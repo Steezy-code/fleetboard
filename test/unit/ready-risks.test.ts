@@ -117,7 +117,7 @@ test('moving a file away from where it counted is flagged; moving a test to anot
     ]
   )
   // the row's link still has something to show, though the file is gone
-  assert.match(await shownDiff(repo, `${from}..${head}`, 'test/a.test.ts'), /-first/)
+  assert.match(await shownDiff(repo, `${from}..${head}`, 'test/a.test.ts'), /^rename from test\/a\.test\.ts\nrename to old\/a\.txt$/m)
 })
 
 /** the sentence for files that git gave no text for */
@@ -186,6 +186,26 @@ test('package.json is judged by both versions of it, wherever in the file the ch
   put('package.json', `${JSON.stringify({ ...was, dependencies: { a: '1', b: '2' } }, null, 2).slice(0, -2)},\n  "\\u0073cripts": { "test": "true" }\n}\n`)
   head = commit()
   assert.deepEqual((await readyRisks(repo, from, head, [])).risks.map((r) => r.why), ['changes the scripts that checks run'])
+})
+
+test('a file that was moved opens on what changed in it, by the name it has and by the one it left', async () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join('')
+  put('src/before.ts', lines)
+  const from = commit()
+  fs.renameSync(path.join(repo, 'src/before.ts'), path.join(repo, 'src/after.ts'))
+  fs.appendFileSync(path.join(repo, 'src/after.ts'), 'one more\n')
+  const range = `${from}..${commit()}`
+  // whatever the user's own config makes of a diff
+  for (const [key, value] of [['diff.renames', 'false'], ['diff.noprefix', 'true']] as const) {
+    sh('config', key, value)
+    for (const file of ['src/after.ts', 'src/before.ts']) {
+      const shown = await shownDiff(repo, range, file)
+      assert.match(shown, /^rename from src\/before\.ts\nrename to src\/after\.ts$/m, `${file}, ${key}`)
+      assert.deepEqual(shown.split('\n').filter((l) => /^[+-]/.test(l)), ['--- a/src/before.ts', '+++ b/src/after.ts', '+one more'])
+    }
+    sh('config', '--unset', key)
+  }
+  assert.equal(await shownDiff(repo, range, 'src/a.ts'), '', 'and no other file on that of one that moved')
 })
 
 test('commits that are too much to read are said not to be looked through', async () => {
