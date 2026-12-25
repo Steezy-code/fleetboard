@@ -8,7 +8,7 @@ import { fmtTokens } from '../../continuity/format'
 import { consoleTail, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
 import { activeLead, delivered, useFleet } from '../../engine/fleet'
 import { stopHolds } from '../../engine/panic'
-import { frontItem, useInbox } from '../../fleet/inboxModel'
+import { openItem, useInbox } from '../../fleet/inboxModel'
 import { request } from '../../lib/api'
 import { journal } from '../../lib/journal'
 import { allConsoles, useApp } from '../../state/store'
@@ -164,7 +164,7 @@ function inFront() {
   const app = useApp.getState()
   const voice = useVoice.getState()
   const helm = useHelm.getState()
-  return !!(app.panel || app.drawer || app.focusedNode || app.confirms.length || voice.pending || voice.phase !== 'idle' || helm.thinking || helm.card || frontItem() || useBar.getState().filled)
+  return !!(app.panel || app.drawer || app.focusedNode || app.confirms.length || voice.pending || voice.phase !== 'idle' || helm.thinking || helm.card || openItem() || useBar.getState().filled)
 }
 
 /** Look over the board once, after a look that is under way: what changed since that one began may not be in it. */

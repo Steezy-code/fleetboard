@@ -475,6 +475,15 @@ test('it does not come while something else is in front, nor stay when something
   assert.equal(night().length, 1, 'one line, for it was the same notice each time')
 })
 
+test('an Inbox that is folded away is not in front', async (t) => {
+  await stuck(t)
+  useInbox.setState({ items: [{ key: 'k', kind: 'notice' } as never], folded: true })
+  assert.ok(card())
+  useInbox.setState({ folded: false })
+  assert.equal(card(), null)
+  useInbox.setState({ items: [] })
+})
+
 test('one that made way for an hour is still the same notice, and one whose cause was gone that long is not', async (t) => {
   const pass = await stuck(t)
   useApp.setState({ focusedNode: 'b' })

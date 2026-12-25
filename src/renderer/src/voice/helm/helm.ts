@@ -65,7 +65,7 @@ interface HelmState {
   /**
    * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
    * answer: this only a click can, so to a notice, and to words for anybody else, it is not there. A word can
-   * close it, and while its button is in view a bare answer goes nowhere (summaryInView in planner.ts).
+   * close it, and beside something else that a bare answer could mean it holds that (held in planner.ts).
    */
   tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */
@@ -332,6 +332,15 @@ function meansStep(t: string, to: Tried['to']): boolean {
   return !agentFromWord(name) && ids.length === 1 && ids[0] === to?.id
 }
 
+/** The words of a text and nothing else, in any script: what a short answer is compared with. */
+export const wordsOf = (text: string) => text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim()
+
+/** Words that close what is in front, and say no to nothing. */
+export const CLOSE = /^((dismiss|close)( it)?|close (the|oracle'?s) (summary|card))( please)?$/
+
+/** A pick by its number alone. */
+export const NUMBER = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/
+
 /** A yes to a card, which names none of its routes. */
 export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one)( please)?$/
 
@@ -340,9 +349,9 @@ export function pickHelmOption(light: string): number | 'dismiss' | 'step' | nul
   const { card, tried } = useHelm.getState()
   if (!card && !tried) return null
   const t = light.trim()
-  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
+  if (CLOSE.test(t) || /^(no|nope|cancel|never ?mind|forget it|not now|none|none of them)$/.test(t)) return 'dismiss'
   const yes = YES.test(t)
-  const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
+  const m = NUMBER.exec(t)
   if (!card) return yes || m || meansStep(t, tried?.to ?? null) ? 'step' : null
   if (yes) return primaryIndex(card)
   if (m) {

@@ -2,6 +2,7 @@ import { isTypingTarget } from '../../lib/typing'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppWindow, Check, CornerDownLeft, Pencil, Send, Sparkles, Users, Wrench, X, Zap, Lightbulb } from 'lucide-react'
 import { useApp } from '../../state/store'
+import { useInbox } from '../../fleet/inboxModel'
 import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useVoice } from '../thread'
@@ -73,6 +74,9 @@ export function HelmCard() {
 
   // nothing left to click (an answer, or the only route already ran): fade out after a while
   const primary = primaryIndex(card)
+  // with a plan or the Inbox's card beside it Enter runs nothing (held in planner.ts), so it is not promised
+  const inbox = useInbox((s) => s.items.length > 0 && !s.folded)
+  const enter = primary != null && !pending && !inbox
   useEffect(() => {
     if (!card || primary != null || hover) return
     const t = window.setTimeout(() => {
@@ -82,7 +86,6 @@ export function HelmCard() {
   }, [card, primary, hover])
 
   void phase
-  void pending
   void capReply
   if (!up) return null
 
@@ -113,7 +116,7 @@ export function HelmCard() {
       {card && card.options.length > 0 && (
         <div className="helm-options">
           {card.options.map((o, i) => (
-            <OptionRow key={i} o={o} i={i} primary={i === primary} ran={i === card.ran} />
+            <OptionRow key={i} o={o} i={i} primary={i === primary} enter={enter && i === primary} ran={i === card.ran} />
           ))}
         </div>
       )}
@@ -124,7 +127,7 @@ export function HelmCard() {
           </button>
         )}
         <span className="grow" />
-        {primary != null && (
+        {enter && (
           <span className="helm-hint">
             <kbd>Enter</kbd> runs the first
           </span>
@@ -168,7 +171,7 @@ function TriedParts({ doing, failed, tried, next, to }: Tried) {
   )
 }
 
-function OptionRow({ o, i, primary, ran }: { o: HelmOption; i: number; primary: boolean; ran: boolean }) {
+function OptionRow({ o, i, primary, enter, ran }: { o: HelmOption; i: number; primary: boolean; enter: boolean; ran: boolean }) {
   const missing = o.kind === 'playbook' ? missingInputs(o) : []
   // What runs is what the card shows: the model's own label and description sit beside it, but a
   // click (or Enter) does the payload, which comes from a snapshot holding other people's text.
@@ -188,7 +191,7 @@ function OptionRow({ o, i, primary, ran }: { o: HelmOption; i: number; primary: 
           </span>
           {detail && <span className="helm-opt-detail">{detail}</span>}
         </span>
-        {primary && (
+        {enter && (
           <span className="helm-enter" title="Enter in the empty command bar">
             <CornerDownLeft size={12} />
           </span>

@@ -1,0 +1,204 @@
+// What a bare answer does with two things in front: an empty Enter, a number, a yes. Each may be meant for a plan that
+// waits, a card of Oracle's or the Inbox's card, and the table below says who gets it in every pair.
+import { ipc } from '../support/renderer-env'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+const { useApp } = await import('@/state/store')
+const { useThread, useVoice } = await import('@/voice/thread')
+const { useHelm } = await import('@/voice/helm/helm')
+const { useNotice } = await import('@/voice/helm/notice')
+const { runCommand } = await import('@/voice/planner')
+const { useInbox } = await import('@/fleet/inboxModel')
+const { digit, enter } = await import('@/voice/bar')
+
+const log: string[] = []
+const button = (label: string, more = {}) => ({ label, run: () => void log.push(label), ...more })
+const agent = { replyTo: { label: 'Rowan', send: () => void log.push('to Rowan') } }
+/** the Inbox's card in front */
+const INBOX: Record<string, object | null> = {
+  nothing: null,
+  question: { kind: 'approval', actions: [button('Allow', { primary: true, tone: 'allow' }), button('Always allow'), button('Deny', { tone: 'deny' })] },
+  ready: { kind: 'ready', ...agent, actions: [button('Merge', { primary: true }), button('View diff'), button('Discard', { tone: 'deny' })] },
+  charter: { kind: 'charter', ...agent, actions: [button('Confirm', { primary: true }), button('Dismiss')] },
+  'red CI': { kind: 'notice', actions: [button('Fix it', { primary: true }), button('Details'), button('Dismiss', { tone: 'deny' })] }
+}
+const tried = (to: object | null) => ({ tried: { doing: 'd', failed: 'f', tried: 't', next: 'Start the database first.', request: 'r', to, at: 0 } })
+const card = (options: object[]) => ({ card: { id: 'h', request: 'r', source: 'typed', reply: 'Hello', options, ran: null } })
+const panel = (name: string) => ({ kind: 'panel', label: name, detail: '', panel: name })
+/** Oracle's card above the bar */
+const ORACLE: Record<string, object> = {
+  '': {},
+  summary: tried({ id: 'a', name: 'Maya' }),
+  'summary, no button': tried(null),
+  routes: card([panel('memory'), panel('settings')]),
+  'plain answer': card([]),
+  notice: {}
+}
+const node = { id: 'a', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Maya', agentId: 'claude' } }
+
+async function put(plan: boolean, oracle: string, inbox: string) {
+  // (what the last one did to the Inbox is read again on a timer)
+  if (log.length) await new Promise((r) => setTimeout(r, 1))
+  log.length = ipc.calls.length = ipc.sent.length = 0
+  for (const channel of ['journal:read', 'usage:tokens']) ipc.handle(channel, () => ({ days: [] }))
+  ipc.handle('cli:run', () => ({ code: 0, text: '{"reply":"Hm","options":[]}' }))
+  useApp.setState({
+    panel: null, drawer: null, confirms: [], toasts: [], approving: {}, live: { a: true }, statuses: { a: 'idle' }, selection: ['a'], focusedNode: null,
+    settings: { ...useApp.getState().settings, speakReplies: false, barTo: 'claude', helm: true, plannerAgent: 'codex' },
+    project: { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [node], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
+  } as never)
+  useThread.setState({ entries: [] })
+  useHelm.setState({ card: null, tried: null, ...ORACLE[oracle] } as never)
+  useNotice.setState({ up: oracle === 'notice' ? { signal: { key: 'k', kind: 'stuck', consoleIds: ['a'], detail: 'd' }, routes: [], at: 0 } : null } as never)
+  useInbox.setState({ items: INBOX[inbox] ? [{ key: 'k', who: 'Rowan', sub: '', since: 0, ...INBOX[inbox] }] : [], front: 'k', folded: false, shownAt: 0 } as never)
+  const waits = { id: 'plan', actions: [{ type: 'openPanel', name: 'loops' }], steps: ['open loops'], prompt: 'Confirm?', projectId: 'p', workspaceId: 'w', at: Date.now() }
+  useVoice.setState({ phase: 'idle', reply: '', captionUntil: 0, cancelThinking: null, heardFront: 'k', pending: plan ? waits : null } as never)
+}
+
+/** Who got it, in a word or two. */
+async function got(plan: boolean, oracle: string, inbox: string, act: () => unknown): Promise<string> {
+  await put(plan, oracle, inbox)
+  const before = useHelm.getState()
+  const waited = useVoice.getState().pending
+  await act()
+  for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r))
+  const { pending, reply } = useVoice.getState()
+  const said = useThread.getState().entries.map((e) => e.text)
+  const now = useHelm.getState()
+  const out = [...log]
+  const open = useApp.getState().panel?.name
+  if (open) out.push(open === 'loops' ? 'plan' : open === 'memory' ? 'route 1' : `opens ${open}`)
+  if (waited && !pending && open !== 'loops') out.push(said.includes('Cancelled.') ? 'cancels plan' : 'DROPS PLAN')
+  if (pending && pending.id !== waited?.id) out.push('new plan')
+  if ([reply, ...useApp.getState().toasts.map((t) => t.text)].some((t) => t.startsWith('Nothing was answered'))) out.push('neither')
+  if (ipc.callsTo('cli:run').length) out.push('asks Oracle')
+  else if ((before.card && now.card !== before.card && !open) || (before.tried && !now.tried)) out.push('closes card')
+  if ([...ipc.sent, ...ipc.calls].some((c) => /^pty:(paste|say|send)$/.test(c.channel))) out.push('to Maya')
+  return out.join(' + ') || '-'
+}
+
+/** Typed in the bar, where a number is a key as long as the Inbox's card has that button. */
+const typed = (word: string) => async () => (/^\d$/.test(word) && digit(Number(word))) || enter(word)
+const said = (word: string) => () => runCommand(word, 'voice')
+
+// "said / typed" where the two are not the same. Rowan is the agent of the Inbox's card and Maya the one that is selected;
+// "neither" is the line that says what to do. "new plan" offers to close Maya, which waits for a "confirm" of its own.
+const TABLE = `
+in front                  | Inbox    | Enter   | 1                     | yes                    | no                     | cancel                 | close it            | confirm
+nothing                   | nothing  | -       | asks Oracle / to Maya | asks Oracle / to Maya  | asks Oracle / to Maya  | - / to Maya            | new plan / to Maya  | asks Oracle / to Maya
+nothing                   | question | Allow   | Allow                 | Allow / to Maya        | Deny / to Maya         | - / to Maya            | new plan / to Maya  | asks Oracle / to Maya
+nothing                   | ready    | Merge   | Merge                 | asks Oracle / to Rowan | asks Oracle / to Rowan | - / to Rowan           | new plan / to Rowan | asks Oracle / to Rowan
+nothing                   | charter  | Confirm | Confirm               | asks Oracle / to Rowan | asks Oracle / to Rowan | - / to Rowan           | Dismiss / to Rowan  | Confirm / to Rowan
+nothing                   | red CI   | Fix it  | Fix it                | asks Oracle / to Maya  | asks Oracle / to Maya  | - / to Maya            | Dismiss / to Maya   | asks Oracle / to Maya
+plan                      | nothing  | neither | neither               | plan                   | cancels plan           | cancels plan           | neither             | plan
+plan                      | question | neither | neither               | neither                | neither                | cancels plan           | neither             | plan
+plan                      | ready    | neither | neither               | neither                | cancels plan           | cancels plan           | neither / to Rowan  | plan
+plan                      | charter  | neither | neither               | neither                | cancels plan           | cancels plan           | Dismiss / to Rowan  | plan
+plan                      | red CI   | neither | neither               | neither                | cancels plan           | cancels plan           | Dismiss / neither   | plan
+summary                   | nothing  | -       | neither / to Maya     | neither / to Maya      | closes card / to Maya  | closes card / to Maya  | closes card         | neither / to Maya
+summary                   | question | neither | neither               | neither / to Maya      | neither / to Maya      | closes card / to Maya  | closes card         | neither / to Maya
+summary                   | ready    | neither | neither               | neither / to Rowan     | closes card / to Rowan | closes card / to Rowan | closes card         | neither / to Rowan
+summary                   | charter  | neither | neither               | neither / to Rowan     | closes card / to Rowan | closes card / to Rowan | closes card         | neither / to Rowan
+summary                   | red CI   | neither | neither               | neither / to Maya      | closes card / to Maya  | closes card / to Maya  | closes card         | neither / to Maya
+summary, no button        | nothing  | -       | asks Oracle / to Maya | asks Oracle / to Maya  | closes card / to Maya  | closes card / to Maya  | closes card         | asks Oracle / to Maya
+summary, no button        | question | Allow   | Allow                 | Allow / to Maya        | Deny / to Maya         | closes card / to Maya  | closes card         | asks Oracle / to Maya
+summary, no button        | ready    | Merge   | Merge                 | asks Oracle / to Rowan | closes card / to Rowan | closes card / to Rowan | closes card         | asks Oracle / to Rowan
+summary, no button        | charter  | Confirm | Confirm               | asks Oracle / to Rowan | closes card / to Rowan | closes card / to Rowan | closes card         | Confirm / to Rowan
+summary, no button        | red CI   | Fix it  | Fix it                | asks Oracle / to Maya  | closes card / to Maya  | closes card / to Maya  | closes card         | asks Oracle / to Maya
+routes                    | nothing  | route 1 | route 1               | route 1                | closes card            | closes card            | closes card         | route 1
+routes                    | question | neither | neither               | neither                | neither                | closes card            | closes card         | neither
+routes                    | ready    | neither | neither               | neither                | closes card            | closes card            | closes card         | neither
+routes                    | charter  | neither | neither               | neither                | closes card            | closes card            | closes card         | neither
+routes                    | red CI   | neither | neither               | neither                | closes card            | closes card            | closes card         | neither
+plain answer              | nothing  | -       | asks Oracle           | asks Oracle            | closes card            | closes card            | closes card         | asks Oracle
+plain answer              | question | Allow   | Allow                 | Allow / asks Oracle    | Deny / closes card     | closes card            | closes card         | asks Oracle
+plain answer              | ready    | Merge   | Merge                 | asks Oracle            | closes card            | closes card            | closes card         | asks Oracle
+plain answer              | charter  | Confirm | Confirm               | asks Oracle            | closes card            | closes card            | closes card         | Confirm / asks Oracle
+plain answer              | red CI   | Fix it  | Fix it                | asks Oracle            | closes card            | closes card            | closes card         | asks Oracle
+plan + summary            | nothing  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary            | question | neither | neither               | neither                | neither                | cancels plan           | closes card         | plan
+plan + summary            | ready    | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary            | charter  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary            | red CI   | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary, no button | nothing  | neither | neither               | plan                   | cancels plan           | cancels plan           | closes card         | plan
+plan + summary, no button | question | neither | neither               | neither                | neither                | cancels plan           | closes card         | plan
+plan + summary, no button | ready    | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary, no button | charter  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + summary, no button | red CI   | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + routes             | nothing  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + routes             | question | neither | neither               | neither                | neither                | cancels plan           | closes card         | plan
+plan + routes             | ready    | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + routes             | charter  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + routes             | red CI   | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + plain answer       | nothing  | neither | neither               | plan                   | cancels plan           | cancels plan           | closes card         | plan
+plan + plain answer       | question | neither | neither               | neither                | neither                | cancels plan           | closes card         | plan
+plan + plain answer       | ready    | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + plain answer       | charter  | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+plan + plain answer       | red CI   | neither | neither               | neither                | cancels plan           | cancels plan           | closes card         | plan
+`
+
+const rows = TABLE.trim().split('\n').map((l) => l.split('|').map((c) => c.trim()))
+const words = rows[0]!.slice(2)
+for (const oracle of Object.keys(ORACLE))
+  for (const plan of [false, true]) {
+    // a notice of Oracle's takes no answer, so it changes nothing
+    const front = [plan ? 'plan' : '', oracle === 'notice' ? '' : oracle].filter(Boolean).join(' + ') || 'nothing'
+    test(`who gets a short answer with ${front}${oracle === 'notice' ? ' and a notice' : ''} in front`, async () => {
+      for (const inbox of Object.keys(INBOX)) {
+        const is = [front, inbox]
+        for (const word of words) {
+          const byKey = await got(plan, oracle, inbox, typed(word === 'Enter' ? '' : word))
+          const spoken = word === 'Enter' ? byKey : await got(plan, oracle, inbox, said(word === '1' ? 'Option 1.' : word))
+          is.push(spoken === byKey ? spoken : `${spoken} / ${byKey}`)
+        }
+        assert.deepEqual(is, rows.find((r) => r[0] === front && r[1] === inbox))
+      }
+    })
+  }
+
+const HELD = 'Nothing was answered. Say “confirm” or “cancel” for the plan, or click a button.'
+const toasts = () => useApp.getState().toasts.map((t) => t.text)
+/** the Inbox's card in front, with these buttons */
+const buttons = (...labels: string[]) => useInbox.setState({ items: [{ key: 'k', kind: 'approval', actions: labels.map((l) => button(l)) }], front: 'k' } as never)
+
+test('a card that is folded away is not in front: no key and no short word answers what is not in view', async () => {
+  for (const [oracle, word, is] of [['', '', '-'], ['', '1', 'to Maya'], ['', 'allow', 'asks Oracle'], ['routes', '', 'route 1'], ['routes', '1', 'route 1']] as const) {
+    const act = word === 'allow' ? said(word) : typed(word)
+    assert.equal(await got(false, oracle, 'question', () => (useInbox.setState({ folded: true }), act())), is, `${oracle} ${word}`)
+  }
+  assert.equal(await got(true, '', 'question', () => (useInbox.setState({ folded: true }), said('yes')())), 'plan')
+})
+
+test('typed beside an agent that would get it, only a plain yes or no is for the plan', async () => {
+  for (const word of ['confirm', 'Confirm.', 'confirm it, please']) assert.equal(await got(true, '', 'ready', typed(word)), 'plan', word)
+  for (const word of ['cancel', 'Cancel that.', 'okay, cancel the plan', 'never mind', 'don’t', 'no']) assert.equal(await got(true, '', 'ready', typed(word)), 'cancels plan', word)
+  for (const word of ['no, use the other one', 'confirm that the tests pass', 'stop the server first', 'go on with the second part']) assert.equal(await got(true, '', 'ready', typed(word)), 'to Rowan', word)
+})
+
+test('a plan that is on the screen for longer than a minute runs no more, and holds Enter like any other', async () => {
+  const old = (act: () => unknown) => () => (useVoice.setState((s) => ({ pending: { ...s.pending!, at: Date.now() - 60_000 } })), act())
+  assert.equal(await got(true, '', 'ready', old(typed(''))), 'neither')
+  for (const act of [typed('confirm'), said('confirm')]) {
+    assert.equal(await got(true, '', 'ready', old(act)), 'DROPS PLAN')
+    assert.equal(useVoice.getState().reply, 'I asked more than a minute ago, so I did nothing. Say it again.')
+  }
+})
+
+test('the line about the plan is there once, however often Enter is pressed', async () => {
+  await got(true, '', 'ready', async () => (await typed('')(), await typed('')()))
+  assert.deepEqual(toasts(), [HELD])
+})
+
+test('a button of the Inbox is said by its number or by all of its words, digits too', async () => {
+  for (const [word, is] of [
+    ['Option 1.', 'Use port 8080'], ['1.', 'Use port 8080'], ['number 2, please', 'Fix it'], ['the second one', 'Fix it'], ['Option three', 'Use port 80'],
+    ['Use port 80.', 'Use port 80'], ['use port 8080', 'Use port 8080'], ['Fix it', 'Fix it'],
+    ['use port', 'asks Oracle'], ['is there 1 left', 'asks Oracle'], ['option 4', 'asks Oracle']
+  ] as const) assert.equal(await got(false, '', 'nothing', () => (buttons('Use port 8080', 'Fix it', 'Use port 80'), said(word)())), is, word)
+})
+
+test('a spoken "close it" does not close a card that came to the front while it was said', async () => {
+  assert.equal(await got(false, '', 'charter', () => (useVoice.setState({ heardFront: 'another' }), said('close it')())), '-')
+  assert.equal(useVoice.getState().reply, 'The card in front changed while you spoke, so nothing was answered.')
+})

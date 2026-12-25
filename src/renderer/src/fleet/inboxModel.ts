@@ -89,6 +89,9 @@ export function frontItem(): InboxItem | null {
   return items.find((i) => i.key === front) ?? items[0] ?? null
 }
 
+/** The card in front, unless it is folded away: a key, or a word that names nothing, does not answer what is not in view. */
+export const openItem = () => (useInbox.getState().folded ? null : frontItem())
+
 export function frontIndex(): number {
   const { items } = useInbox.getState()
   const f = frontItem()

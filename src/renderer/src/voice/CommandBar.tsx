@@ -6,15 +6,15 @@ import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentColor, agentLabel } from '../engine/consoles'
 import { STATUS_TEXT } from '../orchestration/fleet'
 import { nameOf, norm } from './actions'
-import { barConsole, isReply, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
+import { barConsole, digit, enter, runSlash, switchBar, useBar, useToTeam } from './bar'
 import { ModelPicker } from './ModelPicker'
-import { parseSlash, slashOptions } from './slash'
-import { cancelPending, runCommand, summaryInView } from './planner'
+import { slashOptions } from './slash'
+import { cancelPending, runCommand } from './planner'
 import { cancelListening, toggleListening } from './stt'
 import { stopSpeaking } from './tts'
 import { useThread, useVoice } from './thread'
-import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
-import { cycleFront, frontItem, runAction, sayAnswered, settled, toggleInbox, useInbox } from '../fleet/inboxModel'
+import { useHelm } from './helm/helm'
+import { cycleFront, toggleInbox, useInbox } from '../fleet/inboxModel'
 import { OracleOrb } from './OracleOrb'
 
 // Bottom command bar: orb · input (@mentions) · ^ thread · stop · Helm toggle · mic.
@@ -285,36 +285,11 @@ export function CommandInput({
 
   const submit = () => {
     const t = text.trim()
-    if (!t) {
-      // Enter in an empty bar runs Helm's first suggestion, else the Inbox's highlighted answer
-      const i = primaryIndex()
-      if (i != null) return runHelmOption(i)
-      const f = primary ? frontItem() : null
-      const p = f ? f.actions.findIndex((a) => a.primary) : -1
-      if (f && p >= 0 && !summaryInView() && settled()) runAction(f, p)
-      return
-    }
     setText('')
     setCaret(0)
     histPos.current = null
-    // a question or finished work in front: the words go to that agent
-    const f = primary && !useHelm.getState().card ? frontItem() : null
-    // "/data" can be the answer to it: then only a command known here is one
-    if (primary && (!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return void useBar.setState({ once: false })
-    if (f?.replyTo && isReply(t)) {
-      useThread.getState().add('user', `→ ${f.replyTo.label}: ${t}`, 'typed', t)
-      const sent = Promise.resolve(f.replyTo.send(t))
-      // only a reply that leaves at once is reported as sent: a charter is edited in front of you,
-      // and work for a team waits at the gate, where the card that comes up is the feedback
-      if (f.kind === 'charter') useApp.getState().toast('The charter now says that', 'ok')
-      else if (f.kind === 'ask') void sent.then((ok) => ok && sayAnswered(f))
-      return
-    }
-    // an answer to Oracle's card or to "confirm?", and "@name …", are the planner's in either mode
-    const team = toTeam()
-    useBar.setState({ once: false })
-    if (primary && !team && !t.startsWith('@') && !useHelm.getState().card && !useVoice.getState().pending) return void tellClaude(t)
-    runCommand(t, 'typed')
+    if (primary) enter(t)
+    else if (t) runCommand(t, 'typed')
   }
 
   /** Tab / Shift+Tab, Ctrl+I and number keys drive the Inbox tray from the bar. */
@@ -330,14 +305,9 @@ export function CommandInput({
       toggleInbox()
       return true
     }
-    if (!text && !e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key) && !useHelm.getState().card) {
-      const f = frontItem()
-      const i = Number(e.key) - 1
-      if (f && i < f.actions.length) {
-        e.preventDefault()
-        if (!summaryInView() && settled()) runAction(f, i)
-        return true
-      }
+    if (!text && !e.ctrlKey && !e.altKey && !e.metaKey && /^[1-9]$/.test(e.key) && digit(Number(e.key))) {
+      e.preventDefault()
+      return true
     }
     return false
   }

@@ -1,5 +1,6 @@
 // Command routing for the bar and push-to-talk:
-//   1. a pending confirmation consumes "confirm" / "cancel"
+//   1. short answers to what is in front: a plan that waits for "confirm", Oracle's card, the Inbox's. One that could be
+//      for two of them is for neither (held)
 //   2. dictation: "@maya …", "Maya, …", "to Maya, …" → typed into those consoles (voice: no Enter; typed: Enter)
 //   3. a fast local rule parser for common board commands (offline, instant)
 //   4. Helm (settings.helm): reads the whole board, answers and/or suggests 1-3 one-click routes
@@ -35,8 +36,8 @@ import {
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm } from './helm/helm'
-import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm, wordsOf } from './helm/helm'
+import { cycleFront, frontItem, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -691,26 +692,22 @@ async function execute(actions: Action[], sayText: string) {
 // is for the project it was asked in, for a minute: not for whatever board is open when someone
 // finally says "confirm".
 const CONFIRM_RE = /^(confirm|confirmed|yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|proceed|affirmative|correct|confirm it)( please)?$/
-const CANCEL_RE = /\b(cancel|no|nope|stop|never ?mind|abort|don'?t|wait|forget it|scratch that|not now)\b/
+const CANCELS = "cancel|no|nope|stop|never ?mind|abort|don'?t|wait|forget it|scratch that|not now"
+const CANCEL_RE = new RegExp(`\\b(${CANCELS})\\b`)
+/** Nothing but a no: "no, use the other one" is an answer to somebody's question. */
+const ONLY_CANCEL = new RegExp(`^((ok|okay|no) )?(${CANCELS})( it| that| the plan)?( please)?$`)
 const PENDING_MS = 60_000
 
-/** The parked plan, while it still applies: same project, asked recently. */
-function livePending() {
-  const p = useVoice.getState().pending
-  if (!p) return null
-  if (p.projectId === useApp.getState().project?.id && Date.now() - p.at < PENDING_MS) return p
-  setVoice({ pending: null })
-  return null
-}
-
 export async function confirmPending() {
-  const p = livePending()
+  const p = useVoice.getState().pending
   if (!p) return
   setVoice({ pending: null })
-  // its steps name what was in front of the user then (freezeTargets): another workspace now is
+  // its steps name what was in front of the user then (freezeTargets): another project or workspace now is
   // another board, and a confirm said to it is not about the plan that was described
-  if (p.workspaceId !== undefined && p.workspaceId !== useApp.getState().project?.activeWorkspaceId) {
-    reply('The board changed since I asked, so I did nothing. Say it again.')
+  const { project } = useApp.getState()
+  const moved = p.projectId !== project?.id || (p.workspaceId !== undefined && p.workspaceId !== project?.activeWorkspaceId)
+  if (moved || Date.now() - p.at >= PENDING_MS) {
+    reply(`${moved ? 'The board changed since I asked' : 'I asked more than a minute ago'}, so I did nothing. Say it again.`)
     return
   }
   thread().add('system', 'Confirmed.')
@@ -750,15 +747,17 @@ export async function plan(said: Action[], sayText: string, userText: string, fr
 const SPOKEN_INDEX: Record<string, number> = { one: 0, first: 0, '1': 0, two: 1, second: 1, '2': 1, three: 2, third: 2, '3': 2, four: 3, fourth: 3, '4': 3 }
 
 /** Which of the Inbox front card's buttons a short spoken answer means, if any. */
-export function inboxPick(light: string): number | 'next' | null {
-  const f = frontItem()
+export function inboxPick(said: string): number | 'next' | null {
+  const f = openItem()
   if (!f) return null
-  const t = light.replace(/\b(please|the|it|that)\b/g, ' ').replace(/\s+/g, ' ').trim()
+  const short = (s: string) => wordsOf(wordsOf(s).replace(/\b(please|the|it|that)\b/g, ' '))
+  const t = short(said)
+  if (!t) return null
   if (/^(next|skip|next one)$/.test(t)) return 'next'
   const m = /^(?:option|number|choice|answer)? ?(one|two|three|four|first|second|third|fourth|[1-4])(?: one)?$/.exec(t)
   const spokenAt = m ? SPOKEN_INDEX[m[1] ?? ''] : undefined
   if (spokenAt !== undefined && spokenAt < f.actions.length) return spokenAt
-  const byLabel = f.actions.findIndex((a) => a.label.toLowerCase().replace(/[^a-z ]/g, '').trim() === t)
+  const byLabel = f.actions.findIndex((a) => short(a.label) === t)
   if (byLabel >= 0) return byLabel
   // a plain yes allows a prompt, but never merges: that takes saying "merge" (the button's label, above)
   if (f.kind === 'approval') {
@@ -774,14 +773,35 @@ export function inboxPick(light: string): number | 'next' | null {
   return null
 }
 
+/** Tells the user what to do where a bare answer went to nobody. */
+function unanswered() {
+  const app = useApp.getState()
+  // (the caption has the plan, and no room for a reply)
+  const line = 'Nothing was answered. Say “confirm” or “cancel” for the plan, or click a button.'
+  if (!useVoice.getState().pending) showReply(`Nothing was answered. Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`)
+  else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
+}
+
 /**
- * Whether a summary is up with its button in view (helm/tried.ts). Enter, a number or a spoken pick may then be
- * meant for that button, so it answers nothing in the Inbox, and the user is told.
+ * An empty Enter, a number, a yes or a button's name that comes with two things in front it could be for: a plan that
+ * waits, a card of Oracle's with a button, the Inbox's card. It answers neither, and the user is told what to do.
+ * A plan takes no key and no number at all, and a yes only where nothing else is in front. What counts is what
+ * is on the screen, so a plan that is too old to run holds them as well.
  */
-export function summaryInView(): boolean {
-  if (!useHelm.getState().tried?.to) return false
-  showReply("Nothing was answered. Close Oracle's summary first, or click its button.")
+export function held(yes = false): boolean {
+  const others = [useHelm.getState().tried?.to || primaryIndex() !== null, openItem()].filter(Boolean).length
+  if (useVoice.getState().pending ? yes && !others : others < 2) return false
+  unanswered()
   return true
+}
+
+/**
+ * Whether what is typed is for a plan that waits or for Oracle's summary, also where an agent in front of the Inbox, or
+ * the one that is selected, would get it: the words that the plan asks for, and those that close the summary.
+ */
+export function forOracle(text: string): boolean {
+  const words = wordsOf(text)
+  return (!!useVoice.getState().pending && (CONFIRM_RE.test(words) || ONLY_CANCEL.test(words))) || (!!useHelm.getState().tried && CLOSE.test(words))
 }
 
 /** Push-to-talk began: remember which Inbox card the user is looking at as they speak. */
@@ -797,7 +817,7 @@ export async function runCommand(raw: string, source: Source) {
   if (!app.project) return
   thread().add('user', text, source)
   setVoice({ transcript: text, reply: '', captionUntil: Date.now() + 8000 })
-  const light = text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const light = text.toLowerCase().replace(/’/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
 
   // 0. "stop everything" comes before whatever else its "stop" could mean: a no to a waiting plan, or
   // quiet, please
@@ -809,18 +829,42 @@ export async function runCommand(raw: string, source: Source) {
     return plan(stop.actions, stop.say, text, false)
   }
 
-  // what it is to Oracle's card, if one is up. It can be a number, or have a name in any script
-  const pick = pickHelmOption(text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' '))
-  const { tried } = useHelm.getState()
+  // what it is to Oracle's card and to the Inbox's, if they are up. It can be a number, or have a name in any script
+  const words = wordsOf(text)
+  const pick = pickHelmOption(words)
+  const inbox = inboxPick(words)
+  const { pending } = useVoice.getState()
+  const answer = (i: number) => {
+    const f = openItem()
+    // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the
+    // front, the prompt is answered elsewhere): a "yes" said to one approval must not approve the next
+    if (!f || f.key !== useVoice.getState().heardFront) return showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
+    showReply(`${f.actions[i]!.label}.`, 1500)
+    return runInboxAction(f, i)
+  }
+  const closeCard = () => {
+    dismissHelm()
+    stopSpeaking()
+    // Oracle may be at a question or a charter beside it: these two words are for that as well, "close it" is not
+    if (/^(cancel|never ?mind)$/.test(light)) useVoice.getState().cancelThinking?.()
+    showReply('Okay.', 1500)
+  }
 
-  // 1. confirmation. With a card of Oracle's up as well, the words that close it are not for the plan, and a yes may be
-  // for a button of it: then the plan takes only the "confirm" that it asked for
-  const closes = pick === 'dismiss' && !CANCEL_RE.test(light)
-  if (livePending() && !closes) {
-    const button = !!tried?.to || primaryIndex() !== null
-    if (button && (pick === 'step' || YES.test(light) || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
-      return app.toast('Nothing was answered. Say “confirm” for the plan, or click a button.', 'warn')
-    }
+  // 1. words that close are for Oracle's card, then for the Inbox's, and never for a plan that waits
+  if (pick === 'dismiss' && !CANCEL_RE.test(light)) return closeCard()
+  if (CLOSE.test(words)) {
+    const i = source === 'voice' ? (openItem()?.actions.findIndex((a) => a.label === 'Dismiss') ?? -1) : -1
+    if (i >= 0) return answer(i)
+    if (pending) return unanswered()
+  }
+
+  // 2. a bare answer, where it could be for two. The "confirm" that a plan asks for is for the plan
+  const yes = YES.test(light) || CONFIRM_RE.test(light)
+  if (!(pending && light.startsWith('confirm')) && (yes || NUMBER.test(words) || pick === 'step' || typeof inbox === 'number') && held(yes)) return
+  if (source === 'voice' && inbox === 'next') return cycleFront(1)
+
+  // 3. a plan that waits
+  if (pending) {
     if (CANCEL_RE.test(light)) return cancelPending()
     if (CONFIRM_RE.test(light)) return confirmPending()
     setVoice({ pending: null })
@@ -834,35 +878,12 @@ export async function runCommand(raw: string, source: Source) {
     reply(`Brainstorming ${topic} with a panel of three. Ideas land on the board.`)
     return
   }
-  // spoken answers to the Inbox's front card: "allow", "deny", "merge", "option two", "next"
-  if (source === 'voice' && !useHelm.getState().card) {
-    const i = inboxPick(light)
-    if (i === 'next') return cycleFront(1)
-    const f = frontItem()
-    const action = f && i != null ? f.actions[i] : undefined
-    if (f && i != null && action) {
-      if (summaryInView()) return
-      // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the
-      // front, the prompt is answered elsewhere): a "yes" said to one approval must not approve the next
-      if (f.key !== useVoice.getState().heardFront) {
-        showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
-        return
-      }
-      showReply(`${action.label}.`, 1500)
-      return runInboxAction(f, i)
-    }
-  }
+  // 4. spoken answers to the Inbox's front card: "allow", "deny", "merge", "option two"
+  if (source === 'voice' && typeof inbox === 'number') return answer(inbox)
   // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it. A summary is
   // dismissed as well, but no word clicks its button
-  if (pick === 'dismiss') {
-    dismissHelm()
-    stopSpeaking()
-    // Oracle may be at a question or a charter beside it: these two words are for that as well, "close it" is not
-    if (/^(cancel|never ?mind)$/.test(light)) useVoice.getState().cancelThinking?.()
-    showReply('Okay.', 1500)
-    return
-  }
-  if (pick === 'step' && summaryInView()) return
+  if (pick === 'dismiss') return closeCard()
+  if (pick === 'step' && useHelm.getState().tried?.to) return unanswered()
   if (typeof pick === 'number') return runHelmOption(pick)
   if (useHelm.getState().card) dismissHelm()
   if (/^(stop|stop talking|shut up|be quiet|quiet|silence|cancel|never ?mind)$/.test(light)) {
@@ -872,7 +893,7 @@ export async function runCommand(raw: string, source: Source) {
     return
   }
 
-  // 2. dictation / direct orders: voice only types ("the Enter is yours"), typed @mentions submit
+  // 5. dictation / direct orders: voice only types ("the Enter is yours"), typed @mentions submit
   const d = parseDictation(text)
   if (d) {
     const submit = source === 'typed'
@@ -892,11 +913,11 @@ export async function runCommand(raw: string, source: Source) {
     }
   }
 
-  // 3. local rules
+  // 6. local rules
   const local = parseLocal(text)
   if (local) return plan(source === 'voice' ? local.actions.map((a) => (a.type === 'send' ? { ...a, spoken: true } : a)) : local.actions, local.say, text, false)
 
-  // 4. Helm reads the whole board and suggests the best route
+  // 7. Helm reads the whole board and suggests the best route
   let helmFailed = false
   if (app.settings.helm !== false) {
     try {
@@ -916,7 +937,7 @@ export async function runCommand(raw: string, source: Source) {
   const board = looksLikeBoardCommand(text)
   if (helmFailed) app.toast(`Oracle couldn't plan that. ${board ? 'The planner is asked instead.' : 'It goes to the Lead when you confirm the card that opens.'}`, 'warn')
 
-  // 5a. work for the team: anything that isn't about the board itself goes to the Lead
+  // 8a. work for the team: anything that isn't about the board itself goes to the Lead
   if (!board) {
     try {
       const lead = await sendGoal(text)
@@ -932,7 +953,7 @@ export async function runCommand(raw: string, source: Source) {
     return
   }
 
-  // 5b. CLI planner for board commands the local rules didn't catch
+  // 8b. CLI planner for board commands the local rules didn't catch
   try {
     const asked = useApp.getState().project?.id
     const res = await askPlanner(text)
