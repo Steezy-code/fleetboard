@@ -83,6 +83,23 @@ export function trimBuffer(buffer: string, max = MAX_BUFFER): string {
 /** Everything the console started: its process group (POSIX), its process tree (Windows). */
 const killGroup = (pid: number) => killTree(pid, 'SIGKILL')
 
+/**
+ * Windows: end the thread node-pty reads a console's output on (30 to 40 MB each), once the console has
+ * ended. node-pty (read in 1.1.0) does that only in its own kill(), and that is not for a console that has
+ * ended: it starts process.execPath, which in the packaged app is Fleetboard again, and then ends whatever
+ * has the console's old pid by now. So this reaches for the thread's own dispose(), which ends it a second
+ * later and touches no process. A node-pty made differently is left as it is (test/unit/pty-release.test.ts
+ * then says so).
+ *
+ * ponytail: the console's input pipe stays open, and with it a conhost.exe of about 1.4 MB, until the app
+ * quits. Closing the pipe would end that too, and with it whatever the console left running in its terminal
+ * (`start /b`), and there is no cheap way to know that nothing is.
+ */
+export function releaseReader(proc: pty.IPty) {
+  const reader = (proc as { _agent?: { _conoutSocketWorker?: { dispose?: unknown } } | null })._agent?._conoutSocketWorker
+  if (typeof reader?.dispose === 'function') reader.dispose()
+}
+
 type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 
@@ -299,6 +316,8 @@ export class PtyManager {
         }
       }
     })
+    // node-pty reports the exit only after it has closed the console's output: nothing can still arrive
+    if (IS_WIN) proc.onExit(() => releaseReader(proc))
     return this.info(s)
   }
 

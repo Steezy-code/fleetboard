@@ -45,12 +45,7 @@ async function reached(...extraArgs: string[]): Promise<string[]> {
   const id = `c${n++}`
   const ended = new Promise<void>((resolve) => ptys.onExit((x) => x === id && resolve()))
   await ptys.spawn({ id, agentId: 'fb-echo', cwd: dir, cols: 80, rows: 24, extraArgs })
-  const { _agent } = (ptys as any).sessions.get(id).proc
   await ended
-  // node-pty keeps its output worker and pipes after a console ends by itself: this process would never exit
-  _agent._conoutSocketWorker.dispose()
-  _agent.inSocket.destroy()
-  _agent.outSocket.destroy()
   assert.ok(!fs.existsSync(path.join(dir, 'PWNED.txt')), 'no argument ran as a command')
   return fs.existsSync(seen) ? JSON.parse(fs.readFileSync(seen, 'utf8')) : ['(never started)']
 }

@@ -98,6 +98,26 @@ A camera step writes the camera into the open project, so everything that select
 - The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers. The panels had little in them: a large open file or a long memory list was not measured.
 - Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
 
+### On Windows a closed console gives its memory back
+
+node-pty 1.1.0 reads each console's output on a thread of its own and ends that thread only in its own `kill()`, which Fleetboard does not use: it ends a console's process tree with taskkill. So every console ever opened kept its thread until the app quit. Now the thread is ended about a second after the console has.
+
+One console opened and closed first, so that what loads once is not counted. Then 1 and 20 more one after another, half closed and half ending by themselves, then 10 at once, through the real `PtyManager` in Electron's Node outside the running app. The figures are 30 s after the last one closed, with a forced garbage collection, for each of those 31:
+
+| Kept by each closed console | Before | After |
+|---|---:|---:|
+| node-pty's threads | 1 | 0 |
+| Main's private memory | 30 MB | 0 |
+| Main's handles | 22 | 4 |
+| Named pipes | 3 | 2 |
+| `conhost.exe` processes, 1.4 MB private each | 1 | 1 |
+
+- Main's private memory went from 111 to 1,043 MB over the 31 before, and from 93 to 84 MB after. Before, it did not come back by itself. In plain Node each kept 42 MB.
+- While it is open a console costs main about 34 MB, before and after, besides its `conhost.exe` and the programs in it.
+- The `conhost.exe` and what belongs to it stay until the app quits. It would end if main closed the console's input pipe, but so would whatever the console had left running in its terminal (`start /b` in cmd), as a test with such a program showed. node-pty has let go of the console by then, so nothing says whether there is one.
+- The programs a console leaves behind run on as before. What they print is now dropped; it used to fill a pipe that nobody read, which holds such a program up once the pipe is full.
+- node-pty has no public way to do this. Its `kill()` is not one for a console that has ended: it starts `process.execPath`, which is Fleetboard itself in the packaged app, and ends what has the console's old process number. So `releaseReader` in `pty.ts` reaches for the thread's own `dispose()`, and `test/unit/pty-release.test.ts` fails on Windows if an upgrade changes that.
+
 ### Board saves hold main for about half as long; they are still synchronous
 
 A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, 400 ms apart, in Electron's Node outside the running app, median and p95:

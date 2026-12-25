@@ -49,12 +49,7 @@ test('a console does not get it', windows, async () => {
   fs.writeFileSync(tool, `@set > "${seen}"\r\n`)
   const ended = new Promise<void>((resolve) => ptys.onExit(() => resolve()))
   await ptys.spawn({ id: 'c', agentId: 'fb-guard', cwd: dir, cols: 80, rows: 24 })
-  const { _agent } = (ptys as any).sessions.get('c').proc
   await ended
-  // node-pty keeps its output worker and pipes after a console ends by itself: this process would never exit
-  _agent._conoutSocketWorker.dispose()
-  _agent.inSocket.destroy()
-  _agent.outSocket.destroy()
   const env = fs.readFileSync(seen, 'utf8')
   assert.match(env, /^FB_CONSOLE_ID=c\r?$/m)
   assert.doesNotMatch(env, new RegExp(VARIABLE, 'i'))
