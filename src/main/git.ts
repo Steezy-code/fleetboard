@@ -5,7 +5,7 @@ import type { MainContext } from './context'
 import { which } from './env'
 import { readRegularFile } from './paths'
 import { allowed } from './roots'
-import { ghEnv, run, git as runGit, type GitOpts, type RunOut } from './run'
+import { ghEnv, run, git as runGit, strayFolder, type GitOpts, type RunOut } from './run'
 
 // Git card / GitHub panel IPC. Every handler resolves to { ok: true, ... } or { ok: false, error }.
 
@@ -272,6 +272,8 @@ async function push(cwd: string): Promise<GitResult<{ output: string; setUpstrea
 async function pull(cwd: string): Promise<GitResult<{ output: string }>> {
   if (!validCwd(cwd)) return fail('Folder not found')
   if (!(await hasUpstream(cwd))) return fail('This branch has no upstream to pull from')
+  const stray = await strayFolder(cwd)
+  if (stray) return fail(`Not pulled: ${stray}`)
   // fetch + fast-forward rather than `git pull`: a user's pull.rebase=true would turn the pull into a
   // rebase, which refuses to run with any uncommitted change. A fast-forward keeps unrelated local
   // edits and still refuses (safely) when the branches have diverged.
@@ -315,6 +317,8 @@ async function checkout(cwd: string, branch: string, create = false): Promise<Gi
   if (!validCwd(cwd)) return fail('Folder not found')
   const name = (branch ?? '').trim()
   if (!name || name.startsWith('-')) return fail('Bad branch name')
+  const stray = await strayFolder(cwd)
+  if (stray) return fail(`Not checked out: ${stray}`)
   // "--": without it git reads a name that happens to match a path as a pathspec, so a checkout of
   // "." or "src" quietly threw away the uncommitted work there instead of switching branch. Real
   // branches and a bare commit id (a detached HEAD, as remote branches use) are unaffected.

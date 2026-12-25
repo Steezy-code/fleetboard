@@ -31,7 +31,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { declareProject } = await import('../../src/main/roots')
-const { git } = await import('../../src/main/run')
+const { git, strayFolder } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (d: string, files: Record<string, string>) => {
   for (const [name, text] of Object.entries(files)) {
@@ -189,6 +189,8 @@ await team('pointer', pointer, { mine: submodule, project: '' })
 for (const id of ['one', 'two']) await team(id, work)
 const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
+const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
+await team('stray', anew)
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
 /** how long it takes to end a console */
@@ -196,6 +198,7 @@ let stopping = Promise.resolve()
 register({ ipc: ipcMain, ptys: { folders: () => [] }, emit: () => {} } as any)
 await fleet.register({ ipc: ipcMain, emit: () => {}, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: () => stopping, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)
+;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
 /** a team with a card for what is on its branch now */
 const teamOf = async (id: string) => {
   const at = teams.get(id)!
@@ -320,6 +323,97 @@ test('a merge goes by no option in a config that settles a conflict without a wo
   assert.equal(await plainMerge(crew.d, crew.merge, /CONFLICT \(content\)/), '')
 })
 
+/**
+ * `core.worktree` names the folder that git writes the files to. With it on one above `top`, beside it, in it or in another
+ * repository, `does` is refused, says so, and writes nothing anywhere.
+ */
+async function onlyHere(top: string, does: () => Promise<string>, not: string, ...where: string[]) {
+  const beside = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  // one that says it has the same repository
+  const claims = fs.mkdtempSync(path.join(ALL, 'claims-'))
+  const own = g(top, 'rev-parse', '--absolute-git-dir')
+  fs.writeFileSync(path.join(claims, '.git'), `gitdir: ${own}\n`)
+  const before = head(top)
+  for (const to of [path.dirname(top), repo().d, beside, claims, path.join(top, 'infra')]) {
+    g(top, 'config', ...where, 'core.worktree', to)
+    const said = await does()
+    g(top, 'config', ...where, '--unset', 'core.worktree')
+    assert.ok(said.startsWith(`${not}: git would write to ${to.replaceAll('\\', '/')}, which is not the folder of this repository. The setting core.worktree in ${own} says so. Take it out, then try again.`), said)
+    assert.deepEqual([fs.existsSync(path.join(to, 'other')), head(top), g(top, 'status', '--porcelain')], [false, before, ''])
+  }
+  g(top, 'config', ...where, 'core.worktree', path.join(beside, 'gone'))
+  assert.match(await does(), new RegExp(`^${not}: git did not say which folder it would write to \\(`))
+  g(top, 'config', ...where, '--unset', 'core.worktree')
+}
+
+test('a merge writes to the folder of its repository or not at all, whatever core.worktree says, and so does its Undo', async () => {
+  const at = await solo(anew)
+  const p = await at.look()
+  await onlyHere(at.d, () => at.merge(p), 'Not merged')
+  assert.equal(await at.merge(p), '')
+
+  // a worker's branch into the Lead's: a worktree can have settings of its own
+  const crew = teams.get('stray')!
+  g(crew.top, 'branch', 'strays')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  g(crew.d, 'config', 'extensions.worktreeConfig', 'true')
+  const { members } = fleet.fleetState('stray')!
+  members.w = { ...members.stray!, id: 'w', name: 'Worker', role: 'worker', leadId: 'stray', cwd: ALL, branch: 'strays' }
+  const lead = () => tool('stray', 'fleet_merge', { worker: 'Worker' })
+  await onlyHere(crew.top, lead, 'Not merged', '--worktree')
+  assert.match(await lead(), /^Merged /)
+  await teamOf('stray')
+  await onlyHere(crew.d, crew.merge, 'Not merged')
+  assert.equal(await crew.merge(), '')
+  const undo = async () => (await fleet.revertMerge('stray', head(crew.d))).error ?? ''
+  await onlyHere(crew.d, undo, 'Not undone')
+  assert.equal(await undo(), '')
+  for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
+})
+
+test('nor do Pull and Checkout in the Git card write to another folder', async () => {
+  const { d } = repo()
+  g(d, 'checkout', '-q', '-b', 'theirs')
+  anew(d)
+  g(d, 'push', '-q', 'origin', 'theirs:main')
+  g(d, 'checkout', '-q', 'main')
+  g(d, 'branch', '-q', '-u', 'origin/main')
+  declareProject(d)
+  const says = (channel: string, ...args: string[]) => async () => (await ipcMain.invoke(channel, d, ...args)).error ?? ''
+  await onlyHere(d, says('git:checkout', 'theirs'), 'Not checked out')
+  await onlyHere(d, says('git:pull'), 'Not pulled')
+  assert.equal(await says('git:pull')(), '')
+  assert.ok(fs.existsSync(path.join(d, 'other', 'new.txt')))
+})
+
+test('a repository whose files are elsewhere than its .git, or that is reached another way, is merged into as ever', async () => {
+  const { d } = repo()
+  submodule(d)
+  // git's own: each submodule has the key
+  const sub = path.join(d, 'sub')
+  assert.equal(g(sub, 'config', 'core.worktree'), '../../../sub')
+  const linked = `${d}-linked`
+  g(d, 'worktree', 'add', '-q', '-b', 'linked', linked)
+  const apart = `${d}-apart`
+  g(ALL, 'init', '-q', '--separate-git-dir', `${d}-apart-git`, apart)
+  commit(apart, 'one', { 'app/a.ts': 'a\n' })
+  const link = `${d}-link`
+  fs.symlinkSync(d, link, 'junction')
+  const folders = { sub, linked, apart, link, 'in a folder': path.join(d, 'app'), 'in a folder of a link': path.join(link, 'app'), 'in one of a linked worktree': path.join(linked, 'app') }
+  for (const [name, folder] of Object.entries(process.platform === 'win32' ? { ...folders, casing: path.join(d.toUpperCase(), 'APP') } : folders)) assert.equal(await strayFolder(folder), '', name)
+  // named by the key in another way than git names it
+  g(d, 'config', 'core.worktree', link)
+  assert.equal(await strayFolder(d), '')
+
+  const root = sub
+  const { cwd, branch } = await createSolo(root, 'proj', 'Maya')
+  anew(cwd)
+  declareProject(root)
+  const p: SoloPreview = await ipcMain.invoke('solo:preview', root, 'proj', cwd)
+  await ipcMain.invoke('solo:merge', root, 'proj', cwd, branch, p.head, p.into)
+  assert.equal(fs.readFileSync(path.join(sub, 'other', 'new.txt'), 'utf8'), 'by an agent')
+})
+
 test('the Git card’s Pull goes by git’s own rules for a merge, or the user’s', async () => {
   const says = async (hooks: boolean) => (await git(made, ['config', '--get-regexp', '^merge\\.(directoryrenames|default)$'], { hooks })).stdout
   assert.deepEqual([await says(true), await says(false)], ['', 'merge.directoryrenames false\nmerge.default text\n'])
@@ -357,7 +451,6 @@ test('a push sends the commit alone, with no tag and no option from the config',
 
 test('the Git card’s Push is the user’s own, and goes by their settings', async () => {
   const { d, remote } = repo()
-  ;(await import('../../src/main/git')).register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: () => ({}) as any, emit: () => {} })
   declareProject(d)
   g(d, 'config', 'push.followTags', 'true')
   g(d, 'tag', '-a', 'v1', '-m', 'a release')

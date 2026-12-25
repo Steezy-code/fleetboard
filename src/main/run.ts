@@ -415,6 +415,27 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
 }
 
 /**
+ * Why files that git writes for a merge in `cwd` would land elsewhere, or ''. `core.worktree` in .git/config names the folder
+ * they go to. An agent can point it above the project, or at another repository, and git writes there and reports success.
+ * That there is such a key says nothing: git sets one in each submodule. So git itself is asked, twice. `cwd` must be inside
+ * the folder it would write to, which a folder beside is not, or one in the project. And from there it must find the same
+ * repository again, which it does not in a folder above, or in another repository. Git answers with real paths, whatever
+ * link or casing the folder was opened by.
+ *
+ * ponytail: a `.git` file in the folder above that names this repository would pass. Who can write that can write there.
+ */
+export async function strayFolder(cwd: string): Promise<string> {
+  const unknown = (r: RunOut) => `git did not say which folder it would write to (${r.stderr.trim().split('\n')[0]}).`
+  const here = await git(cwd, ['rev-parse', '--is-inside-work-tree', '--absolute-git-dir', '--show-toplevel'])
+  const [inside, repo, top = ''] = here.stdout.trim().split('\n')
+  if (here.code !== 0) return unknown(here)
+  const there = await git(top, ['rev-parse', '--absolute-git-dir'])
+  if (there.code < 0) return unknown(there)
+  if (inside === 'true' && there.stdout.trim() === repo) return ''
+  return `git would write to ${top}, which is not the folder of this repository. The setting core.worktree in ${repo} says so. Take it out, then try again.`
+}
+
+/**
  * How long an upload may take: the largest file GitHub takes on a free plan (2 GB) needs most of an hour at 5 Mbit/s. It is
  * not for a server that stops answering, which git-lfs gives up on by itself.
  */

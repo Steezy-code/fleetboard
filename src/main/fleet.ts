@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { endUpload, ghEnv, run, git as runGit, uploadLfs } from './run'
+import { endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -1192,6 +1192,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
     case 'fleet_merge': {
       const w = findMember(s, a.worker)
       if (!w?.branch) return fail('That worker has no branch to merge.')
+      const stray = await strayFolder(m.cwd)
+      if (stray) return fail(`Not merged: ${stray}`)
       // the commit that is checked is the commit that is merged, whatever the worker commits meanwhile
       const at = await commitOf(m.cwd, w.branch)
       if (!at) return fail(`Not merged: ${w.name}'s branch ${w.branch} is not a commit git can find.`)
@@ -1755,6 +1757,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       // would otherwise be merged without being seen. It is also the one checked below.
       const at = s.ready.head ?? (await commitOf(s.projectPath, lead.branch))
       if (!at) return { ok: false, error: `The team's branch ${lead.branch} is not a commit git can find, so there is nothing to merge.` }
+      const stray = await strayFolder(s.projectPath)
+      if (stray) return { ok: false, error: `Not merged: ${stray} The work stays on ${lead.branch}.` }
       // What the user ruled out is enforced here rather than only on the card, because this is the
       // function every client reaches: the Ready card, and the phone's /api/merge. Checked against
       // what the merge would actually bring in, not the file list the card was drawn from, which the
@@ -1823,6 +1827,8 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (!/^[0-9a-f]{7,64}$/.test(commit)) return { ok: false, error: 'That is not a commit id.' }
   const s = states.get(projectId)
   if (!s) return { ok: false, error: 'That project is not open.' }
+  const stray = await strayFolder(s.projectPath)
+  if (stray) return { ok: false, error: `Not undone: ${stray}` }
   const busy = await unfinishedOperation(s.projectPath)
   if (busy) return { ok: false, error: `Your checkout is in the middle of ${busy}. Finish or abort it, then undo the merge.` }
   const head = (await git(s.projectPath, ['rev-parse', 'HEAD'])).out.trim()

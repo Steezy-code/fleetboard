@@ -8,7 +8,7 @@ import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, o
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
-import { endUpload, git as runGit, uploadLfs } from './run'
+import { endUpload, git as runGit, strayFolder, uploadLfs } from './run'
 
 // A worktree of its own for one console, without a team. Closing the console never removes it: a
 // closed tile has an Undo, and the work in it may be all there is. What is left over is cleared when
@@ -157,6 +157,8 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
 export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string): Promise<{ into: string }> {
   const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
+  const stray = await strayFolder(projectPath)
+  if (stray) throw new Error(`Not merged: ${stray}`)
   const into = await intoBranch(projectPath, shown)
   const busy = await unfinishedOperation(projectPath)
   if (busy) throw new Error(`Your checkout is in the middle of ${busy}. Finish or abort it, then merge again.`)
