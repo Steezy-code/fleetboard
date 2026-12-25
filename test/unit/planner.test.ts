@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
 const { parseLocal } = await import('@/voice/planner')
-const { confirmReasons } = await import('@/voice/actions')
+const { confirmReasons, resolveRefs } = await import('@/voice/actions')
 
 const NAMES = ['Maya', 'Rafa', 'Dax', 'Nova', 'Iris', 'Theo', 'Juno', 'Kai']
 
@@ -45,6 +45,8 @@ before(seed)
 const plan = (text: string) => parseLocal(text)
 /** what an agent is sent by it */
 const told = (text: string) => (plan(text)?.actions[0] as { text?: string } | undefined)?.text
+/** who that is */
+const names = (targets: string[] = []) => resolveRefs(targets).ids.map((id) => NAMES[Number(id.slice(1))]).toSorted().join(' ')
 const confirmFor = (text: string) => {
   const p = plan(text)
   assert.ok(p, `"${text}" is understood locally`)
@@ -81,19 +83,29 @@ test('an agent is told the whole message, in the user’s own words', () => {
     '"fix the bug" is the title', 'rename it to “Fix the Bug”', 'say "hi"', 'why does it fail? Look at CI!', 'what?! again?', '!important is overused',
     'Two tests fail, one of them in CI', '2 tests fail', 'twenty one', 'so, um, try again', 'well: try again',
     'tell Rafa to tell Maya to stop it', 'Maya is your name', 'that one, not this one', 'use a * b (c) [d] {e} \\ $f ^g | h + i',
+    // a "to" that does not end the address, and full stops that are part of a command
+    'a to do list is in the README', '- to be clear - stop', '你好 to 世界', '1 to 3 tests fail', 'git diff main..',
     'fix these:\n- the login\n- the login page\n\nRun the tests.  Twice', 'Größe, naïve, İstanbul and ΟΔΟΣ', 'schließe das Fenster 🤖 und 你好',
     // politeness is dropped from a command to the board, not from what an agent is told
     ...['OK', 'okay', 'Hey', 'so', 'umm', 'uh', 'well', 'alright', 'right', 'Please', 'now', 'and', 'also', 'yeah', 'yes', 'cool', 'great', 'can you', 'could you', 'would you', 'will you', 'I want you to', "I'd like you to", "let's", 'lets', 'go ahead and', 'just'].flatMap((w) => [`${w} fix it. In CI`, `${w}, fix it. In CI`]),
     ...['please', 'for me', 'thanks', 'thank you', 'now', 'right now'].flatMap((w) => [`Fix it. In CI ${w}`, `Fix it. In CI, ${w}`, `Please fix it. In CI, now, ${w}`, `Fix it${` ${w}`.repeat(6)}`])
   ]
-  const one = ['Maya', 'maya', 'everyone', 'Everybody', 'all agents', 'all consoles', 'all of them', 'the team', 'the Backend group', 'the backend team', 'Backend']
-  const forms = [
-    ...one.flatMap((who) => [' ', ' to ', ' that ', ', ', ' , ', ' : ', '. ', '; ', '! ', '\n', ' to\n'].map((then) => `tell ${who}${then}`)),
-    ...['ask', 'have', 'get', 'make', 'instruct', 'order', 'remind', 'let'].flatMap((verb) => [`${verb} Maya to `, `${verb} Maya and Rafa to `]),
-    'tell Maya, Rafa and Dax to ', 'tell "Maya" ', 'tell “Maya” to ', 'Tell  Maya   to   ', 'Hey, tell Maya to ', 'Okay. Um... please tell Maya ', 'can you tell Maya that '
+  const everyone = NAMES.toSorted().join(' ')
+  const one: Record<string, string> = { Maya: 'Maya', maya: 'Maya', everyone, Everybody: everyone, 'all agents': everyone, 'all consoles': everyone, 'all of them': everyone, 'the team': everyone, 'the Backend group': 'Maya Rafa', 'the backend team': 'Maya Rafa', Backend: 'Maya Rafa' }
+  const more: Record<string, string> = {
+    'Maya and Rafa': 'Maya Rafa', 'Maya, Rafa': 'Maya Rafa', 'maya & rafa': 'Maya Rafa', 'both Maya and Rafa': 'Maya Rafa', 'Maya, Rafa and Dax': 'Dax Maya Rafa', 'Maya, Rafa, and Dax': 'Dax Maya Rafa', 'Maya, Rafa, Dax': 'Dax Maya Rafa',
+    'Dax and the Backend group': 'Dax Maya Rafa', 'the backend team, Dax': 'Dax Maya Rafa', 'Dax and everyone': everyone
+  }
+  /** how it is addressed, and who that is */
+  const forms: [string, string][] = [
+    ...Object.entries(one).flatMap(([who, is]) => [' ', ' to ', ' that ', ', ', ' , ', ': ', ' : ', ':\n', '. ', '; ', '! ', '\n', ' to\n'].map((then): [string, string] => [`tell ${who}${then}`, is])),
+    ...Object.entries(more).flatMap(([who, is]) => [' to ', ', ', ': ', ' : ', ',\n'].map((then): [string, string] => [`tell ${who}${then}`, is])),
+    ...['ask', 'have', 'get', 'make', 'instruct', 'order', 'remind', 'let'].flatMap((verb) => [' to ', ', '].flatMap((then): [string, string][] => [[`${verb} Maya${then}`, 'Maya'], [`${verb} Maya and Rafa${then}`, 'Maya Rafa']])),
+    ['ask Maya: ', 'Maya'], ['remind Maya and Rafa: ', 'Maya Rafa'],
+    ...['tell "Maya" ', 'tell “Maya” to ', 'Tell  Maya   to   ', 'Hey, tell Maya to ', 'Okay. Um... please tell Maya ', 'can you tell Maya that ', 'tell Maia to '].map((form): [string, string] => [form, 'Maya'])
   ]
   const left: string[] = []
-  for (const form of forms)
+  for (const [form, who] of forms)
     for (const message of messages) {
       const said = form + message
       const got = plan(said)
@@ -105,11 +117,47 @@ test('an agent is told the whole message, in the user’s own words', () => {
       assert.equal(got.actions.length, 1, said)
       // after a bare name this "that" is the one of "tell Maya that …"
       const want = message.startsWith('that ') && !/(to|that|[,:])\s+$/.test(form) ? message.slice(5) : message
-      assert.equal(told(said), want, JSON.stringify(said))
+      const { text, targets } = got.actions[0] as { text?: string; targets?: string[] }
+      assert.equal(text, want, JSON.stringify(said))
+      assert.equal(names(targets), who, JSON.stringify(said))
     }
   assert.ok(left.length < 0.05 * forms.length * messages.length, `${left.length} of ${forms.length * messages.length} not understood: ${JSON.stringify(left.slice(0, 5))}`)
   // the stop that ends a sentence is not needed to send it
   assert.equal(told('tell Maya to please fix it. In CI.'), 'please fix it. In CI')
+  assert.equal(told('tell Maya to wait...'), 'wait')
+})
+
+test('the address ends where the names do, and one that is not certain is left to the planner', () => {
+  const goes = (text: string, who: string, message: string) => assert.deepEqual([names((plan(text)?.actions[0] as { targets?: string[] } | undefined)?.targets), told(text)], [who, message], text)
+  goes('tell Maya, Rafa is waiting for you', 'Maya', 'Rafa is waiting for you')
+  goes('tell Maya, Rafa and Dax are waiting for you', 'Maya', 'Rafa and Dax are waiting for you')
+  goes('tell Maya and Rafa, Dax is waiting for you', 'Maya Rafa', 'Dax is waiting for you')
+  goes('tell Maya: Rafa, Dax and Nova are waiting', 'Maya', 'Rafa, Dax and Nova are waiting')
+  goes('tell Maya:run the tests', 'Maya', 'run the tests')
+  goes('tell Maya 3:30 is the meeting', 'Maya', '3:30 is the meeting')
+  goes('tell the first group to run the tests', 'Maya Rafa', 'run the tests')
+  goes('tell Maia, to run the tests', 'Maya', 'to run the tests')
+  // the comma ended the address, so this "to" is the message's
+  goes('tell Maya, to be clear, stop', 'Maya', 'to be clear, stop')
+  // words that are names only in an address
+  goes('tell Maya, all that matters is speed', 'Maya', 'all that matters is speed')
+  goes('tell Maya, this, that and the other', 'Maya', 'this, that and the other')
+  goes('tell Maya, 1 to 3 tests fail', 'Maya', '1 to 3 tests fail')
+  goes('tell Maya and fix it', 'Maya', 'and fix it')
+  // dictation gets a letter wrong
+  goes('tell Maia and Raffa to run the tests', 'Maya Rafa', 'run the tests')
+  for (const text of [
+    // both of them, or Maya about the other two
+    'tell Maya, Rafa, Dax is waiting for you', 'tell Maya, Rafa, and Dax are waiting for you',
+    // one letter off, with nothing but a comma to say that it is a name
+    'tell Maya, Raffa, run the tests', 'tell Maya and Raffa: run the tests',
+    // names that nothing ends, or that nobody has
+    'tell Maya and Rafa the build broke', 'tell Maya and Zoe, run the tests', 'tell Maya and Zoe to run the tests', 'tell Maya 2 to run the tests', 'tell Maya 2, run the tests', 'tell Maya 2 and Rafa to run the tests',
+    // not for everyone
+    'tell everyone but Maya to stop', 'tell everyone, except Rafa: stop',
+    // work, and no message at all
+    'make these: a login page and a signup page', 'tell Maya:', 'tell Maya'
+  ]) assert.equal(plan(text), null, text)
 })
 
 test('a long dictated message is told whole, and without a wait', (t) => {
