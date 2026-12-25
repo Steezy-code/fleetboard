@@ -388,7 +388,7 @@ const NO_FILES = process.execPath
  * repository (a submodule does), has the folder of that one named. To know, git would have to say what it found in the
  * same call that writes.
  */
-function workTree(cwd: string): string {
+export function workTree(cwd: string): string {
   const isRepo = (dir: string) => ['HEAD', 'objects', 'refs'].every((f) => fs.existsSync(path.join(dir, f)))
   try {
     // the real path, as git has it: a folder behind a link would be beside its own repository

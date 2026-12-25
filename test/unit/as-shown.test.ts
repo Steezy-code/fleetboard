@@ -31,6 +31,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
+const { linkInTheWay } = fleet
 const { declareProject } = await import('../../src/main/roots')
 const { git, strayFolder } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -379,6 +380,23 @@ async function onlyHere(top: string, does: () => Promise<string>, not: string, .
   g(top, 'config', ...where, '--unset', 'core.worktree')
 }
 
+/** `other` in the folder is a link to elsewhere, with the same files in it, so git sees no change. `does` is refused, and nothing changes there. */
+async function noLink(top: string, does: () => Promise<string>, not: string) {
+  const [at, to, aside] = [path.join(top, 'other'), fs.mkdtempSync(path.join(ALL, 'beside-')), path.join(fs.mkdtempSync(path.join(ALL, 'aside-')), 'other')]
+  const there = fs.existsSync(at)
+  if (there) {
+    fs.cpSync(at, to, { recursive: true })
+    fs.renameSync(at, aside)
+  }
+  const files = fs.readdirSync(to)
+  fs.symlinkSync(to, at, 'junction')
+  const said = await does()
+  assert.deepEqual(fs.readdirSync(to), files)
+  assert.ok(said.startsWith(`${not}: other is a link to another folder, and git would change other/new.txt there. Move the link aside, then try again.`), said)
+  fs.unlinkSync(at)
+  if (there) fs.renameSync(aside, at)
+}
+
 /** `does` with `core.worktree` set only right before git's `call`, after every question. Nothing gets into the folder it names. */
 async function tooLate<T>(call: string, does: () => Promise<T>, ...where: string[]): Promise<T> {
   const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
@@ -427,10 +445,11 @@ test('what the app commits is in the worktree, and nothing from a folder that co
   assert.equal(g(at.top, 'show', '--name-only', '--format=', 'HEAD'), 'app/b.ts')
 })
 
-test('a merge writes to the folder of its repository or not at all, whatever core.worktree says, and so does its Undo', async () => {
+test('a merge writes to the folder of its repository or not at all, whatever core.worktree says or a link leads to, and so does its Undo', async () => {
   const at = await solo(anew)
   const p = await at.look()
   await onlyHere(at.d, () => at.merge(p), 'Not merged')
+  await noLink(at.d, () => at.merge(p), 'Not merged')
   assert.equal(await tooLate('merge', () => at.merge(p)), '')
 
   // a worker's branch into the Lead's: a worktree can have settings of its own
@@ -442,16 +461,48 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
   members.w = { ...members.stray!, id: 'w', name: 'Worker', role: 'worker', leadId: 'stray', cwd: ALL, branch: 'strays' }
   const lead = () => tool('stray', 'fleet_merge', { worker: 'Worker' })
   await onlyHere(crew.top, lead, 'Not merged', '--worktree')
+  await noLink(crew.top, lead, 'Not merged')
   assert.match(await tooLate('merge', lead, '--worktree'), /^Merged /)
   assert.ok(fs.existsSync(path.join(crew.top, 'other', 'new.txt')))
   await teamOf('stray')
   await onlyHere(crew.d, crew.merge, 'Not merged')
+  await noLink(crew.d, crew.merge, 'Not merged')
   assert.equal(await tooLate('merge', crew.merge), '')
   assert.ok(fs.existsSync(path.join(crew.d, 'other', 'new.txt')))
   const undo = async () => (await fleet.revertMerge('stray', head(crew.d))).error ?? ''
   await onlyHere(crew.d, undo, 'Not undone')
+  await noLink(crew.d, undo, 'Not undone')
   assert.equal(await tooLate('revert', undo), '')
   for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
+})
+
+test('a link that no file is behind stops no merge, nor does one that git takes out for a folder', async () => {
+  const at = await solo(
+    (top) => {
+      fs.rmSync(path.join(top, 'other'))
+      anew(top)
+    },
+    (d) => commit(d, 'a file where the folder will be', { other: 'app' })
+  )
+  const p = await at.look()
+  // as a worktree has the user's node_modules, and one further down
+  for (const link of ['node_modules', 'app/deep']) fs.symlinkSync(ALL, path.join(at.top, link), 'junction')
+  assert.match(await linkInTheWay(at.top, ['app/a.ts', 'app/deep/x/i.js']), /^app\/deep is a link /)
+  assert.equal(await linkInTheWay(at.top, ['app/a.ts', 'node_modules']), '')
+  assert.match(await linkInTheWay(at.top, ['app/a.ts', 'node_modules/x/i.js']), /^node_modules is a link to another folder, and git would change node_modules\/x\/i\.js there\./)
+  for (const link of ['node_modules', 'app/deep']) fs.unlinkSync(path.join(at.top, link))
+  // where it is not the one that is tracked, git sees that itself
+  const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
+  fs.rmSync(path.join(at.d, 'other'))
+  fs.symlinkSync(to, path.join(at.d, 'other'), 'junction')
+  g(at.d, 'update-index', '--assume-unchanged', 'other')
+  assert.match(await at.merge(p), /^Not merged, and your checkout is as it was: error: Your local changes to the following files would be overwritten by merge:\s+other/)
+  assert.deepEqual(fs.readdirSync(to), [])
+  fs.unlinkSync(path.join(at.d, 'other'))
+  g(at.d, 'update-index', '--no-assume-unchanged', 'other')
+  g(at.d, 'checkout', '-q', '--', 'other')
+  assert.equal(await at.merge(p), '')
+  assert.ok(fs.existsSync(path.join(at.d, 'other', 'new.txt')))
 })
 
 test('nor do Pull and Checkout in the Git card write to another folder', async () => {

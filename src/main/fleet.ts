@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs } from './run'
+import { endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs, workTree } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -724,9 +724,11 @@ async function commitOf(cwd: string, branch: string): Promise<string | null> {
  * `-z`: git quotes a non-ASCII name otherwise, and a quoted name matches no exclusion.
  * `--no-renames`: a move touches the file it left.
  * `--ignore-submodules=none`: .gitmodules is a file as any other, and `ignore = all` in it leaves a submodule out.
+ *
+ * With `undo`, those that taking the merge `commit` back would change.
  */
-export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
-  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', `HEAD...${commit}`])
+export async function wouldTouch(cwd: string, commit: string, undo = false): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
+  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', undo ? `${commit}~1..${commit}` : `HEAD...${commit}`])
   if (!d.ok) return { ok: false, error: (d.err || d.out).slice(0, 300) }
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
 }
@@ -801,6 +803,34 @@ export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<
   const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
   if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
   return r.stdout.split('\0').filter(Boolean)
+}
+
+/**
+ * Why git must not write these files, or '': a folder on the way to one of them is a link. On Windows git goes through a
+ * junction as if it were a folder, so what an agent's branch has under it was written over, or deleted, wherever it leads.
+ * A folder above the repository may be a link.
+ *
+ * One that HEAD has as a file is no such folder. Git takes it out before it makes the folder, or refuses where it is not
+ * that link any more. The app's own link in a worktree (LINKED_DIRS) stops only a branch that has files under it, which
+ * would get into the user's own node_modules. Where the repository has some there already, no link is made.
+ *
+ * ponytail: looked at once, so a link that is made between this and the merge gets past, as does one in a new worktree
+ * before its files are there. To close that, git itself would have to refuse a junction. And where the user has moved a file
+ * since the agent began, git changes it in its new place, which is not among these: behind a link there, but only one that
+ * is the same as the user's to the letter.
+ */
+export async function linkInTheWay(cwd: string, incoming: string[]): Promise<string> {
+  const top = workTree(cwd)
+  const seen = new Set<string>()
+  for (const file of incoming)
+    for (let end = file.indexOf('/'); end > 0; end = file.indexOf('/', end + 1)) {
+      const dir = file.slice(0, end)
+      if (seen.has(dir)) continue
+      seen.add(dir)
+      if (!fs.lstatSync(path.join(top, dir), { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      if ((await git(top, ['cat-file', '-t', `HEAD:${dir}`])).out !== 'blob') return `${dir} is a link to another folder, and git would change ${file} there. Move the link aside, then try again.`
+    }
+  return ''
 }
 
 /** The files among `touched` an exclusion covers, each named with the rule it hit. */
@@ -1199,13 +1229,12 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       const at = await commitOf(m.cwd, w.branch)
       if (!at) return fail(`Not merged: ${w.name}'s branch ${w.branch} is not a commit git can find.`)
       // before the merge, so a refusal leaves the lead's worktree as it was
-      const wontTouch = s.charter?.wontTouch
-      if (wontTouch?.length) {
-        const d = await wouldTouch(m.cwd, at)
-        if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked against what the user ruled out: ${d.error}`)
-        const refusal = excludedRefusal(w.name, d.files, wontTouch, s.repoPrefix)
-        if (refusal) return fail(refusal)
-      }
+      const d = await wouldTouch(m.cwd, at)
+      if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked before merging: ${d.error}`)
+      const refusal = excludedRefusal(w.name, d.files, s.charter?.wontTouch, s.repoPrefix)
+      if (refusal) return fail(refusal)
+      const link = await linkInTheWay(m.cwd, d.files)
+      if (link) return fail(`Not merged: ${link}`)
       // -m, or the merge commit would be named after the sha rather than the branch it came from
       const r = await git(m.cwd, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${w.branch}`, at])
       if (!r.ok) {
@@ -1773,6 +1802,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (!d.ok) return { ok: false, error: `The team's changes could not be checked before merging: ${d.error}` }
       const refusal = excludedMergeRefusal(d.files, s.charter?.wontTouch, s.repoPrefix)
       if (refusal) return { ok: false, error: refusal }
+      const link = await linkInTheWay(s.projectPath, d.files)
+      if (link) return { ok: false, error: `Not merged: ${link} The work stays on ${lead.branch}.` }
       const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
       if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
@@ -1842,6 +1873,10 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   const parents = (await git(s.projectPath, ['rev-list', '--parents', '-n', '1', commit])).out.split(' ').length - 1
   if (parents < 2) return { ok: false, error: 'That commit is not a merge, so there is no merge to undo.' }
   if (head !== commit) return { ok: false, error: 'Your checkout has moved on since that merge, so undoing it here would bury the commits made since. Revert it yourself.' }
+  const d = await wouldTouch(s.projectPath, commit, true)
+  if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
+  const link = await linkInTheWay(s.projectPath, d.files)
+  if (link) return { ok: false, error: `Not undone: ${link}` }
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     if (await unfinishedOperation(s.projectPath)) await git(s.projectPath, ['revert', '--abort'])
