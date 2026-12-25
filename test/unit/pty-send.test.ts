@@ -84,6 +84,6 @@ test('an answer given on a card types nothing unless the screen still makes that
 })
 
 test('what the board pastes is text only: no Enter, Ctrl-C or escape rides inside it', async () => {
-  const { pasteText } = await import('../../src/main/pty')
+  const { pasteText } = await import('../../src/shared/ansi')
   assert.equal(pasteText('a\rb\x03c\x1b[201~d\ne\tf'), 'abc[201~d e f')
 })

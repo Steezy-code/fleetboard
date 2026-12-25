@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import type { TokenLimit } from '@shared/limit'
 import type { ConsoleStatus } from '@shared/types'
 import { fmtTokens } from '../../continuity/format'
-import { consoleTail, pauseConsoles, showConsole } from '../../engine/consoles'
+import { consoleTail, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
 import { activeLead, delivered, useFleet } from '../../engine/fleet'
 import { stopHolds } from '../../engine/panic'
 import { frontItem, useInbox } from '../../fleet/inboxModel'
@@ -266,7 +266,7 @@ function routesOf(s: Signal): Route[] {
   switch (s.kind) {
     case 'stuck':
       // a shell runs what is typed into it
-      return [c?.data.agentId === 'shell' || c?.data.command ? pauseIt : says('Ask it what is blocking', id, name, ASK_BLOCKED, () => askNow(id, name, ASK_BLOCKED)), summary, showIt]
+      return [isShell(id) ? pauseIt : says('Ask it what is blocking', id, name, ASK_BLOCKED, () => askNow(id, name, ASK_BLOCKED)), summary, showIt]
     case 'conflict':
       return [{ label: 'Pause both', detail: `Pause ${s.consoleIds.map((x) => allConsoles().find((n) => n.id === x)?.data.name ?? x).join(' and ')}`, run: () => pauseConsoles(s.consoleIds) }, ...askLead(ASK_CONFLICT)]
     case 'idle-with-plan':
@@ -310,6 +310,11 @@ export async function sendStep() {
   if (!allConsoles().some((c) => c.id === to.id)) {
     dismissHelm()
     return useApp.getState().toast(`${to.name} is not on this board, so nothing was sent.`, 'warn')
+  }
+  // a shell by now: its agent was taken out of the settings
+  if (isShell(to.id)) {
+    dismissHelm()
+    return useApp.getState().toast(`Nothing was sent. ${leftOut([to.id])}`, 'warn')
   }
   if (!(await mayRunIn([{ type: 'send', targets: [to.id], text: next, submit: true }]))) return
   // a second click, or another card while that was asked

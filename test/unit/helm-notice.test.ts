@@ -722,8 +722,9 @@ test('a Lead that works alone can be stuck, and a console that is still pausing 
   assert.match(card()?.signal.detail ?? '', /nothing new on its screen/)
 })
 
-test('a shell is not typed into: it is shown or paused', async (t) => {
-  useApp.setState((s) => ({ project: { ...s.project!, workspaces: [{ ...s.project!.workspaces[0]!, nodes: [node('a', 'dev', { agentId: 'shell' })] as never }] } }))
-  await stuck(t)
-  assert.deepEqual(labels(), ['Pause it', 'Summarise what it tried', 'Show it'])
-})
+for (const [what, agentId] of [['a shell', 'shell'], ['a console whose agent is gone from the settings', 'my-agent']])
+  test(`${what} is not typed into: it is shown or paused`, async (t) => {
+    useApp.setState((s) => ({ project: { ...s.project!, workspaces: [{ ...s.project!.workspaces[0]!, nodes: [node('a', 'dev', { agentId })] as never }] } }))
+    await stuck(t)
+    assert.deepEqual(labels(), ['Pause it', 'Summarise what it tried', 'Show it'])
+  })

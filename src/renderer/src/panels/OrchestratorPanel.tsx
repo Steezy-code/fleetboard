@@ -1,5 +1,6 @@
 import { Network, Plus, Spline } from 'lucide-react'
 import { useApp } from '../state/store'
+import { isShell } from '../engine/consoles'
 import { Drawer } from '../ui/Modal'
 import { OrchestratorView } from '../orchestration/OrchestratorView'
 import { plural, useFleet, useStatuses } from '../orchestration/fleet'
@@ -44,7 +45,7 @@ export default function OrchestratorPanel() {
     >
       <div className="orch-drawer">
         <div className="orch-meta">
-          {plural(fleet.consoles.length, 'agent')} · {plural(teams, 'group')}
+          {plural(fleet.consoles.filter((c) => !isShell(c.id)).length, 'agent')} · {plural(teams, 'group')}
         </div>
         <OrchestratorView
           scope="drawer"

@@ -3,6 +3,8 @@
 import { ipc } from '../support/renderer-env'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const { useApp } = await import('@/state/store')
 const { handoff } = await import('@/engine/handoff')
@@ -35,4 +37,29 @@ test('the source closed while the brief is written: said, not spawned somewhere 
     return { code: 0, text: 'the brief' }
   })
   await assert.rejects(handoff({ fromIds: ['src'], toAgentId: 'claude' }), /no longer on the board/)
+})
+
+test('a terminal takes over no work: the brief is a model’s, and the shell would run it', async () => {
+  const p = useApp.getState().project!
+  const [w1, w2] = p.workspaces
+  const con = (id: string, agentId: string) => ({ ...w1!.nodes[0]!, id, data: { name: id, agentId } })
+  useApp.setState({ project: { ...p, workspaces: [{ ...w1!, nodes: [...w1!.nodes, con('sh', 'shell'), con('rafa', 'claude')] }, w2!] } as never, live: { src: true, sh: true, rafa: true } })
+  for (const to of [{ toAgentId: 'shell' }, { toIds: ['sh'] }]) await assert.rejects(handoff({ fromIds: ['src'], ...to }), /A terminal cannot take over work/)
+  assert.deepEqual(ipc.callsTo('cli:run'), [], 'no brief is written for nobody')
+  assert.deepEqual(await handoff({ fromIds: ['src'], toIds: ['sh', 'rafa'], brief: 'the brief' }), ['rafa'])
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste').map((c) => c.args[0]), ['rafa'])
+})
+
+test('the handoff panel does not offer Shell', async () => {
+  const { default: HandoffPanel } = await import('@/panels/HandoffPanel')
+  const agents = [{ id: 'claude', name: 'Claude Code', path: '/bin/claude' }, { id: 'shell', name: 'Shell', path: '/bin/sh' }]
+  for (const installed of [agents, []]) {
+    // server rendering reads the store's initial state
+    Object.assign(useApp.getInitialState(), { ...useApp.getState(), agents: installed })
+    const html = renderToStaticMarkup(createElement(HandoffPanel, { from: ['src'], toAgentId: 'shell' }))
+    const offered = [...html.matchAll(/class="ho-agent [^>]*>.*?<\/span>([^<]*)/g)].map((m) => m[1])
+    assert.deepEqual(offered, installed.length ? ['Claude Code'] : [])
+    assert.equal(/No agent is installed\./.test(html), !installed.length)
+    assert.equal(/<button class="btn primary" disabled="">/.test(html), !installed.length)
+  }
 })

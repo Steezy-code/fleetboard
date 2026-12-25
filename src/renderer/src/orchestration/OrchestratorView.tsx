@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { agentById } from '@shared/agents'
 import { ROLE_TINT } from '@shared/types'
 import { useApp } from '../state/store'
-import { agentColor } from '../engine/consoles'
+import { agentColor, isShell } from '../engine/consoles'
 import { commandFrom, useCommandLog } from '../engine/orchestrator'
 import { MentionInput } from './MentionInput'
 import { goToItem, plural, statusOf, statusText, useFleet, useStatuses, type FleetConsole, type FleetTeam } from './fleet'
@@ -84,7 +84,7 @@ export function OrchestratorView({
     return out
   }, [fleet, roster])
   const log = useCommandLog((s) => s.logs[scope])
-  const n = placeholderCount ?? roster.length
+  const n = placeholderCount ?? roster.filter((c) => !isShell(c.id)).length
   const defaults = roster.map((c) => c.id)
 
   return (
@@ -103,13 +103,16 @@ export function OrchestratorView({
       {log && log.length > 0 && (
         <div className="orch-log scrollable no-board-wheel">
           {log.slice(0, 5).map((l) => (
-            <div key={l.id} className="orch-log-row">
-              <span className="orch-log-arrow">›</span>
-              <span className="grow orch-log-text">{l.text}</span>
-              <span className="dim small" title={l.to.join(', ')}>
-                {l.to.length ? `→ ${l.to.length === 1 ? l.to[0] : plural(l.to.length, 'agent')}` : 'not sent'}
-                {l.skipped ? ` · ${l.skipped} off` : ''}
-              </span>
+            <div key={l.id}>
+              <div className="orch-log-row">
+                <span className="orch-log-arrow">›</span>
+                <span className="grow orch-log-text">{l.text}</span>
+                <span className="dim small" title={l.to.join(', ')}>
+                  {l.to.length ? `→ ${l.to.length === 1 ? l.to[0] : plural(l.to.length, 'agent')}` : 'not sent'}
+                  {l.skipped ? ` · ${l.skipped} off` : ''}
+                </span>
+              </div>
+              {l.left && <div className="dim small">{l.left}</div>}
             </div>
           ))}
         </div>

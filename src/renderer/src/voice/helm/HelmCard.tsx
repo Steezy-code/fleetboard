@@ -5,7 +5,7 @@ import { useApp } from '../../state/store'
 import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useVoice } from '../thread'
-import { describe } from '../actions'
+import { describeAll } from '../actions'
 import { sendStep } from './notice'
 import type { Tried } from './tried'
 import { dismissHelm, editHelmOption, type HelmOption, missingInputs, primaryIndex, runHelmOption, useHelm } from './helm'
@@ -172,7 +172,7 @@ function OptionRow({ o, i, primary, ran }: { o: HelmOption; i: number; primary: 
   const missing = o.kind === 'playbook' ? missingInputs(o) : []
   // What runs is what the card shows: the model's own label and description sit beside it, but a
   // click (or Enter) does the payload, which comes from a snapshot holding other people's text.
-  const payload = o.kind === 'actions' ? o.actions!.filter((a) => a.type !== 'say').map(describe).join(' → ') : o.kind === 'send' ? `${o.submit === false ? 'Type' : 'Send'} to ${o.targets!.join(', ')}: “${o.text}”` : o.kind === 'team' ? o.goal! : ''
+  const payload = o.kind === 'actions' ? describeAll(o.actions!).join(' → ') : o.kind === 'send' ? `${o.submit === false ? 'Type' : 'Send'} to ${o.targets!.join(', ')}: “${o.text}”` : o.kind === 'team' ? o.goal! : ''
   const detail = payload || o.detail || (missing.length ? `Needs: ${missing.map((m) => m.label).join(', ')}` : '')
   const title = payload ? o.detail || payload : detail
   const editable = o.kind === 'team' || o.kind === 'send'

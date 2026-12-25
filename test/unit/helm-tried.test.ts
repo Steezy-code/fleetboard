@@ -168,6 +168,65 @@ test('while its button is in view a spoken pick answers nothing in the Inbox, wh
   useInbox.setState({ items: [], front: null })
 })
 
+test('a summary and a plan that waits, whichever came first: each has its own words, and a yes that may be for either answers neither', async (t) => {
+  ipc.handle('pty:kill', () => true)
+  useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
+  const board = useApp.getState().project!
+  const rafa = { id: 'b', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Rafa', agentId: 'claude' } }
+  async function both(source: 'voice' | 'typed', planFirst: boolean) {
+    dismissHelm()
+    t.mock.timers.reset()
+    ipc.calls.length = 0
+    useApp.setState({ toasts: [], live: { a: true, b: true }, project: { ...board, workspaces: board.workspaces.map((w) => ({ ...w, nodes: [...w.nodes, rafa] })) } } as never)
+    useVoice.setState({ pending: null })
+    if (planFirst) {
+      t.mock.timers.enable({ apis: ['Date'], now: (clock += 60_000) })
+      await runCommand('close Rafa', source)
+      answers(REPLY)
+      await summarise('a', 'Maya')
+      t.mock.timers.setTime((clock += 700))
+    } else {
+      await answered(t)
+      await runCommand('close Rafa', source)
+    }
+    assert.ok(useVoice.getState().pending)
+    return tried()
+  }
+  /** what is still up, who was closed, what was typed, and what Oracle was asked besides the summary */
+  const after = () => [!!useHelm.getState().tried, !!useVoice.getState().pending, ipc.callsTo('pty:kill').flat(), sent(), ipc.callsTo('cli:run').length - 1]
+  for (const source of ['voice', 'typed'] as const)
+    for (const planFirst of [false, true]) {
+      for (const word of ['close it', 'close', 'dismiss', 'close the summary', "close Oracle's summary"]) {
+        await both(source, planFirst)
+        await runCommand(word, source)
+        assert.deepEqual(after(), [false, true, [], [], 0], word)
+      }
+      for (const word of ['cancel', 'no', 'never mind']) {
+        await both(source, planFirst)
+        await runCommand(word, source)
+        assert.deepEqual(after(), [true, false, [], [], 0], word)
+      }
+      for (const word of ['yes', 'ok', 'go ahead', 'do it', 'proceed', 'send it', 'send this to Maya', 'option one']) {
+        await both(source, planFirst)
+        await runCommand(word, source)
+        assert.deepEqual(after(), [true, true, [], [], 0], word)
+        assert.deepEqual(toasts(), ['Nothing was answered. Say “confirm” for the plan, or click a button.'], word)
+      }
+      await both(source, planFirst)
+      await runCommand('confirm', source)
+      assert.deepEqual(after(), [true, false, ['b'], [], 0])
+
+      const { next } = await both(source, planFirst)
+      await sendStep()
+      assert.deepEqual(after(), [false, true, [], [['a', next]], 0], 'a click on the step is for the step')
+
+      // one without a button can be meant by no yes
+      useHelm.setState({ tried: { ...(await both(source, planFirst)), to: null } })
+      await runCommand('yes', source)
+      assert.deepEqual(after(), [true, false, ['b'], [], 0])
+    }
+})
+
 test('it and an answer of Oracle’s with routes are in one place: the later one is up', async (t) => {
   await answered(t)
   useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
@@ -304,13 +363,27 @@ test('a sentence in a script without spaces is one', async (t) => {
   }
 })
 
-test('a shell or a command gets no button: it would run the sentence', async (t) => {
-  for (const data of [{ agentId: 'shell' }, { agentId: 'claude', command: 'npm run dev' }]) {
+test('a shell gets no button, nor does a command or a console whose agent is gone from the settings: it would run the sentence', async (t) => {
+  for (const data of [{ agentId: 'shell' }, { agentId: 'claude', command: 'npm run dev' }, { agentId: 'my-agent' }]) {
     useApp.setState((s) => ({ project: { ...s.project!, workspaces: s.project!.workspaces.map((w) => ({ ...w, nodes: w.nodes.map((n) => ({ ...n, data: { name: 'Maya', ...data } })) })) } }) as never)
     await answered(t)
     assert.deepEqual([tried().to, tried().next], [null, REPLY.next])
     t.mock.timers.reset()
   }
+})
+
+test('one that has become a shell since gets no step at the click either, and nobody is asked whether it may', async (t) => {
+  const custom = [{ id: 'my-agent', name: 'Mine', bin: 'mine' }]
+  const settings = useApp.getState().settings
+  useApp.setState((s) => ({ settings: { ...settings, customAgents: custom }, project: { ...s.project!, workspaces: s.project!.workspaces.map((w) => ({ ...w, nodes: w.nodes.map((n) => ({ ...n, data: { name: 'Maya', agentId: 'my-agent' } })) })) } }) as never)
+  await answered(t)
+  assert.deepEqual(tried().to, { id: 'a', name: 'Maya' })
+  useApp.setState({ settings: { ...settings, customAgents: [] } } as never)
+  // (a question would wait for its answer)
+  void sendStep()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual([sent(), useApp.getState().confirms, useHelm.getState().tried], [[], [], null])
+  assert.deepEqual(toasts(), ['Nothing was sent. Left out Maya, which would run it as a command. To send it there, name it.'])
 })
 
 test('at the click its console is looked at again: one that asks something, is paused or has ended gets nothing', async (t) => {

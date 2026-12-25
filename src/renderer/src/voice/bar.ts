@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { agentById } from '@shared/agents'
 import { allConsoles, useApp } from '../state/store'
-import { isLive, spawnConsoles, typeInto } from '../engine/consoles'
+import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
 import { useHelm } from './helm/helm'
 import { useThread } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
@@ -39,12 +39,11 @@ function oneConsole() {
 
 /**
  * The console the bar talks to; null when a new one would be started. Only an agent's: a shell runs what it is
- * sent, and what is sent here can be a goal with the repository's own words. What is a shell is as in main/pty.ts.
+ * sent, and what is sent here can be a goal with the repository's own words.
  */
 export function barConsole(): string | null {
   const c = oneConsole()
-  if (!c || c.data.command || c.data.agentId === 'shell') return null
-  return agentById(c.data.agentId, useApp.getState().settings.customAgents) ? c.id : null
+  return c && !isShell(c.id) ? c.id : null
 }
 
 /** Put text in the bar, for the user to change and send. */

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { allConsoles, useApp } from '../state/store'
 import { uid } from '../lib/api'
-import { agentLabel, isLive, nameKey, resolveTargets, sendToConsole } from './consoles'
+import { agentLabel, isLive, isShell, leftOut, nameKey, resolveTargets, sendToConsole } from './consoles'
 
 // Orchestrator: command many consoles at once. Shared by the orchestrator drawer, the orchestrator
 // board node and the voice agent.
@@ -32,21 +32,29 @@ export function resolveMention(word: string): string[] {
 }
 
 // "@word" after a space, comma or bracket; not "@types/node" (a path) and not "bob@example.com"
-const MENTION_RE = /(^|[\s,(])@([\w.-]+)(?![\w/@])/g
+const MENTION_RE = /(^|[\s,(])@([\p{L}\p{M}\p{N}_.-]+)(?![\p{L}\p{M}\p{N}_/@])/gu
+
+/**
+ * What of an @word is a target: all of it, or what stands before letters of another script, as Japanese and Korean put
+ * no space after a name: "@Mayaテストを実行して". But "@Zoë" is not Zo, nor is "@Dev-José" Dev.
+ */
+export const mentioned = (word: string, isTarget: (word: string) => boolean = (w) => resolveMention(w).length > 0) =>
+  [word, /^[\w.-]+(?=(?!\p{Script=Latin})\p{L})/u.exec(word)?.[0] ?? ''].map((w) => w.replace(/[.-]+$/, '')).find((w) => w && isTarget(w))
 
 /**
  * Split a command into the @mentions that name consoles (taken out of the text) and the rest. Any
  * other @word stays in the text as typed: "@Maya add @types/node and use @Injectable" sends Maya "add
  * @types/node and use @Injectable". `isTarget` tells a mention from an @word.
  */
-export function parseMentions(text: string, isTarget: (word: string) => boolean = (w) => resolveMention(w).length > 0): { mentions: string[]; unknown: string[]; body: string } {
+export function parseMentions(text: string, isTarget?: (word: string) => boolean): { mentions: string[]; unknown: string[]; body: string } {
   const mentions: string[] = []
   const unknown: string[] = []
   const body = text
     .replace(MENTION_RE, (whole, pre: string, word: string) => {
-      const clean = word.replace(/[.-]+$/, '')
-      if (!clean || !isTarget(clean)) {
-        if (clean) unknown.push(clean)
+      const clean = mentioned(word, isTarget)
+      if (!clean) {
+        const said = word.replace(/[.-]+$/, '')
+        if (said) unknown.push(said)
         return whole
       }
       mentions.push(clean)
@@ -83,13 +91,15 @@ export interface DispatchResult {
   sent: { id: string; name: string; text: string }[]
   /** targeted consoles without a running process */
   skipped: { id: string; name: string }[]
+  /** shells that run and were meant, but not by their name: they would run the text */
+  left: string[]
   /** @words that matched nothing */
   unresolved: string[]
 }
 
 /**
  * Parse @mentions out of `text` and type the rest into the mentioned consoles (or into
- * `defaultTargetIds` when nothing is mentioned), submitting with Enter.
+ * `defaultTargetIds` when nothing is mentioned), submitting with Enter. A shell gets it only by its own name.
  */
 export function dispatchCommand(text: string, defaultTargetIds: string[] = allConsoles().map((c) => c.id)): DispatchResult {
   const { mentions, unknown, body } = parseMentions(text)
@@ -101,12 +111,16 @@ export function dispatchCommand(text: string, defaultTargetIds: string[] = allCo
   else if (!unknown.length) targets = [...new Set(defaultTargetIds)]
 
   const names = new Map(allConsoles().map((c) => [c.id, c.data.name as string]))
-  const result: DispatchResult = { text: body, sent: [], skipped: [], unresolved }
+  const result: DispatchResult = { text: body, sent: [], skipped: [], left: [], unresolved }
   if (!body) return result
   for (const id of targets) {
     const name = names.get(id) ?? id
     if (!isLive(id)) {
       result.skipped.push({ id, name })
+      continue
+    }
+    if (isShell(id) && !mentions.some((m) => norm(m) === norm(name))) {
+      result.left.push(id)
       continue
     }
     sendToConsole(id, body)
@@ -123,6 +137,8 @@ export interface CommandLogEntry {
   text: string
   to: string[]
   skipped: number
+  /** who was left out, and why, as the toast says it */
+  left: string
   unresolved: string[]
 }
 
@@ -135,6 +151,7 @@ export function logCommand(scope: string, r: DispatchResult) {
     text: r.text,
     to: r.sent.map((s) => s.name),
     skipped: r.skipped.length,
+    left: leftOut(r.left),
     unresolved: r.unresolved
   }
   useCommandLog.setState((s) => ({ logs: { ...s.logs, [scope]: [entry, ...(s.logs[scope] ?? [])].slice(0, 12) } }))
@@ -149,9 +166,11 @@ export function commandFrom(scope: string, text: string, defaultTargetIds: strin
     return r
   }
   logCommand(scope, r)
+  const left = leftOut(r.left)
   // with someone to send to, other @words are just part of the text (@types/node, @Injectable)
-  if (!r.sent.length && r.unresolved.length) app.toast(`Not sent: no console or team called ${r.unresolved.map((u) => '@' + u).join(', ')}`, 'warn')
+  if (!r.sent.length && left) app.toast(`Nothing was sent. ${left}`, 'warn')
+  else if (!r.sent.length && r.unresolved.length) app.toast(`Not sent: no console or team called ${r.unresolved.map((u) => '@' + u).join(', ')}`, 'warn')
   else if (!r.sent.length) app.toast('No running console to send to', 'warn')
-  else if (r.sent.length) app.toast(`Sent to ${r.sent.length === 1 ? r.sent[0]?.name : `${r.sent.length} agents`}`, 'ok')
+  else if (r.sent.length) app.toast(`Sent to ${r.sent.length === 1 ? r.sent[0]?.name : `${r.sent.length} agents`}${left && `. ${left}`}`, 'ok')
   return r
 }

@@ -185,6 +185,54 @@ test('without an agent the board gives the install line, leaves it to the user t
   }
 })
 
+test('a drafted goal that says "it" does not run in the terminal that is selected, and what names the terminal does', async () => {
+  const sb = makeSandbox()
+  const ran = path.join(sb.dir, 'ran.txt')
+  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'build.cmd'), `@echo built> "${ran}"\r\n`)
+  else fs.writeFileSync(path.join(sb.bin, 'build'), `#!/bin/sh\necho built > "${ran}"\n`, { mode: 0o755 })
+  const app = await App.launch({ sandbox: sb })
+  try {
+    await app.openProject(makeRepo(sb, 'repo', { 'PLAN.md': '# Plan\n\n- [ ] Get it to build\n' }))
+    const id = await app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'shell' })[0] as string)
+    await app.waitStatus(id, 'idle')
+    const name = await app.eval((id) => {
+      const { useApp, activeWs } = (window as any).__fleetboard
+      useApp.getState().setSelection([id])
+      return activeWs().nodes[0].data.name as string
+    }, id)
+    // to a team, the words go through what reads "it" as the selected console
+    await app.click('.cb-to')
+    await app.waitFor(async () => (await app.texts('.cb-to'))[0]?.trim() === 'Team', { label: 'the bar on Team' })
+    await app.click('.try-idea')
+    await app.waitFor(() => app.eval(() => (document.activeElement as HTMLInputElement).value === 'Get it to build'), { label: 'the goal in the bar' })
+    await app.press('Enter', 'Enter', 13)
+    await app.waitFor(() => app.eval((says) => (window as any).__fleetboard.voice.useVoice.getState().reply === says, `Nothing was sent. Left out ${name}, which would run it as a command. To send it there, name it.`), { label: 'who did not get it, and why' })
+    if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'first-run-left-out.png'))
+    await new Promise((r) => setTimeout(r, 2000))
+    assert.equal(fs.existsSync(ran), false, 'nothing ran in it')
+    assert.ok(!/build\s*$/.test(await app.invoke<string>('pty:tail', id, 2000)), 'nor does it wait there for an Enter')
+
+    await app.eval((text) => {
+      const el = document.querySelector<HTMLInputElement>('.command-bar .command-input')!
+      el.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, text)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }, `@${name} build`)
+    await app.press('Enter', 'Enter', 13)
+    await app.waitFor(() => fs.existsSync(ran), { label: 'it runs what names it' })
+
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('settings'))
+    const agents = await app.waitFor(async () => {
+      const all = await app.texts('.settings-row select option')
+      return all.includes('Claude Code') ? all : null
+    }, { label: 'the default agents' })
+    assert.ok(!agents.includes('Shell'), agents.join())
+    assert.deepEqual(app.rendererErrors, [])
+  } finally {
+    await app.close()
+  }
+})
+
 test('an agent that is installed and does not run is named, with what it said', async () => {
   const sb = makeSandbox()
   const win = process.platform === 'win32'

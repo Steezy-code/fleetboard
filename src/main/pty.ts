@@ -3,6 +3,7 @@ import * as pty from 'node-pty'
 import type { WebContents } from 'electron'
 import type { ConsoleStatus, PtyInfo, PtySpawnRequest, Settings } from '@shared/types'
 import type { Doubt, Freeze } from '@shared/stop'
+import { pasteText } from '@shared/ansi'
 import { agentById, tuneArgs } from '@shared/agents'
 import { loginEnv, shellPath, which } from './env'
 import { findCodexSession, newSessionId, sessionState, validSessionId } from './sessions'
@@ -153,9 +154,6 @@ type ExitListener = (id: string, code: number | undefined, appClosing: boolean) 
 type SpawnListener = (req: PtySpawnRequest) => void
 /** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
 type Starting = { cwd: string; cancelled: boolean; done: Promise<PtyInfo | null> }
-
-/** Text the board types, and only text: a carriage return, Ctrl-C or an escape inside it would act as a key. */
-export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
 
 export class PtyManager {
   private sessions = new Map<string, Session>()

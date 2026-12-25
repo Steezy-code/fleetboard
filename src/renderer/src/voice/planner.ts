@@ -8,10 +8,12 @@
 import { activeLead, looksLikeBoardCommand, sendGoal } from '../engine/fleet'
 import { AGENTS, readOnlyAgent } from '@shared/agents'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive } from '../engine/consoles'
+import { agentLabel, isLive, isShell, leftOut } from '../engine/consoles'
+import { mentioned } from '../engine/orchestrator'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
+  type ActionResult,
   agentFromWord,
   coerceAction,
   confirmPrompt,
@@ -19,19 +21,21 @@ import {
   currentConsole,
   describe,
   findAgentIn,
+  describeAll,
   freezeTargets,
   isPronoun,
   beginPlanRun,
   namesOf,
   norm,
   panelFor,
+  recipients,
   resolveRef,
   resolveRefs,
   resolveTeam,
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, dismissHelm, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
+import { askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
 import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
@@ -105,18 +109,18 @@ export function parseDictation(raw: string): Dictation | null {
   const mentions: string[] = []
   let rest = text
   for (;;) {
-    const m = /^@([\w.-]+)[\s,:]*/.exec(rest)
-    const name = m?.[1]
-    if (!m || !name) break
+    const word = /^@([\p{L}\p{M}\p{N}_.-]+)/u.exec(rest)?.[1]
+    if (!word) break
+    const name = mentioned(word) ?? word
     mentions.push(name)
-    rest = rest.slice(m[0].length)
+    rest = rest.slice(1 + name.length).replace(/^[.-]*[\s,:]*/, '')
   }
   if (mentions.length) {
     if (!rest.trim()) return null
     return { targets: mentions, text: rest.trim() }
   }
   // spoken: "at Maya, …" / "to Maya, …" / "Maya, …" / "Maya 2: …" / "hey Maya, …"
-  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\w][\w .'-]{0,40}?)\s*[,:]\s*(.+)$/is.exec(text)
+  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\p{L}\p{N}_][\p{L}\p{M}\p{N}_ .'-]{0,40}?)\s*[,:]\s*(.+)$/isu.exec(text)
   if (!m) return null
   const [, addressed = '', body = ''] = m
   const who = addressed.replace(/\s+(\d+|one|two|three|four|five|six|seven|eight|nine)$/i, (_x, n) => ` ${NUMBER_WORDS[n.toLowerCase()] ?? n}`)
@@ -377,9 +381,11 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     if (before !== undefined) return before
     const ids = String(resolveRef(n))
     const words = strip(n).split(' ')
+    // beside a name a sign is no part of it, as names are compared without
+    const sign = (w: string) => words.length > 1 && !/[\p{L}\p{M}\p{N}]/u.test(w)
     // a word that is in no name: "maya a", "maya -". One wrong letter in a name is not one: dictation gets names wrong
-    const stray = words.some((w, i) => !norm(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
-    const exact = known.includes(n) || known.includes(`the ${n}`) || (n.split(' ').every(norm) && known.some((k) => norm(k) === norm(n)))
+    const stray = words.some((w, i) => sign(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
+    const exact = known.includes(n) || known.includes(`the ${n}`) || (!n.split(' ').some(sign) && known.some((k) => norm(k) === norm(n)))
     const how = exact ? 'exact' : ids && !stray ? 'near' : ''
     seen.set(n, how)
     return how
@@ -448,6 +454,8 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!got?.body) return null
   const targets = targetsOf(got.who)
   if (!refsOrNull(targets)) return null
+  // "get build to work on Windows", "make build, lint and test pass": a goal, and a shell of that name would run the rest
+  if (/^(have|get|make|let)$/.test(verb) && recipients({ type: 'send', targets, text: got.body, submit: true }).ids.some(isShell)) return null
   return { actions: [{ type: 'send', targets, text: ownWords(original, got.body), submit: true }], say: '' }
 }
 
@@ -557,8 +565,8 @@ function snapshot() {
 
 /** The board-action schema, shared by the planner and Helm prompts. */
 export const ACTION_SCHEMA = `Action schema (use console ids or exact console names, team ids or names):
-- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console>?"}
-- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true}
+- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console; none for a shell>?"}
+- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true} (a console of agent "shell" gets it only by its own id or name)
 - {"type":"pause","targets":[...]} / {"type":"resume","targets":[...]} / {"type":"kill","targets":[...]}
 - {"type":"pauseAll"} (pauses every console in every workspace; only for "stop everything")
 - {"type":"group","targets":[...consoles],"name":"<team name>","role":"<role>"}
@@ -640,11 +648,12 @@ const QUIET: Action['type'][] = ['zoom', 'focus', 'openPanel']
 
 async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
-  const results: { ok: boolean; line: string }[] = []
+  const made = new Map<string, string>()
+  const results: ActionResult[] = []
   for (const a of actions) {
     if (a.type === 'say') continue
     try {
-      results.push(await runAction(a))
+      results.push(await runAction(a, made))
     } catch (e: any) {
       results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
     }
@@ -653,7 +662,8 @@ async function execute(actions: Action[], sayText: string) {
   const sayActions = actions.flatMap((a) => (a.type === 'say' ? [a.text] : []))
   sayActions.forEach((x) => thread().add('system', x))
   const failures = results.filter((r) => !r.ok)
-  const said = [sayText, ...sayActions].filter(Boolean).join(' ')
+  const words = [sayText, ...sayActions].filter(Boolean)
+  const said = words.length ? [...words, ...results.map((r) => r.note)].filter(Boolean).join(' ') : ''
   const quiet = actions.every((a) => QUIET.includes(a.type))
   const spoken = failures[0]?.line ?? (said || (quiet ? '' : results[results.length - 1]?.line || 'Done.'))
   const caption = failures.length ? failures.map((r) => r.line).join(' · ') : said || results.map((r) => r.line).filter(Boolean).join(' · ')
@@ -699,18 +709,22 @@ export function cancelPending() {
 }
 
 /** Run board actions, or park them behind a spoken / clicked confirm when they need one. */
-export async function plan(actions: Action[], sayText: string, userText: string, fromPlanner: boolean) {
-  if (!actions.length) {
+export async function plan(said: Action[], sayText: string, userText: string, fromPlanner: boolean) {
+  if (!said.length) {
     reply(sayText || "I'm not sure what to do with that.")
     return
   }
-  const steps = actions.filter((a) => a.type !== 'say').map(describe)
+  // what is asked about is what runs, whatever comes to the board or leaves it meanwhile
+  const actions = freezeTargets(said)
+  const steps = describeAll(actions)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
+  // a model's words, which nobody has read yet
+  if (fromPlanner && !(await mayRunIn(actions))) return reply('Cancelled.')
   const reasons = confirmReasons(actions, userText, fromPlanner)
   if (reasons.length) {
     const prompt = confirmPrompt(actions)
     const project = useApp.getState().project
-    setVoice({ pending: { id: uid('plan'), actions: freezeTargets(actions), steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
+    setVoice({ pending: { id: uid('plan'), actions, steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
     thread().add('system', prompt)
     speak(prompt)
     return
@@ -780,8 +794,17 @@ export async function runCommand(raw: string, source: Source) {
     return plan(stop.actions, stop.say, text, false)
   }
 
-  // 1. confirmation
-  if (livePending()) {
+  // what it is to Oracle's card, if one is up
+  const pick = pickHelmOption(light)
+  const { tried } = useHelm.getState()
+
+  // 1. confirmation. With a summary up as well, the words that close it are not for the plan, and a yes may be for its
+  // button: then the plan takes only the "confirm" that it asked for
+  const closes = !!tried && pick === 'dismiss' && !CANCEL_RE.test(light)
+  if (livePending() && !closes) {
+    if (tried?.to && (pick === 'step' || CONFIRM_RE.test(light)) && !light.startsWith('confirm')) {
+      return app.toast('Nothing was answered. Say “confirm” for the plan, or click a button.', 'warn')
+    }
     if (CANCEL_RE.test(light)) return cancelPending()
     if (CONFIRM_RE.test(light)) return confirmPending()
     setVoice({ pending: null })
@@ -815,7 +838,6 @@ export async function runCommand(raw: string, source: Source) {
   }
   // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it. A summary is
   // dismissed as well, but no word clicks its button
-  const pick = pickHelmOption(light)
   if (pick === 'dismiss') {
     dismissHelm()
     stopSpeaking()
@@ -838,13 +860,13 @@ export async function runCommand(raw: string, source: Source) {
   const d = parseDictation(text)
   if (d) {
     const submit = source === 'typed'
-    const { ids, missing } = resolveRefs(d.targets)
-    if (ids.length) {
-      const action: Action = { type: 'send', targets: d.targets, text: d.text, submit }
+    const action = { type: 'send' as const, targets: d.targets, text: d.text, submit }
+    const { ids, left, missing } = recipients(action)
+    if (ids.length || left.length) {
       if (ids.length > 6) return plan([action], '', text, false)
       const r = await runAction(action)
       thread().add(r.ok ? 'system' : 'error', r.line)
-      showReply(submit ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours`)
+      showReply(submit || !r.ok ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours${left.length ? `. ${leftOut(left)}` : ''}`)
       if (missing.length) app.toast(`No console matches ${missing.map((m) => '@' + m).join(', ')}`, 'warn')
       return
     }
@@ -856,7 +878,7 @@ export async function runCommand(raw: string, source: Source) {
 
   // 3. local rules
   const local = parseLocal(text)
-  if (local) return plan(local.actions, local.say, text, false)
+  if (local) return plan(source === 'voice' ? local.actions.map((a) => (a.type === 'send' ? { ...a, spoken: true } : a)) : local.actions, local.say, text, false)
 
   // 4. Helm reads the whole board and suggests the best route
   let helmFailed = false

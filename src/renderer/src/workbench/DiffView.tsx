@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { create } from 'zustand'
 import { X } from 'lucide-react'
 import { plural } from '../orchestration/fleet'
-import { consoleNodes } from '../engine/consoles'
+import { consoleNodes, runsCommands } from '../engine/consoles'
 import { request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { diffLines, reviewMessage, sameSpot, type Comment } from './review'
@@ -93,7 +93,7 @@ export function ReviewBar({ review, cwd, to }: { review: string; cwd?: string; t
   const [picked, setPicked] = useState('')
   if (!comments.length) return null
   const here = (id: string) => !!cwd && sameFolder(String(allConsoles().find((c) => c.id === id)?.data.cwd), cwd)
-  const agents = to ? (live[to.id] ? [{ id: to.id, name: to.name }] : []) : consoleNodes().filter((c) => live[c.id] && c.data.agentId !== 'shell' && !c.data.command).map((c) => ({ id: c.id, name: c.data.name }))
+  const agents = to ? (live[to.id] ? [{ id: to.id, name: to.name }] : []) : consoleNodes().filter((c) => live[c.id] && !runsCommands(c.data)).map((c) => ({ id: c.id, name: c.data.name }))
   const sorted = agents.sort((a, b) => Number(here(b.id)) - Number(here(a.id)))
   const target = sorted.find((c) => c.id === picked) ?? sorted[0]
   return (

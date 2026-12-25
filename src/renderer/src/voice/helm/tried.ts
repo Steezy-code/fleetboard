@@ -2,7 +2,7 @@
 // reads, and what it says comes up as Oracle's card. Its one step is a model's words, made from what a
 // console printed: only a click on its own button sends it (sendStep in notice.ts), so it is no option of
 // a card, which Enter, a number, a word or "auto" could run.
-import { consoleTail } from '../../engine/consoles'
+import { consoleTail, runsCommands } from '../../engine/consoles'
 import { errorText } from '../../lib/api'
 import { allConsoles, useApp } from '../../state/store'
 import { setVoice } from '../thread'
@@ -71,7 +71,7 @@ export async function summarise(id: string, name: string): Promise<boolean> {
     // digit is before it). And a shell runs what it is sent, which a sentence is not made for.
     const c = allConsoles().find((x) => x.id === id)
     const usable = /^[\p{L}\p{N}"'“‘(`](\S* \S|\S{12})/u.test(said.next) && !/(?<![a-z0-9])@/i.test(said.next) && part('next', Infinity).length <= STEP
-    const listens = c && useApp.getState().live[id] && c.data.agentId !== 'shell' && !c.data.command
+    const listens = c && useApp.getState().live[id] && !runsCommands(c.data)
     // (the card's head has the request from here on)
     setVoice({ captionUntil: 0, transcript: '' })
     useHelm.setState({ card: null, tried: { ...said, request, to: usable && listens ? { id, name } : null, at: Date.now() } })

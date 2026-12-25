@@ -1,7 +1,7 @@
 import type { ConsoleData, MemoryCard, Project } from '@shared/types'
 import { invoke, uid } from '../lib/api'
 import { useApp } from '../state/store'
-import { sendToConsole } from '../engine/consoles'
+import { runsCommands, sendToConsole } from '../engine/consoles'
 
 // Memory cards: per-repo (project extras 'memory') and global (store global 'memory').
 // Nothing reaches a console unless the user pushes it.
@@ -72,7 +72,7 @@ export interface PushTarget {
 }
 
 /**
- * The consoles on the board, in workspace order.
+ * The agents' consoles on the board, in workspace order. No shell: it would run a card, which is often a model's words.
  *
  * Returned as objects rather than packed into one delimited string per console: a console or a
  * workspace may be named anything, and a name holding the delimiter shifted every field after it —
@@ -82,7 +82,7 @@ export interface PushTarget {
 export function pushTargets(p: Project, live: Record<string, boolean>): PushTarget[] {
   return p.workspaces.flatMap((w) =>
     w.nodes
-      .filter((n) => n.type === 'console')
+      .filter((n) => n.type === 'console' && !runsCommands(n.data as ConsoleData))
       .map((n) => {
         const d = n.data as ConsoleData
         return { id: n.id, name: d.name, agentId: d.agentId, live: !!live[n.id], ws: w.name }

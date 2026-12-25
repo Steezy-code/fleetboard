@@ -288,6 +288,19 @@ export const closing = new Set<string>()
 
 export const isLive = (id: string) => !!useApp.getState().live[id]
 
+/** Runs what it is sent as a command: what main/pty.ts starts a shell for, which is also a console whose agent is gone. */
+export const runsCommands = (d: Pick<ConsoleData, 'agentId' | 'command'>) =>
+  !!d.command || d.agentId === 'shell' || !agentById(d.agentId, useApp.getState().settings.customAgents)
+
+export function isShell(id: string): boolean {
+  const d = allConsoles().find((c) => c.id === id)?.data
+  return !!d && runsCommands(d)
+}
+
+/** The shells a message left out, why, and how it would get there. */
+export const leftOut = (ids: string[]) =>
+  ids.length ? `Left out ${consoleNames(ids)}, which would run it as a command. To send it there, name ${ids.length === 1 ? 'it' : 'one'}.` : ''
+
 export async function killConsoles(ids: string[], { confirm = true, remove = true } = {}) {
   const app = useApp.getState()
   const liveIds = ids.filter(isLive)
@@ -356,9 +369,14 @@ export const agentColor = (agentId: string) => agentById(agentId, useApp.getStat
  * How a console, group or agent name is compared, everywhere a name is resolved (here, @mentions in
  * orchestrator.ts, voice in voice/actions.ts): case, spaces and punctuation aside, so "Maya 2", "maya-2",
  * "@maya_2" and "maya2" are one name. Each place used to have its own, and a name one of them matched
- * another did not.
+ * another did not. The letters of every script count: with those of a to z alone "構築" and "テスト" were one name.
+ * What nobody types does not: the marks that make a sign an emoji ("⚙️ Web"), and the dot that "İ" leaves over an i.
+ * A name made of signs only is what it is: without them "🔥" and "🚀" were one name.
  */
-export const nameKey = (s: string) => s.toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]+/g, '')
+export const nameKey = (s: string) => {
+  const name = s.normalize('NFKC').toLowerCase().replace(/^@/, '').replace(/[\p{VS}\u20E3]|(?<=i)\u0307/gu, '').trim()
+  return name.replace(/[^\p{L}\p{M}\p{N}]+/gu, '') || name
+}
 
 /**
  * Resolve a spoken / typed name ("maya", "Maya 2", "codex", "backend") to console ids. "all" here is

@@ -249,6 +249,14 @@ test('a summary without a button is in the way of no key', { timeout: 120_000 },
     await inBar(k, code, n)
     await app.waitFor(() => answers() === before + 1, { label: `${k} allows it` })
   }
+
+  // with a plan that waits as well, one Esc in the bar is for the plan alone
+  await app.click('.cb-to')
+  await type('close Dot')
+  await app.press('Enter', 'Enter', 13)
+  await app.waitFor(async () => /about to close 1 console/.test(await caption()), { label: 'the plan' })
+  await inBar('Escape', 'Escape', 27)
+  await app.waitFor(async () => !/about to close/.test(await caption()), { label: 'the plan cancelled' })
   assert.equal((await app.texts('.helm-card')).length, 1)
   assert.deepEqual(app.rendererErrors, [])
 })
