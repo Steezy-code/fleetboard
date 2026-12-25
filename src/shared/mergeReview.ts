@@ -76,7 +76,7 @@ const globRe = (o: string) =>
  * the root when it has a slash, at any depth when it has none (`*.lock`), and a folder it matches
  * covers what is inside. Case is ignored: on Windows and macOS `Docs` and `docs` are one folder.
  */
-const covers = (f: string, raw: string): boolean => {
+export const covers = (f: string, raw: string): boolean => {
   // a leading slash anchors at the root, as in .gitignore, which an entry is anyway
   const o = norm(norm(raw).replace(/^\/+/, '')).toLowerCase()
   if (!o) return false

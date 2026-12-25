@@ -111,6 +111,28 @@ test('workers show on the plan when the lead names the task by number, by other 
   assert.match(spawns[2], /not linked to a plan task: call fleet_update_task/, 'the lead is told how to fix it')
 })
 
+test('tasks that claim the same file are pointed out to the lead and on the plan card, and nothing is refused', async () => {
+  const { projectId } = await team({
+    lead: {
+      tasks: [
+        { task: 'Write a.txt', owns: ['src/a.txt'], done_when: 'src/a.txt exists', name: 'Ada' },
+        { task: 'Write the rest', owns: ['src/'], done_when: 'src exists', name: 'Bo' }
+      ],
+      waitMs: 1000
+    },
+    workers: { Bo: { files: { 'src/b.txt': 'Bo was here\n' } } }
+  })
+  await app!.waitFor(async () => (await app!.texts('.plan-overlap'))[0]?.includes('2 tasks both own src/a.txt'), { label: 'the overlap on the plan card' })
+  await app!.waitFor(() => toolCalls('fleet_spawn_worker')[1], { label: 'both workers answered' })
+  const planned = toolCalls('fleet_plan')[0]
+  assert.ok(!planned.isError)
+  assert.match(planned.result, /task 1 and task 2 both own src\/a\.txt/)
+  const spawns = toolCalls('fleet_spawn_worker')
+  assert.doesNotMatch(spawns[0].result, /both own/, 'nobody else is running yet')
+  assert.match(spawns[1].result, /^Bo started[\s\S]*Ada and Bo both own src\/a\.txt/)
+  assert.equal((await fleet(projectId)).tasks.length, 2, 'the plan stands')
+})
+
 test('a worker on a CLI that cannot reach the fleet tools is refused, not started to hang the team', async () => {
   const { projectId } = await team({ lead: { tasks: [{ task: 'Write a.txt', owns: ['a.txt'], done_when: 'a.txt exists', name: 'Gem', agent: 'aider' }], waitMs: 1000 } })
   const r = await app!.waitFor(() => toolCalls('fleet_spawn_worker')[0], { label: 'spawn answered' })

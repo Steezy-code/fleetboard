@@ -32,6 +32,7 @@ test('a missing or null field stays missing, numbers pass through, and undeclare
   assert.equal('extra' in a, false)
   assert.equal(coerceArgs(toolSchema('fleet_wait'), { timeout_seconds: 30 }).timeout_seconds, 30)
   assert.deepEqual(coerceArgs(toolSchema('fleet_plan'), { tasks: ['a'], estimates: [5] }).estimates, [5])
+  assert.deepEqual(coerceArgs(toolSchema('fleet_plan'), { tasks: ['a'], owns: [['a.ts']] }).owns, [['a.ts']])
 })
 
 test('arguments that are not an object at all give nothing rather than a throw', () => {

@@ -393,6 +393,10 @@ test('the Lead is asked how long each task should take, in the plan it already m
   assert.match(leadPrompt(LEAD_MEMBER), /fleet_plan \(.*estimates.*minutes/)
 })
 
+test('the Lead is asked which files each task will own, in the plan', () => {
+  assert.match(leadPrompt(LEAD_MEMBER), /fleet_plan \(.*in owns the files or folders/)
+})
+
 test('a worker is asked for one line per real choice, and to leave the list out when there were none', async () => {
   const { decisionsOf } = await import('../../src/shared/live')
   // a Codex worker gets the role rules inline in its brief; a Claude worker in its system prompt
