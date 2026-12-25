@@ -33,7 +33,7 @@ const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { linkInTheWay } = fleet
 const { declareProject } = await import('../../src/main/roots')
-const { git, strayFolder } = await import('../../src/main/run')
+const { git, strayFolder, workTree } = await import('../../src/main/run')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (d: string, files: Record<string, string>) => {
   for (const [name, text] of Object.entries(files)) {
@@ -474,6 +474,40 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
   await noLink(crew.d, undo, 'Not undone')
   assert.equal(await tooLate('revert', undo), '')
   for (const [d, there] of [[at.d, true], [crew.d, false]] as const) assert.equal(fs.existsSync(path.join(d, 'other', 'new.txt')), there)
+})
+
+test('the folder that git is told is the one of the repository git finds, in whatever form that is there, and no outer one', async () => {
+  const outer = repo().d
+  const d = path.join(outer, 'inner')
+  fs.cpSync(made, d, { recursive: true })
+  const dot = path.join(d, '.git')
+  const says = (is: string, git = is) => assert.deepEqual([workTree(path.join(d, 'app')), path.normalize(g(path.join(d, 'app'), 'rev-parse', '--show-toplevel'))], [is, git])
+  says(d)
+  // all but HEAD and the index is elsewhere, as for a linked worktree, and that folder may be named in full
+  fs.renameSync(dot, path.join(d, 'c'))
+  put(dot, { commondir: 'c\n' })
+  fs.renameSync(path.join(d, 'c'), path.join(dot, 'c'))
+  for (const own of ['HEAD', 'index']) fs.renameSync(path.join(dot, 'c', own), path.join(dot, own))
+  says(d)
+  g(d, 'branch', 'theirs')
+  g(d, 'checkout', '-q', 'theirs')
+  commit(d, 'theirs', { 'new.txt': 'n' })
+  g(d, 'checkout', '-q', 'main')
+  assert.deepEqual([await strayFolder(d), (await git(d, ['merge', '-q', '--no-ff', '--no-edit', 'theirs'])).code], ['', 0])
+  assert.deepEqual([d, outer].map((at) => fs.existsSync(path.join(at, 'new.txt'))), [true, false])
+  put(dot, { commondir: path.join(dot, 'c') })
+  says(d)
+  // git goes on to the outer one from here, and is not told so: nothing gets there that way
+  put(dot, { HEAD: 'broken' })
+  says(d, outer)
+  // no repository, nor what is left of one
+  for (const left of ['config', 'HEAD', 'objects/x']) {
+    fs.rmSync(dot, { recursive: true })
+    fs.mkdirSync(dot)
+    says(outer)
+    put(dot, { HEAD: 'ref: refs/heads/main\n', [left]: 'ref: refs/heads/main\n' })
+    says(outer)
+  }
 })
 
 test('a link that no file is behind stops no merge, nor does one that git takes out for a folder', async () => {

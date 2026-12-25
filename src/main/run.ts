@@ -391,7 +391,10 @@ const NO_FILES = process.execPath
  * same call that writes.
  */
 export function workTree(cwd: string): string {
-  const isRepo = (dir: string) => ['HEAD', 'objects', 'refs'].every((f) => fs.existsSync(path.join(dir, f)))
+  const has = (dir: string, f: string) => !!fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })
+  // as git tells one, which looks for the other two where a `commondir` says. That they are any good is not asked: at one
+  // that git goes past for that, this stops, as an outer one must not be named for it
+  const isRepo = (dir: string) => has(dir, 'HEAD') && (has(dir, 'commondir') || (has(dir, 'objects') && has(dir, 'refs')))
   try {
     // the real path, as git has it: a folder behind a link would be beside its own repository
     for (let dir = fs.realpathSync.native(cwd); ; dir = path.dirname(dir)) {
