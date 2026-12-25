@@ -33,6 +33,7 @@ const fill = (sel: string, value: string) =>
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value)
     el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   }, { sel, value })
+const UNCOMMITTED = 'Files that are not committed yet are looked through right after the commit. If something turns up, the merge or pull request waits for you.'
 const starts = () => app.fakeLog((e) => e.event === 'start')
 
 test('a console starts in its own worktree with the model, effort and mode picked', async () => {
@@ -119,7 +120,7 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   await app.waitFor(() => app.eval(() => !!document.querySelector('.gdl.add')) .then(async (d) => d || (await app.texts('.settings-row')).some((t) => t.includes('a.ts'))), { label: 'what it did' })
   await fill('[aria-label="Commit message"]', 'Two is three')
   // what deserves a second look is above the diff, as on a team's card, and a row goes to its file there
-  assert.deepEqual(await app.texts('.it-note'), ['The files that are not committed yet were not looked through.'])
+  assert.deepEqual(await app.texts('.it-note'), [UNCOMMITTED])
   assert.deepEqual(await app.texts('.it-claim.risk'), [
     `pay.ts\nwhat looks like an AWS key was taken out again, but stays in the history (commit ${leaked.slice(0, 7)})`,
     'Makefile\nchanges what a check or build runs',
@@ -145,6 +146,7 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   await shot('finish-row')
   assert.match((await app.texts('.hint-box')).join(), /You can merge this, but not open a pull request\. What would be pushed could not be read: fatal: bad object/)
   assert.deepEqual(await app.eval(() => [...document.querySelectorAll<HTMLButtonElement>('.btn')].filter((b) => b.textContent!.trim().startsWith('Commit and ')).map((b) => b.disabled)), [true, false])
+  // the file that is committed first brings nothing new: one click does all of it
   await app.click('.btn.primary', 'Commit and merge')
   await app.waitFor(() => fs.readFileSync(path.join(repo, 'a.ts'), 'utf8').includes('two = 3'), { label: 'the merge' })
   assert.match(git(sb, repo, 'log', '--format=%s', '-3'), /Two is three/)
@@ -244,6 +246,44 @@ test('a console that uses its token limit is paused, and Resume gives it as many
   await app.click(`[data-node-id="${id}"] [title^="Fork:"]`)
   const copy = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id)), { label: 'the fork' })
   assert.equal(copy.data.limit?.tokens, 10_000)
+})
+
+test('a file that is committed on the way to the merge is looked through, and the merge waits once for what turns up', async () => {
+  const before = (await nodes()).map((n) => n.id)
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('spawn', { agentId: 'claude' }))
+  await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Give each console its own git worktree"]')), { label: 'the spawn panel' })
+  await app.click('[aria-label="Give each console its own git worktree"]')
+  await app.click('.modal-foot .btn.primary', 'Start')
+  const { id, data: { cwd } } = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id) && n.data.soloBranch), { timeout: 30_000, label: 'a console in its own worktree' })
+  await app.waitFor(() => starts().find((s) => path.resolve(s.cwd).toLowerCase() === path.resolve(cwd).toLowerCase()), { timeout: 30_000, label: 'claude started in it' })
+  fs.writeFileSync(path.join(cwd, 'long.txt'), 'a line\n'.repeat(120))
+  git(sb, cwd, 'add', 'long.txt')
+  git(sb, cwd, 'commit', '-qm', 'A long file')
+  const key = 'AKIA' + 'C3D4'.repeat(4)
+  fs.writeFileSync(path.join(cwd, 'mail.ts'), `const key = '${key}'\n`)
+  const was = git(sb, repo, 'rev-parse', 'HEAD')
+
+  await app.click(`[data-node-id="${id}"] [title^="Finish its worktree"]`)
+  const primary = async () => (await app.texts('.modal-foot .btn.primary')).join().trim()
+  await app.waitFor(async () => (await primary()) === 'Commit and merge' && (await app.texts('.it-note')).length, { label: 'the file that is not committed' })
+  await fill('[aria-label="Commit message"]', 'Send mail')
+  assert.deepEqual([await app.texts('.it-note'), await app.texts('.it-claim.risk')], [[UNCOMMITTED], []])
+  // wherever the user is in the diff
+  await app.eval(() => document.querySelector('.gdiff-pre')!.lastElementChild!.scrollIntoView())
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await primary()) === 'Merge' && app.eval(() => !document.querySelector<HTMLButtonElement>('.modal-foot .btn.primary')!.disabled), { label: 'the panel, waiting' })
+  assert.deepEqual(await app.texts('[role=alert]'), ['Your files are committed, but nothing is merged yet. New under “Worth a look”: mail.ts. Click Merge to go on.'])
+  assert.deepEqual([await app.texts('.it-note'), await app.texts('.it-claim.risk')], [[], ['mail.ts\nadds what looks like an AWS key']])
+  assert.ok(await app.eval(() => document.querySelector('[role=alert]')!.getBoundingClientRect().top >= document.querySelector('.modal-body')!.getBoundingClientRect().top), 'the line is in view')
+  await shot('finish-waits')
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  const committed = git(sb, cwd, 'rev-parse', 'HEAD').trim()
+  assert.equal(git(sb, cwd, 'status', '--porcelain', '--', 'mail.ts'), '')
+
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'mail.ts')), { label: 'the merge' })
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD^2').trim(), committed, 'what was on screen, and no second commit')
+  await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
 })
 
 test('a team lead starts with the model and effort set for its role', async () => {

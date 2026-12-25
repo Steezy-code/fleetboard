@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, ownedBy, patchFiles, reviewReady, riskFlags, stalled } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, notRead, ownedBy, patchFiles, reviewReady, riskFlags, stalled, turnedUp, type PatchCommit } from '../../src/shared/mergeReview'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -695,6 +695,53 @@ test('only a newline ends a line of a patch: nothing after another line break ca
     assert.deepEqual(files.map((f) => [f.path, f.added, f.removed]), [['src/a.ts', 2, 0]])
     assert.deepEqual(flagsOf(...files), [['secrets-like', 'src/a.ts']])
   }
+})
+
+/** a look at these changes, as a Finish panel has it */
+const look = (files: Changed[], commits: PatchCommit[] = []) => ({ risks: riskFlags(files, commits), risksUnread: notRead([...files, ...commits.flatMap((c) => c.files)]) })
+const slack = 'xoxb' + '-1234567890-' + 'a1B2'.repeat(6)
+const aws = 'AKIA' + 'A1B2'.repeat(4)
+
+test('what turned up since the last look is a row that was not there: another file, another reason', () => {
+  const pay = change('pay.ts', patchOf([], [aws]))
+  const skips = change('a.test.ts', patchOf([], ["it.skip('a', () => {})"]))
+  assert.deepEqual(turnedUp(look([pay]), look([pay, change('b.ts', patchOf([], ['b']))])), [], 'an ordinary change')
+  assert.deepEqual(turnedUp(look([pay, skips]), look([pay])), [], 'one less')
+  assert.deepEqual(turnedUp(look([]), look([skips, pay])), ['pay.ts', 'a.test.ts'])
+  assert.deepEqual(turnedUp(look([pay]), look([change('pay.ts', patchOf([], [aws, slack]))])), ['pay.ts'], 'a second kind of secret in the same file')
+  assert.deepEqual(turnedUp(look([skips]), look([change('a.test.ts', patchOf(many(1), ["it.skip('a', () => {})", "it.only('b', () => {})"]))])), ['a.test.ts'], 'named once')
+})
+
+test('a row with another number in it is the same one, unless more tests are gone', () => {
+  const cut = (gone: number, plus: string[] = []) => look([change('a.test.ts', patchOf(many(gone), plus))])
+  assert.deepEqual(turnedUp(cut(3), cut(2)), [])
+  assert.deepEqual(turnedUp(cut(9), cut(9, many(1, () => "test('new', () => {})"))), [], 'and adds 1')
+  assert.deepEqual(turnedUp(cut(1), cut(60)), ['a.test.ts'], 'nobody agreed to 60 by looking at 1')
+  assert.deepEqual(turnedUp(cut(3), look([change('a.test.ts', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n${many(3).map((l) => `-${l}`).join('\n')}`)])), ['a.test.ts'], 'the whole file')
+  const less = (removed: number, added: number) => look([change('big.ts', undefined, { removed, added })])
+  assert.deepEqual(turnedUp(less(300, 5), less(420, 11)), [])
+})
+
+test('a row that names another commit is about another secret', () => {
+  const [one, two] = [aws, aws.replace('A1B2', 'C3D4')]
+  const commit = (id: string, minus: string[], plus: string[]) => ({ id: id.repeat(40), files: [change('pay.ts', patchOf(minus, plus))] })
+  const [a, b, c, d] = [commit('a', [], [one]), commit('b', [one], []), commit('c', [], [two]), commit('d', [two], [])]
+  const before = look([], [b, a])
+  assert.deepEqual(before.risks.map((r) => r.commit), [a.id])
+  assert.deepEqual(turnedUp(before, look([], [commit('e', [], ['x']), b, a])), [], 'a commit on top changes no id')
+  assert.deepEqual(turnedUp(before, look([], [d, c, b, a])), ['pay.ts'])
+})
+
+test('more files that nobody could read count as turned up, and the same ones in another order do not', () => {
+  const bin = (path: string) => change(path, undefined, { binary: true })
+  const more = 'something that was not read'
+  assert.deepEqual(turnedUp(look([bin('a.dat')]), look([bin('a.dat')])), [])
+  assert.deepEqual(turnedUp(look([bin('a.dat')]), look([bin('a.dat'), bin('b.dat')])), [more])
+  // one that is taken out again is in no file, and still in the commit that had it
+  const had = [{ id: 'a'.repeat(40), files: [bin('a.dat'), bin('b.dat')] }]
+  assert.deepEqual(turnedUp(look([bin('a.dat'), bin('b.dat')], had), look([bin('b.dat')], had)), [])
+  const names = ['1.dat', '2.dat', '3.dat', '4.dat', '5.dat', '6.dat'].map(bin)
+  assert.deepEqual(turnedUp(look(names), look([...names, bin('7.dat')])), [more], 'here the number is all there is to see of it')
 })
 
 test('patchFiles reads names and counts out of a git patch', () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { GitMerge, GitPullRequest } from 'lucide-react'
 import type { SoloPreview } from '@shared/types'
 import { LINKED_DIRS } from '@shared/fleet'
-import { norm, patchFiles, shownName } from '@shared/mergeReview'
+import { norm, patchFiles, shownName, turnedUp } from '@shared/mergeReview'
 import { errorText, invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { killConsoles } from '../engine/consoles'
@@ -23,11 +23,21 @@ export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
         ? `Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`
         : ''
 
+/** After the panel's own commit: what it brought that was not on screen, and how to go on, or ''. */
+export const waits = (seen: SoloPreview, now: SoloPreview, how: 'merge' | 'pr') => {
+  const news = turnedUp(seen, now)
+  const names = `${news.slice(0, 6).map(shownName).join(', ')}${news.length > 6 ? ` and ${news.length - 6} more` : ''}`
+  return news.length ? `Your files are committed, but nothing is ${how === 'merge' ? 'merged' : 'pushed'} yet. New under “Worth a look”: ${names}. Click ${how === 'merge' ? 'Merge' : 'Open draft PR'} to go on.` : ''
+}
+
 /** Why there can be no pull request, if so. A merge goes on all the same, but only where there is a branch to merge into. */
 export const noPull = (p: SoloPreview) => (p.unread && p.into ? `You can merge this, but not open a pull request. ${p.unread}` : p.unread ?? '')
 
 /** Which of the files in this diff that is, counted from 0. -1 for one it does not show: a long diff is cut. */
 export const headerOf = (diff: string, file: string) => patchFiles(diff).findIndex((f) => [f.path, f.from ?? f.path].some((p) => norm(p) === file))
+
+/** The line is at the top, and the user may be far down in the diff. */
+const intoView = (e: HTMLElement | null) => e?.scrollIntoView()
 
 /** Finish a console's own worktree: look at what it did, then merge it into your branch or open a pull request. */
 export default function FinishPanel({ id }: { id?: string }) {
@@ -82,8 +92,11 @@ export default function FinishPanel({ id }: { id?: string }) {
     setError('')
     try {
       const p = await settle()
+      if (how === 'pr' && p.unread) throw new Error(p.unread)
+      // no question: what the commit brought is on screen from here on, so the next click finds nothing new
+      const wait = seen && waits(seen, p, how)
+      if (wait) throw new Error(wait)
       if (how === 'pr') {
-        if (p.unread) throw new Error(p.unread)
         const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
         return app.closePanel()
@@ -104,6 +117,9 @@ export default function FinishPanel({ id }: { id?: string }) {
       app.toast(`Merged ${p.branch} into ${into}.${left}`, 'ok')
     } catch (e) {
       setError(errorText(e))
+      // the next click must not commit the same files again. Twice: one that was running may have looked before the commit
+      await refreshGit(cwd)
+      await refreshGit(cwd)
     } finally {
       setBusy(false)
     }
@@ -135,7 +151,7 @@ export default function FinishPanel({ id }: { id?: string }) {
         </>
       }
     >
-      {error && <div className="hint-box" role="alert">{error}</div>}
+      {error && <div ref={intoView} className="hint-box" role="alert">{error}</div>}
       {working && <div className="hint-box">{name} is still working. Only what is shown here is taken.</div>}
       {!nothing && seen?.unread && <div className="hint-box">{noPull(seen)}</div>}
       {nothing && <div className="empty">Nothing to finish: no commits and no changes of its own yet.</div>}
@@ -160,7 +176,7 @@ export default function FinishPanel({ id }: { id?: string }) {
       {!nothing && seen && (
         <WorthALook
           risks={seen.risks}
-          unread={[...(files.length ? ['The files that are not committed yet were not looked through.'] : []), ...seen.risksUnread]}
+          unread={[...(files.length ? ['Files that are not committed yet are looked through right after the commit. If something turns up, the merge or pull request waits for you.'] : []), ...seen.risksUnread]}
           // to where the file starts below, or to the last line, which says that there is more. What is only in the history is not there
           open={(r) => (r.commit ? null : () => (changes.current?.querySelectorAll('.gdl.file')[headerOf(seen.diff, r.file)] ?? changes.current?.querySelector('.gdiff-pre')?.lastElementChild)?.scrollIntoView())}
         />

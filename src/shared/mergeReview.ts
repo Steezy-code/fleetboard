@@ -427,7 +427,8 @@ export const COMMITS_UNREAD = 'The commits could not be read one by one, so a se
 
 /** The same for single files: everything else was looked through. */
 export const notRead = (files: PatchFile[]): string[] => {
-  const names = [...new Set(files.filter(unread).map((f) => f.path))]
+  // by name, so that the same files always read the same (turnedUp)
+  const names = [...new Set(files.filter(unread).map((f) => f.path))].sort()
   const rest = names.length > 5 ? ` and ${names.length - 5} more` : ''
   return names.length ? [`Not read, because git gives no text for ${names.length > 1 ? 'them' : 'it'}: ${names.slice(0, 5).join(', ')}${rest}.`] : []
 }
@@ -649,3 +650,18 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
   const secret = (r: Risk) => Number(r.flag === 'secrets-like' || r.flag === 'secrets-in-history')
   return out.sort((a, b) => secret(b) - secret(a) || by(a.file, b.file) || by(a.flag, b.flag))
 }
+
+/** How many tests a row says are gone, if that is what it says. */
+const gone = (r: Risk): number => Number(/^takes out (\d+)/.exec(r.why)?.[1])
+
+/**
+ * What a second look found that is not in the first, by the file it is in. A row with another number in it is the same one,
+ * unless it says that more tests are gone. One with another commit is about another secret: no later commit changes the id of the first.
+ */
+export function turnedUp(was: Looked, now: Looked): string[] {
+  const known = (r: Risk) =>
+    was.risks.some((w) => w.file === r.file && w.flag === r.flag && w.commit === r.commit && (w.why === r.why || r.flag === 'large-deletion' || gone(r) <= gone(w)))
+  const files = now.risks.filter((r) => !known(r)).map((r) => r.file)
+  return [...new Set(files), ...(now.risksUnread.some((s) => !was.risksUnread.includes(s)) ? ['something that was not read'] : [])]
+}
+type Looked = { risks: Risk[]; risksUnread: string[] }

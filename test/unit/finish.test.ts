@@ -2,7 +2,7 @@
 import '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { headerOf, movedOn, noPull } from '@/panels/FinishPanel'
+import { headerOf, movedOn, noPull, waits } from '@/panels/FinishPanel'
 import { goesAlong } from '@/orchestration/fleet'
 
 const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', risks: [], risksUnread: [], to: [], own: 0 }
@@ -16,6 +16,17 @@ test('after the panel’s own commit, only that commit on the one that was shown
   assert.equal(movedOn(seen, { ...now, parents: ['one', 'merged'] }, 'Maya'), other)
   assert.equal(movedOn(seen, { ...now, branch: 'production' }, 'Maya'), 'Your files were committed, but the worktree is now on production, not solo/x. Look again, then retry.')
   assert.equal(movedOn(seen, { ...now, into: 'dev' }, 'Maya'), 'Your files were committed, but your checkout is now on dev, not main. Look again, then retry.')
+})
+
+test('what the panel’s own commit brought is said before it is merged, once, with the way on', () => {
+  const risk = (file: string) => ({ flag: 'secrets-like' as const, file, why: 'adds what looks like an AWS key' })
+  assert.equal(waits(seen, now, 'merge'), '')
+  const found = { ...now, risks: [risk('pay.ts')] }
+  assert.equal(waits(seen, found, 'merge'), 'Your files are committed, but nothing is merged yet. New under “Worth a look”: pay.ts. Click Merge to go on.')
+  assert.equal(waits(seen, found, 'pr'), 'Your files are committed, but nothing is pushed yet. New under “Worth a look”: pay.ts. Click Open draft PR to go on.')
+  assert.equal(waits(found, found, 'merge'), '', 'the second click')
+  assert.equal(waits(found, { ...found, risks: [risk('b\u202e.ts'), risk('pay.ts')], risksUnread: ['x'] }, 'merge'), 'Your files are committed, but nothing is merged yet. New under “Worth a look”: b\\u{202e}.ts, something that was not read. Click Merge to go on.')
+  assert.match(waits(seen, { ...now, risks: 'abcdefgh'.split('').map(risk) }, 'merge'), /: a, b, c, d, e, f and 2 more\. Click/)
 })
 
 test('what stops a pull request is not said to leave the merge open where there is no branch to merge into', () => {

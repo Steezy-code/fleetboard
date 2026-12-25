@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'node:test'
 import { findExecutable, pathExts, removeTree } from '../../src/main/platform'
 import { AGENTS } from '../../src/shared/agents'
+import { SCHEMA_VERSION, type Settings } from '../../src/shared/types'
 
 const require = createRequire(import.meta.url)
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -180,6 +181,9 @@ export function makeSandbox(opts: { fake?: boolean } = {}): Sandbox {
   fs.writeFileSync(path.join(sb.home, '.bash_profile'), `export PATH="${sb.bin}:${path.dirname(process.execPath)}:$PATH"\n`)
   fs.writeFileSync(path.join(sb.home, '.gitconfig'), '[user]\n\tname = Fleetboard Test\n\temail = test@fleetboard.invalid\n[init]\n\tdefaultBranch = main\n')
   fs.writeFileSync(sb.scenarioFile, '{}')
+  // Oracle says its answers aloud, for which it loads a voice from the network, and whoever is at this computer
+  // hears it. A test that is about speech switches it on.
+  fs.writeFileSync(path.join(sb.fbHome, 'app.json'), JSON.stringify({ schema: SCHEMA_VERSION, settings: { speakReplies: false } satisfies Partial<Settings> }))
   return sb
 }
 
