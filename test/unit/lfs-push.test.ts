@@ -14,7 +14,9 @@ import { ipcMain } from '../support/electron-stub'
 process.env.SHELL = '/bin/false'
 const ALL = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'fb-lfs-'))
 after(() => fs.rmSync(ALL, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
-process.env.FLEETBOARD_HOME = path.join(ALL, 'home')
+// not the user's own: the team's timers look in ~/.claude.json for the folders that are trusted
+process.env.HOME = process.env.USERPROFILE = path.join(ALL, 'home')
+process.env.FLEETBOARD_HOME = path.join(ALL, 'home', 'fb')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_CONFIG_GLOBAL = path.join(ALL, 'gitconfig')
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = t\n\temail = t@t.invalid\n[init]\n\tdefaultBranch = main\n\ttemplateDir =\n[uploadpack]\n\tallowFilter = true\n[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n')
@@ -24,7 +26,7 @@ fs.mkdirSync(bin)
 fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh'), '', { mode: 0o755 })
 process.env.PATH = bin + path.delimiter + process.env.PATH
 
-const { gitEnv, uploadLfs } = await import('../../src/main/run')
+const { endUpload, gitEnv, uploadLfs } = await import('../../src/main/run')
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -76,9 +78,11 @@ function started(t: TestContext, upload?: (done: Done, real: Start, opts: Record
 }
 const uploaded = (done: Done) => setImmediate(done, null, '', '')
 const turn = () => new Promise((r) => setImmediate(r))
-const until = async (what: () => unknown) => {
-  while (!what()) await turn()
+/** Waits for `what`, and says which it was when it does not come. */
+const until = async (what: () => unknown, name: string) => {
+  for (const end = performance.now() + 30_000; !what(); await turn()) assert.ok(performance.now() < end, `waited 30 seconds for ${name}`)
 }
+const UPLOAD = 'the upload to start'
 /** An upload that runs until it is ended, in the folder it was started in. `pid()` is there once it runs. */
 function hanging(t: TestContext) {
   const mark = path.join(fs.mkdtempSync(path.join(ALL, 'm-')), 'pid')
@@ -92,6 +96,8 @@ function hanging(t: TestContext) {
 function waiting(t: TestContext) {
   let over: Done | undefined
   started(t, (done) => ((over = done), { exitCode: null }))
+  // a test that failed before that leaves none open: it would hold this process
+  t.after(() => over?.(null, '', ''))
   return () => over
 }
 
@@ -158,7 +164,9 @@ const teams = skip ? [] : await Promise.all(['one', 'twice', 'again', 'discard',
 const teamOf = (id: string) => teams.find((x) => x.id === id)!
 // the team server register() starts must not hold this process open
 const createServer = http.createServer
-http.createServer = ((...a: Parameters<typeof createServer>) => createServer(...a).unref()) as never
+let server: http.Server | undefined
+http.createServer = ((...a: Parameters<typeof createServer>) => (server = createServer(...a).unref())) as never
+after(() => server?.closeAllConnections())
 syncBuiltinESMExports()
 await fleet.register({ ipc: ipcMain, emit, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: async () => {}, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)
@@ -166,6 +174,8 @@ after(fleet.stopFleetTicks)
 // the one walk with the real git-lfs
 test('a console: where its LFS files cannot be uploaded nothing is pushed, and else they are there before the branch is', { skip }, async (t) => {
   const at = await solo('proj', file)
+  // else git-lfs only says that one is missing, and calls the upload done
+  g(at.d, 'config', 'lfs.allowincompletepush', 'true')
   started(t)
   const objects = path.join(at.d, '.git', 'lfs', 'objects')
   fs.renameSync(objects, `${objects}-away`)
@@ -202,36 +212,47 @@ test('a team: where the LFS files of its card cannot be uploaded nothing is push
   assert.deepEqual(whats(steps), ['git-lfs look', UPLOADING, 'git-lfs push', 'git push', 'gh pr'])
   for (const c of calls.filter((x) => x.what.startsWith('git-lfs'))) assert.deepEqual([c.cwd, c.args!.slice(-2)], [at.cwd, ['origin', at.head]])
   assert.equal(g(at.remote, 'rev-parse', at.branch), at.head)
+
+  // what the user can do about it is another thing than in a console's Finish
+  fs.writeFileSync(path.join(at.cwd, '.lfsconfig'), '[lfs]\n\turl = https://other.invalid/\n')
+  assert.match(await at.push(), /is not the one in the commit you looked at\. Undo that change, or have the Lead commit it and finish again\.$/)
 })
 
 const MEANWHILE = 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.'
 
 for (const [who, says] of [
   ['a team', "The pull request for this team's work is already being opened. Nothing was pushed a second time."],
-  ['a console', 'Nothing was pushed a second time: the Git LFS files of this branch are already being uploaded.']
+  ['a console', 'Nothing was pushed a second time: this branch is already being pushed.']
 ] as const)
-  test(`${who}: a second press while the first one uploads pushes nothing`, { skip }, async (t) => {
+  test(`${who}: a second press while the first one uploads pushes nothing`, { skip, timeout: 60_000 }, async (t) => {
     const at = who === 'a team' ? teamOf('twice') : await solo('twice')
     const over = waiting(t)
     const first = at.push()
-    await until(over)
+    await until(over, UPLOAD)
     assert.equal(await at.push(), says)
     over()!(null, '', '')
     assert.equal(await first, '')
     assert.deepEqual(whats(steps), ['git-lfs look', UPLOADING, 'git-lfs push', 'git push', 'gh pr'])
   })
 
-test('a card that was replaced during the upload is not the one that is pushed', { skip }, async (t) => {
+test('a team that finishes again during the upload ends it: that card is not pushed, and the new one need not wait', { skip }, async (t) => {
   const at = teamOf('again')
-  const over = waiting(t)
+  const { env, args } = fleet.fleetLaunch({ id: at.id, agentId: 'claude', cwd: ALL, cols: 80, rows: 24 }, { HOME: ALL, USERPROFILE: ALL })! as any
+  const token = env?.FB_MCP_TOKEN ?? /Bearer ([^"\\]+)/.exec(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'))![1]
+  const pid = hanging(t)
   const press = at.push()
-  await until(over)
-  const s = fleet.fleetState(at.id)!
-  s.ready = { ...s.ready!, summary: 'more work' }
-  over()!(null, '', '')
+  await until(pid, UPLOAD)
+  const since = performance.now()
+  await fetch(`http://127.0.0.1:${(server!.address() as any).port}/mcp/${at.id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'fleet_finish', arguments: { summary: 'more work' } } })
+  })
   assert.equal(await press, MEANWHILE)
-  assert.deepEqual(whats(steps), ['git-lfs look', UPLOADING, 'git-lfs push'])
-  assert.equal(s.ready.prUrl, undefined)
+  assert.ok(performance.now() - since < 10_000, 'it was ended, and did not end by itself (hanging)')
+  assert.deepEqual(whats(/git push|^gh/), [])
+  const { summary, prUrl } = fleet.fleetState(at.id)!.ready!
+  assert.deepEqual([summary, prUrl], ['more work', undefined])
 })
 
 for (const how of ['discard', 'merge'])
@@ -239,7 +260,7 @@ for (const how of ['discard', 'merge'])
     const at = teamOf(how)
     const pid = hanging(t)
     const press = at.push()
-    await until(pid)
+    await until(pid, UPLOAD)
     if (how === 'merge') assert.deepEqual([(await fleet.mergeReady(at.id, at.head)).ok, fs.existsSync(path.join(at.d, 'art'))], [true, true])
     else assert.equal(await ipcMain.invoke('fleet:discard', at.id), true)
     assert.equal(fs.existsSync(at.cwd), false, whats(/^warn/).join())
@@ -254,11 +275,27 @@ test('nor does the upload of a console keep its worktree', { skip }, async (t) =
   g(at.d, 'merge', '-q', at.head)
   const pid = hanging(t)
   const press = at.push()
-  await until(pid)
+  await until(pid, UPLOAD)
   assert.deepEqual(await ipcMain.invoke('solo:remove', at.d, 'removed', at.cwd), { removed: true, left: '' })
   assert.equal(fs.existsSync(at.cwd), false)
   assert.match(await press, /^Nothing was pushed: the folder of this work is being removed/)
   assert.deepEqual(whats(/git push|^gh/), [])
+})
+
+test('an upload that cannot be ended is waited for five seconds, and no more', { skip }, async (t) => {
+  const over = waiting(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const upload = uploadLfs(made, lfs, say)
+  await until(over, UPLOAD)
+  let ended = false
+  const end = endUpload(made).then(() => (ended = true))
+  t.mock.timers.tick(4999)
+  await turn()
+  assert.equal(ended, false)
+  t.mock.timers.tick(1)
+  await end
+  over()!(null, '', '')
+  await upload
 })
 
 test('the git that git-lfs runs has its hooks off as well', { skip }, async (t) => {
@@ -296,6 +333,8 @@ test('git-lfs is started only where it goes by the settings that the commit has'
   g(from, 'reset', '-q', '--hard', lfs)
   const own = commit(from, '.lfsconfig', '[lfs]\n\tfetchexclude = x\n')
   const names = commit(from, '.lfsconfig', '[include]\n\tpath = more\n')
+  const behind = commit(from, '.lfsconfig', '# not a comment for long\n[lfs] [include]\n\tpath = more\n')
+  const comment = commit(from, '.lfsconfig', '[lfs]\n\tfetchexclude = x\n\t# as with [include]\n;[include]\n')
   const other = '[lfs]\n\turl = https://other.invalid/\n'
   const theirs = /^Nothing was pushed: \.lfsconfig, .*, is not the one in the commit you looked at\./
   const write = (d: string, text = other) => fs.writeFileSync(path.join(d, '.lfsconfig'), text)
@@ -312,6 +351,8 @@ test('git-lfs is started only where it goes by the settings that the commit has'
     ['an edit that git was told not to see', own, (d) => (g(d, 'update-index', '--skip-worktree', '.lfsconfig'), write(d)), theirs],
     ['another one', own, (d) => (g(d, 'update-index', '--assume-unchanged', '.lfsconfig'), write(d)), theirs],
     ['in a file that it names', names, (d) => fs.writeFileSync(path.join(d, 'more'), other), /^Nothing was pushed: \.lfsconfig, .*, takes settings from another file\. /],
+    ['in one that is named in the same line', behind, (d) => fs.writeFileSync(path.join(d, 'more'), other), /takes settings from another file\. /],
+    ['only named in a comment', comment, () => {}, /^$/],
     ['its own, with other line endings', own, (d) => write(d, '[lfs]\r\n\tfetchexclude = x\r\n'), /^$/],
     ['its own, not in the folder', own, drop, /^$/]
   ] as [string, string, (d: string) => void, RegExp][]).map(([what, head, change, says]) => {
@@ -373,7 +414,7 @@ test('an upload that is not done after an hour is ended with all it started, and
   const running = hanging(t)
   const upload = uploadLfs(made, lfs, say).finally(() => (over = true))
   const since = performance.now()
-  await until(() => over || running())
+  await until(() => over || running(), UPLOAD)
   const pid = running()
   t.mock.timers.tick(60 * 60_000 - 1)
   for (let i = 0; i < 100; i++) await turn()

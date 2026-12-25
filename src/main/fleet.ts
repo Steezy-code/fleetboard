@@ -1280,6 +1280,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const stat = numstat(lines.out)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
+        void endUpload(m.cwd)
       }
       const observed = s.check?.runs.at(-1)
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
@@ -1658,7 +1660,7 @@ export async function register(c: MainContext) {
     const at = ready.head ?? 'HEAD'
     // right before the upload too: a Discard that came earlier has found none to end
     if (gone()) return meanwhile
-    const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'))
+    const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'), 'have the Lead commit it and finish again')
     if (gone()) return meanwhile
     if (held) return { ok: false, error: held }
     const summary = ready.summary.trim()

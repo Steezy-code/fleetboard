@@ -407,8 +407,10 @@ const uploads = new Map<string, { stop: AbortController; over: Promise<string> }
 /** Before a folder is removed: ends the upload that runs in it. Windows does not remove a folder that a program works in. */
 export async function endUpload(cwd: string): Promise<void> {
   const u = uploads.get(path.resolve(cwd))
-  u?.stop.abort()
-  await u?.over.catch(() => {})
+  if (!u) return
+  u.stop.abort()
+  // ponytail: one that cannot be ended is not waited for. Windows then keeps the folder, and whoever removes it says so
+  await Promise.race([u.over.catch(() => {}), new Promise((r) => setTimeout(r, 5000).unref())])
 }
 
 /** What git-lfs says went wrong: its first line that is not progress or advice, with the next where it only announces that. */
@@ -425,17 +427,18 @@ function lfsReason({ stdout, stderr }: RunOut): string {
  * git says nothing of an edit that it was told not to look for (update-index --skip-worktree, --assume-unchanged). Throws
  * where git gives no answer, which is not the same as no such file.
  */
-async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
+async function otherLfsConfig(cwd: string, commit: string, again: string): Promise<string> {
   const it = 'Nothing was pushed: .lfsconfig, which can say what server Git LFS files go to,'
-  const other = `${it} is not the one in the commit you looked at. Undo that change, or commit it and look at the work again.`
+  const other = `${it} is not the one in the commit you looked at. Undo that change, or ${again}.`
   const ask = async (...args: string[]) => {
     const r = await git(cwd, args)
     if (r.code < 0) throw new Error(r.stderr)
     return r
   }
   const own = await ask('cat-file', 'blob', `${commit}:.lfsconfig`)
-  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too
-  if (/\[include/i.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
+  // git-lfs calls this one unsafe and says that it ignores it, but reads that file too. Anywhere but in a comment: a
+  // section may start behind another one in the same line
+  if (/^(?!\s*[#;]).*\[include/im.test(own.stdout)) return `${it} takes settings from another file. Push the branch yourself in a terminal.`
   const file = path.join((await ask('rev-parse', '--show-toplevel')).stdout.trim(), '.lfsconfig')
   if (fs.existsSync(file)) {
     const lines = (s: string) => s.replaceAll('\r\n', '\n')
@@ -453,7 +456,8 @@ async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
  * Before the app pushes `commit` to origin: upload its files that are in Git LFS. Git does not push those, git-lfs does,
  * from a pre-push hook, and on the app's own push no hook runs. Without them the push succeeds, and whoever takes the
  * branch gets no files. Returns why nothing may be pushed, for the user, or '' when the push can go on. An upload can take
- * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it.
+ * long, so the user is told (`say`) before it starts; what the caller knew before may not hold after it. `again` is how a
+ * changed .lfsconfig gets into a commit that the user has looked at.
  *
  * git-lfs is started by its own name. For `git lfs`, where it is not installed, git looks for an alias, and the
  * repository can name one. It asks for nothing, as git does not (gitEnv): it leaves passwords to git and ssh.
@@ -465,11 +469,11 @@ async function otherLfsConfig(cwd: string, commit: string): Promise<string> {
  * left behind stays so: git-lfs takes what is on a branch of origin to be there. And .lfsconfig is looked at once: what
  * changes it while git-lfs starts gets past.
  */
-export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void): Promise<string> {
+export async function uploadLfs(cwd: string, commit: string, say: (message: string) => void, again = 'commit it and look at the work again'): Promise<string> {
   const at = path.resolve(cwd)
-  if (uploads.has(at)) return 'Nothing was pushed a second time: the Git LFS files of this branch are already being uploaded.'
+  if (uploads.has(at)) return 'Nothing was pushed a second time: this branch is already being pushed.'
   const stop = new AbortController()
-  const over = upload(cwd, commit, say, stop.signal)
+  const over = upload(cwd, commit, say, again, stop.signal)
   uploads.set(at, { stop, over })
   try {
     return await over
@@ -478,7 +482,7 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
   }
 }
 
-async function upload(cwd: string, commit: string, say: (message: string) => void, stop: AbortSignal): Promise<string> {
+async function upload(cwd: string, commit: string, say: (message: string) => void, again: string, stop: AbortSignal): Promise<string> {
   const env = await gitEnv()
   if (!findExecutable('git-lfs', env)) return ''
   const unknown = (why: string) => `Nothing was pushed: whether the commit has files in Git LFS could not be checked (${why.trim().split('\n')[0]}).`
@@ -489,9 +493,12 @@ async function upload(cwd: string, commit: string, say: (message: string) => voi
   if (look.code !== 0) return unknown(look.stderr)
   let off: Record<string, string>
   try {
-    const other = await otherLfsConfig(cwd, commit)
+    const other = await otherLfsConfig(cwd, commit, again)
     if (other) return other
     off = await hooksOff(cwd, env, GIT_OPTS)
+    // with this on, a file that is not there is only a remark to git-lfs, and the upload is done
+    const at = Number(off.GIT_CONFIG_COUNT)
+    Object.assign(off, { [`GIT_CONFIG_KEY_${at}`]: 'lfs.allowincompletepush', [`GIT_CONFIG_VALUE_${at}`]: 'false', GIT_CONFIG_COUNT: String(at + 1) })
   } catch (e: any) {
     return unknown(e.message)
   }
