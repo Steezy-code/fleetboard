@@ -262,6 +262,16 @@ test('a Night log that cannot be read is not an empty one: that is said, and the
   assert.deepEqual(tiles().map((n) => n.data.markdown), [right])
 
   fs.rmdirSync(file)
+
+  // nor is one that is too large to read
+  said = []
+  fs.writeFileSync(file, '')
+  fs.truncateSync(file, 17 * 1024 * 1024)
+  assert.equal(await writeDigest(), false)
+  assert.deepEqual(said, [`The digest could not be written: The Night log of ${today()} is too large to read in full.`])
+  assert.deepEqual(tiles().map((n) => n.data.markdown), [right])
+
+  fs.rmSync(file)
   assert.equal(await writeDigest(), true)
   assert.equal(tiles()[0]!.data.markdown, 'Nothing to report today.', 'no file is a day on which nothing was logged')
 })

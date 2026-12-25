@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../src/shared/time'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 test('a console starting, and a prompt answered for you, are both in the night log', async () => {
@@ -40,9 +41,18 @@ test('a console starting, and a prompt answered for you, are both in the night l
     assert.match(answer.text, /you, on the board answered "Yes"/, 'who answered, not just what')
     assert.equal(answer.detail.consoleId, id)
 
+    // a day that is too large to read, and one entry of the day before it
+    const daysAgo = (n: number) => new Date(new Date().setDate(new Date().getDate() - n)).getTime()
+    fs.writeFileSync(path.join(dir, `${dayKey(daysAgo(1))}.jsonl`), '')
+    fs.truncateSync(path.join(dir, `${dayKey(daysAgo(1))}.jsonl`), 17 * 1024 * 1024)
+    fs.writeFileSync(path.join(dir, `${dayKey(daysAgo(2))}.jsonl`), JSON.stringify({ at: daysAgo(2), kind: 'loop.fire', text: 'the day before that' }) + '\n')
+    const missing = `The Night log of ${dayKey(daysAgo(1))} is too large to read in full, so part of that day is missing here.`
+
     // and it is readable in the app, which is where it will actually be read
     await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
     await app.waitFor(async () => (await app.texts('.journal-row')).some((t) => /answered "Yes"/.test(t)), { label: 'the drawer shows it' })
+    const all = await app.texts('.journal-row')
+    assert.deepEqual([all.at(-2)!.endsWith(missing), all.at(-1)!.endsWith('the day before that')], [true, true], 'in its place, and what is older is still read')
     await app.click('.drawer .seg button', 'Decisions')
     // Narrowing the list is a re-render, so wait for the console rows to go rather than give React a
     // fixed 50 ms to have done it — which is a race, and the one timing assumption left in this file.
@@ -59,6 +69,7 @@ test('a console starting, and a prompt answered for you, are both in the night l
       decisions.some((t: string) => /answered "Yes"/.test(t)),
       'Decisions keeps what was decided for you'
     )
+    assert.ok(decisions.some((t: string) => t.endsWith(missing)), 'and says that a decision may be missing')
     assert.deepEqual(app.rendererErrors, [])
   } finally {
     await app.close()
@@ -123,8 +134,19 @@ test('the day as one document: what was merged and checked, on one tile that is 
     await app.click('.it-card[data-kind="ready"] .it-actions button', 'Merge')
     await app.waitFor(async () => (await app.texts('.it-card')).some((t) => t.includes('merged the team')), { label: 'the card to undo it with' })
 
+    // the merge closed the Lead, which is no error (on Windows its exit code is 1, like a crash)
+    const exits = () => app.invoke('journal:read', { days: 1 }).then((l: any[]) => l.filter((e) => e.kind === 'console.exit'))
+    await app.waitFor(async () => (await exits()).length || null, { label: 'the console of the Lead has ended' })
+    assert.deepEqual((await exits()).map((e: any) => e.detail.closed), [true])
+
     // back after a while: the digest is one click on the card that says so
-    await app.eval(() => (window as any).__fleetboard.useAway.setState({ summary: { since: Date.now() - 3_600_000, back: Date.now(), lines: ['The team was merged'] } }))
+    await app.eval(() => {
+      ;(window as any).__fleetboard.useAway.setState({ since: Date.now() - 3_600_000 })
+      window.dispatchEvent(new Event('focus'))
+    })
+    const away = await app.waitFor(async () => (await app.texts('.it-card')).find((t) => t.startsWith('While you were away')), { label: 'the away card' })
+    assert.match(away, /was merged into main/)
+    assert.doesNotMatch(away, /ended with an error/)
     await app.waitFor(async () => (await app.texts('.it-card .it-actions button')).some((t) => t.startsWith('Write digest')), { label: 'the button on the away card' })
     const page = () => app.eval(() => [...document.querySelectorAll('.docnode .doc-md')].map((e) => e.textContent ?? '').join('\n'))
     await app.click('.it-card .it-actions button', 'Write digest')
@@ -144,7 +166,9 @@ test('the day as one document: what was merged and checked, on one tile that is 
     await app.waitFor(async () => /Checks/.test(await page()) && !/Merged/.test(await page()), { label: 'the undone merge is gone from it' })
     await app.waitFor(() => app.eval(() => !document.querySelector('.drawer')), { label: 'the drawer is out of the way' })
 
-    // and Oracle takes the word for it, typed with the bar on Team
+    // and Oracle takes the word for it, typed with the bar on Team. It says its answers aloud, and loads a voice
+    // from the network for it, unless that is off
+    assert.equal(await app.eval(() => (window as any).__fleetboard.useApp.getState().settings.speakReplies), false)
     const project = await app.eval(() => (window as any).__fleetboard.useApp.getState().project.path as string)
     await app.invoke('journal:append', { kind: 'notice.shown', text: 'x', project })
     await app.invoke('journal:append', { kind: 'fleet.merge', text: 'x', project, detail: { commit: 'c', title: 'x'.repeat(140) } })

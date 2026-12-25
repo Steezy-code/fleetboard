@@ -144,7 +144,7 @@ test('rules go with their team', () => {
 
 const SINCE = 1_000_000
 
-test('awaySummary: finished work and questions first, then what was decided for you, then the rest', () => {
+test('awaySummary: finished work, questions and errors first, then what was decided for you, then the rest', () => {
   const f = team()
   f.ready = { leadId: 'lead', branch: 'fleet/x', summary: 's', commits: 2, files: [], at: SINCE + 50 }
   f.asks = [{ id: 'a', from: 'lead', question: 'Which?', options: ['a', 'b'], at: SINCE + 10 }]
@@ -167,10 +167,10 @@ test('awaySummary: finished work and questions first, then what was decided for 
   assert.deepEqual(awaySummary({ since: SINCE, entries, fleet: f }), [
     'lead finished the goal; it is ready to merge',
     'lead has 1 question for you',
+    '1 console ended with an error',
     '2 reports to the Lead: w1 done, w2 blocked',
     '3 prompts answered for you: 2 by your team rules, 1 from your phone',
-    'Loops sent 2 instructions',
-    '1 console ended with an error'
+    'Loops sent 2 instructions'
   ])
 })
 
@@ -181,6 +181,26 @@ test('awaySummary: a merge that was undone meanwhile is not one of the things th
   assert.deepEqual(say(merge('a', { commit: 'c1' }), merge('b', { commit: 'c2' }), undo({ commit: 'c1' })), ['The branch b was merged into main'])
   // an undo that does not say of what takes nothing away, not even a merge that does not say its commit either
   assert.equal(say(merge('a', { commit: 'c1' }), merge('b'), merge('c', { commit: '' }), undo(), undo({ commit: '' })).length, 3)
+})
+
+test('awaySummary: a console that was closed did not end with an error, whatever its exit code', () => {
+  const exit = (detail: object) => ({ at: SINCE + 1, kind: 'console.exit', text: '…', detail: { id: 'c', ...detail } })
+  const say = (...entries: ReturnType<typeof exit>[]) => awaySummary({ since: SINCE, entries, fleet: null })
+  assert.deepEqual(say(exit({ code: 1, closed: true }), exit({ code: 0, closed: true }), exit({ code: 0, closed: false })), [])
+  // the second is from before the log said who ended it
+  assert.deepEqual(say(exit({ code: 1, closed: false }), exit({ code: 1 }), exit({ code: 1, closed: true })), ['2 consoles ended with an error'])
+})
+
+test('awaySummary: says so when part of the log of that time could not be read', () => {
+  const cut = (at: number) => ({ at, kind: 'journal.cut', text: 'part is missing' })
+  assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE + 1)], fleet: null }), ['part is missing'])
+  assert.deepEqual(awaySummary({ since: SINCE, entries: [cut(SINCE - 1)], fleet: null }), [], 'what is missing is from before you left')
+  const many = Array.from({ length: 8 }, (_, i) => ({ at: SINCE + i, kind: 'guard.ceiling', text: `ceiling ${i}` }))
+  const busy = awaySummary({ since: SINCE, entries: [...many, cut(SINCE + 1)], fleet: null })
+  assert.deepEqual([busy[0], busy.at(-1)], ['part is missing', 'and 4 more things in the Night log'], 'also on a busy night')
+  // one line for all such days, or a week of them leaves no room for the news
+  const week = awaySummary({ since: SINCE, entries: [many[0]!, ...[0, 1, 2, 3, 4, 5].map((i) => cut(SINCE + i))], fleet: null })
+  assert.deepEqual(week, ['The Night log of 6 days is too large to read in full, so part of them is missing here.', 'ceiling 0'])
 })
 
 test('awaySummary: nothing recorded, nothing to say; too much, and the rest is in the Night log', () => {

@@ -3,7 +3,8 @@ import { AlertTriangle, CheckCheck, ClipboardCheck, FileText, FolderOpen, GitMer
 import { writeDigest } from '../fleet/digest'
 import { request } from '../lib/api'
 import { useApp } from '../state/store'
-import type { JournalEntry } from '@shared/types'
+import { dayName } from '@shared/time'
+import { LOG_CUT, type JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
@@ -20,6 +21,7 @@ const ICONS: Record<string, typeof Repeat> = {
   team: Users,
   guard: AlertTriangle,
   notice: Sparkles,
+  journal: AlertTriangle,
   console: SquareTerminal
 }
 const area = (kind: string) => kind.split('.')[0] ?? ''
@@ -33,12 +35,6 @@ const GROUPS = {
 const LABELS: Record<keyof typeof GROUPS, string> = { all: 'Everything', decided: 'Decisions', loops: 'Loops', limits: 'Limits' }
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-const day = (at: number) => {
-  const d = new Date(at).toDateString()
-  if (d === new Date().toDateString()) return 'Today'
-  if (d === new Date(Date.now() - 86_400_000).toDateString()) return 'Yesterday'
-  return new Date(at).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })
-}
 
 export default function JournalPanel() {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null)
@@ -52,7 +48,7 @@ export default function JournalPanel() {
   }, [])
   useEffect(() => void load(), [load])
 
-  const shown = (entries ?? []).filter((e) => GROUPS[group](e.kind))
+  const shown = (entries ?? []).filter((e) => e.kind === LOG_CUT || GROUPS[group](e.kind))
   let last = ''
 
   return (
@@ -93,7 +89,7 @@ export default function JournalPanel() {
         <div className="journal-list">
           {shown.map((e, i) => {
             const Icon = ICONS[area(e.kind)] ?? CheckCheck
-            const header = day(e.at) !== last ? ((last = day(e.at)), last) : null
+            const header = dayName(e.at) !== last ? ((last = dayName(e.at)), last) : null
             return (
               <div key={`${e.at}-${i}`}>
                 {header && <div className="label journal-day">{header}</div>}

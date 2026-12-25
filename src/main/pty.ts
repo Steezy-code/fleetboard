@@ -62,6 +62,8 @@ interface Session {
   doubt?: Doubt
   /** asked to end (kill), and perhaps waiting for its turn; false once that is known to have failed, until a tile shows it again (buffer) */
   ending?: boolean
+  /** it had ended before it was asked to, and node-pty had yet to tell (Windows, programEnded) */
+  endedFirst?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
 }
@@ -150,7 +152,8 @@ const END_APART_MS = 500
 /** Windows: how long after its turn to be ended a console must still be there for the user to hear of it (notEnded, outlived). */
 const STILL_RUNS_MS = 2000
 
-type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
+/** `closed`: it was ended from here (kill), by the user or by the app, so its exit code says nothing about how it went */
+type ExitListener = (id: string, code: number | undefined, appClosing: boolean, closed: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 /** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
 type Starting = { cwd: string; cancelled: boolean; done: Promise<PtyInfo | null> }
@@ -374,7 +377,7 @@ export class PtyManager {
       this.emit('pty:status', req.id, 'exited')
       for (const l of this.exitListeners) {
         try {
-          l(req.id, exitCode, this.disposing)
+          l(req.id, exitCode, this.disposing, !!s.ending && !s.endedFirst)
         } catch (e) {
           console.error('exit listener failed', e)
         }
@@ -442,6 +445,7 @@ export class PtyManager {
     // asked once is enough: its number may be free by now, and then another's
     if (s.ending) return
     s.ending = true
+    s.endedFirst = programEnded(s.proc)
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
       // a paused console needs no thaw first

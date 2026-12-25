@@ -426,6 +426,9 @@ export interface TreeEntry {
 // ponytail: two projects whose paths share their first 200 characters count as one
 export const MAX_PROJECT = 200
 
+/** The kind of the entry that stands in what was read, not in the log, where part of a day is missing: from its time back. */
+export const LOG_CUT = 'journal.cut'
+
 /** One line of the Night log (main/journal.ts). */
 export interface JournalEntry {
   at: number
@@ -437,11 +440,11 @@ export interface JournalEntry {
   detail?: Record<string, unknown>
 }
 
-/** journal:read: how far back, how many at most, and only entries of one kind */
+/** journal:read: how far back, how many at most, and only entries of one kind, or of several with that many of each */
 export interface JournalQuery {
   days?: number
   limit?: number
-  kind?: string
+  kind?: string | readonly string[]
   /** fail when a day is there and cannot be read, rather than leave it out */
   strict?: boolean
 }

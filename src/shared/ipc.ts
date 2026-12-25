@@ -222,7 +222,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'fleet:diff': ok &&= str(a) && (b === undefined || str(b)); break
     case 'fleet:startLead': ok &&= obj(a) && str(a.projectId) && str(a.projectPath) && str(a.goal); break
     case 'store:saveProject': ok &&= obj(a) && str(a.id) && str(a.path) && Array.isArray(a.workspaces); break
-    case 'journal:read': ok &&= a === undefined || (obj(a) && [a.days, a.limit].every((n) => n === undefined || finite(n)) && (a.kind === undefined || str(a.kind)) && (a.strict === undefined || typeof a.strict === 'boolean')); break
+    case 'journal:read': ok &&= a === undefined || (obj(a) && [a.days, a.limit].every((n) => n === undefined || finite(n)) && (a.kind === undefined || str(a.kind) || (Array.isArray(a.kind) && a.kind.every(str))) && (a.strict === undefined || typeof a.strict === 'boolean')); break
     case 'recovery:apply': case 'recovery:preview': ok &&= str(a) && args.length === 1; break
     case 'store:setSettings': ok &&= obj(a); break
     case 'stop:pauseAll': ok &&= Array.isArray(b) && b.every(str); break

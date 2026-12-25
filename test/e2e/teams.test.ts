@@ -4,6 +4,7 @@ import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../src/shared/time'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 let app: App | null = null
@@ -112,9 +113,15 @@ test('the plan card says what past teams suggest it will take, once there are th
 
   await past(500_000, 10)
   await past(700_000, 12)
+  // a day of the Night log that is too large to read
+  const large = new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
+  fs.writeFileSync(path.join(sb.fbHome, 'journal', `${dayKey(large)}.jsonl`), '')
+  fs.truncateSync(path.join(sb.fbHome, 'journal', `${dayKey(large)}.jsonl`), 17 * 1024 * 1024)
   const lead = await startLead(1)
   await app.waitFor(async () => (await card()).includes('Write b.txt') || null, { label: 'the plan on its card' })
-  assert.doesNotMatch(await card(), /Likely|Estimate/, 'two past teams are too few to go on')
+  // what the card asks for: answered after it, so the card has its answer
+  await app.invoke('journal:read', { days: 30, limit: 5000, kind: 'team' })
+  assert.doesNotMatch(await card(), /Likely|Estimate|too large/, 'two past teams are too few to go on, and without an estimate nothing is missing from it')
   fs.writeFileSync(path.join(lead.cwd, 'a.txt'), 'a\n')
   git(sb, lead.cwd, 'add', 'a.txt')
   git(sb, lead.cwd, 'commit', '-qm', 'a')
@@ -133,6 +140,7 @@ test('the plan card says what past teams suggest it will take, once there are th
   await startLead(2)
   const line = await app.waitFor(async () => /Likely.*/.exec(await card())?.[0], { label: 'the estimate on the card' })
   assert.equal(line, 'Likely 1.2–1.6M tokens, 22–32 min (from your last 3 teams)')
+  assert.ok((await card()).includes(`${line}\nThe Night log of ${dayKey(large)} is too large to read in full, so part of that day is missing here.`), `a day that it leaves out is said beside it: ${await card()}`)
 })
 
 test('workers show on the plan when the lead names the task by number, by other words, or not at all', async () => {
