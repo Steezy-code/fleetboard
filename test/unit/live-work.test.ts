@@ -361,6 +361,22 @@ test('the charter’s check, run for a team, leaves one receipt too', async () =
   assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.head]), [['passed', head]])
 })
 
+test('a worker’s changed file is known by its name, also one with an umlaut that git has already', async (t) => {
+  const { startLive, stopLive } = await import('../../src/main/live')
+  const { emptyFleet } = await import('../../src/shared/fleet')
+  const { cwd } = checkedRepo('names')
+  fs.writeFileSync(path.join(cwd, 'über.js'), 'one\n')
+  execFileSync('git', ['add', '-N', '.'], { cwd })
+  const s = emptyFleet('names', cwd)
+  s.members = { ada: { id: 'ada', name: 'Ada', role: 'worker', leadId: 'l', agentId: 'claude', projectId: 'names', cwd, branch: 'fleet/ada', status: 'working', createdAt: 0 } }
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const seen = new Promise<void>((changed) => startLive({ ctx: { ptys: { status: () => 'working', lastOutput: () => null } } as any, teams: () => [s], changed: () => void (s.members.ada!.diff && changed()), trees: path.join(sandbox, 'trees') }))
+  t.after(stopLive)
+  t.mock.timers.tick(15_000)
+  await seen
+  assert.deepEqual(s.members.ada!.diff!.paths, ['über.js'])
+})
+
 test('how long a check took reads in seconds, then minutes', () => {
   assert.equal(duration(400), '<1 s')
   assert.equal(duration(41_300), '41 s')
