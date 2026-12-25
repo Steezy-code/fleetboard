@@ -6,10 +6,18 @@ import { extractJson, runCli, request } from '../../lib/api'
 import { allConsoles, useApp } from '../../state/store'
 import { sendGoal } from '../../engine/fleet'
 import { findFreeSpot, occupied } from '../../board/place'
+import { joinPath, normalize } from '../../workbench/paths'
 import { readOnlyAgent } from '@shared/agents'
 
 export type PersonaId = 'pragmatist' | 'wildcard' | 'critic'
 export type Effort = 'S' | 'M' | 'L'
+
+/** A place in the project an idea rests on. The line is the panelist's word; only the file is looked up. */
+export interface Evidence {
+  /** relative to the project, forward slashes */
+  file: string
+  line?: number
+}
 
 export interface Idea {
   id: string
@@ -21,6 +29,10 @@ export interface Idea {
   impact?: number
   /** which panelists had it (several when Oracle merged duplicates) */
   from: PersonaId[]
+  /** the files it cites that exist; absent on a card saved before ideas carried any */
+  evidence?: Evidence[]
+  /** it cites no file that exists */
+  unverified?: boolean
   /** what the user did with it */
   done?: 'team' | 'plan' | 'deeper'
 }
@@ -92,25 +104,89 @@ You are one of three people brainstorming for the software project "${project.na
 ${context ? `\nWhat is on the user's board right now:\n${context}\n` : ''}
 Topic: ${JSON.stringify(topic)}
 
-Come up with 4-6 distinct ideas from your angle. Reply with ONLY a JSON array, no prose, no code fences:
-[{"title":"<at most 8 words>","pitch":"<1-2 sentences: what it is>","why":"<1 sentence: why it matters>","effort":"S|M|L","impact":<1-5>}]`
+Come up with 4-6 distinct ideas from your angle. In "evidence", list the files in this project each idea rests on: paths relative to the project folder, with the line when you know it. Cite only files you have looked at, and leave it empty when there are none. Reply with ONLY a JSON array, no prose, no code fences:
+[{"title":"<at most 8 words>","pitch":"<1-2 sentences: what it is>","why":"<1 sentence: why it matters>","effort":"S|M|L","impact":<1-5>,"evidence":[{"file":"<path in the project>","line":<line number>}]}]`
 }
 
-function mergePrompt(topic: string, all: { persona: PersonaId; ideas: any[] }[]): string {
-  const list = all.flatMap(({ persona, ideas }) => ideas.map((i) => ({ from: persona, title: i.title, pitch: i.pitch, why: i.why, effort: i.effort, impact: i.impact })))
+/** `id` is the idea's place in the panel's list, counted from 1: how a merged idea finds its sources again. */
+function mergePrompt(topic: string, all: { persona: PersonaId; ideas: Idea[] }[]): string {
+  const list = all.flatMap(({ persona, ideas }) => ideas.map((i) => ({ i, persona }))).map(({ i, persona }, n) => ({ id: n + 1, from: persona, title: i.title, pitch: i.pitch, why: i.why, effort: i.effort, impact: i.impact }))
   return `You are Oracle. Three panelists brainstormed on: ${JSON.stringify(topic)}.
-Merge ideas that are really the same (keep the best wording, list every panelist that had it in "from"), drop weak or vague ones, and rank the rest best first by value for the effort. Keep at most 10.
+Merge ideas that are really the same (keep the best wording, list every panelist that had it in "from" and the id of every idea that went into it in "ids"), drop weak or vague ones, and rank the rest best first by value for the effort. Keep at most 10.
 Reply with ONLY a JSON array, no prose, no code fences:
-[{"title":"...","pitch":"...","why":"...","effort":"S|M|L","impact":1-5,"from":["pragmatist"|"wildcard"|"critic", ...]}]
+[{"title":"...","pitch":"...","why":"...","effort":"S|M|L","impact":1-5,"from":["pragmatist"|"wildcard"|"critic", ...],"ids":[<id>, ...]}]
 
 Ideas:
 ${JSON.stringify(list)}`
 }
 
-export function coerceIdeas(raw: unknown, fallbackFrom?: PersonaId): Idea[] {
+const MAX_EVIDENCE = 6
+const MAX_PATH = 240
+const MAX_LINE = 1_000_000
+
+/** A path a panelist wrote, relative to the project and inside it, or null. It is model output: data, not a path to trust. */
+function citedPath(raw: string): string | null {
+  const p = raw.trim()
+  // no root, home folder, drive or URL (a colon is one of those, or a Windows stream), and nothing unprintable
+  if (!p || p.length > MAX_PATH || /^[/\\~]|[:\p{Cc}]/u.test(p)) return null
+  const rel = normalize(p)
+  return !rel || rel === '..' || rel.startsWith('../') ? null : rel
+}
+
+const sameEvidence = (a: Evidence, b: Evidence) => a.file === b.file && a.line === b.line
+const union = (list: Evidence[]) => list.filter((e, i) => list.findIndex((x) => sameEvidence(x, e)) === i).slice(0, MAX_EVIDENCE)
+
+/** What a reply (or a saved card) cites, with everything that is not a place inside the project left out. */
+export function coerceEvidence(raw: unknown): Evidence[] {
+  if (!Array.isArray(raw)) return []
+  return union(
+    raw.slice(0, 50).flatMap((r: any): Evidence[] => {
+      if (typeof r?.file !== 'string') return []
+      // "src/a.ts:42" and "src/a.ts#L42" (or 42-60, L42-L60) are common ways to write it
+      const [, name = r.file, inPath] = /^([^:]+?)(?::|#L)(\d+)(?:[-:]L?\d+)?$/.exec(r.file.trim()) ?? []
+      const file = citedPath(name)
+      if (!file) return []
+      const said = r.line ?? inPath
+      const line = typeof said === 'number' || (typeof said === 'string' && /^\d+$/.test(said)) ? Number(said) : 0
+      return [Number.isInteger(line) && line >= 1 && line <= MAX_LINE ? { file, line } : { file }]
+    })
+  )
+}
+
+/** What the card shows for an idea: up to three places, none (say so), or null for one saved before ideas carried evidence. */
+export const evidenceShown = (idea: Idea): Evidence[] | null => (idea.evidence === undefined ? null : coerceEvidence(idea.evidence).slice(0, 3))
+
+/** The idea with only the evidence that is there, marked when that leaves none. */
+function withEvidence(idea: Idea, evidence: Evidence[]): Idea {
+  return { ...idea, evidence, unverified: evidence.length ? undefined : true }
+}
+
+/** Which of the files these ideas cite exist: one check per file, once per brainstorm. One that fails is not found. */
+async function citedFiles(ideas: Idea[], root: string): Promise<Set<string>> {
+  const files = [...new Set(ideas.flatMap((i) => (i.evidence ?? []).map((e) => e.file)))]
+  const found = await Promise.all(files.map((f) => request('fs:stat', joinPath(root, f)).then((s) => !!s && !s.dir, () => false)))
+  return new Set(files.filter((_, i) => found[i]))
+}
+
+/**
+ * Oracle's merged ideas, each with the evidence of every panel idea that went into it: the ones its
+ * `ids` name, else the ones with its title, and only from the panelists it says it is from. What the merge reply cites itself is not used, since only
+ * the panel's evidence was checked.
+ */
+function mergedIdeas(raw: unknown, panel: Idea[]): Idea[] {
+  return coerceIdeas(raw).map(({ ids = [], ...idea }) => {
+    const named = panel.filter((_, i) => ids.includes(i + 1))
+    const found = named.length ? named : panel.filter((p) => p.title.toLowerCase() === idea.title.toLowerCase())
+    const sources = idea.from.length ? found.filter((p) => p.from.some((f) => idea.from.includes(f))) : found
+    return withEvidence(idea, union(sources.flatMap((s) => s.evidence ?? [])))
+  })
+}
+
+/** `ids` is only on a merge reply: the panel ideas that went into each. */
+export function coerceIdeas(raw: unknown, fallbackFrom?: PersonaId): (Idea & { ids?: number[] })[] {
   const arr = Array.isArray(raw) ? raw : Array.isArray((raw as any)?.ideas) ? (raw as any).ideas : []
   return arr
-    .map((r: any): Idea | null => {
+    .map((r: any): (Idea & { ids?: number[] }) | null => {
       const title = clip(r?.title, 80)
       const pitch = clip(r?.pitch ?? r?.description, 480)
       if (!title || !pitch) return null
@@ -124,17 +200,33 @@ export function coerceIdeas(raw: unknown, fallbackFrom?: PersonaId): Idea[] {
         why: r?.why ? clip(r.why, 200) : undefined,
         effort: (['S', 'M', 'L'] as const).find((e) => e === effort),
         impact: impact >= 1 && impact <= 5 ? impact : undefined,
-        from: from.length ? [...new Set<PersonaId>(from)] : fallbackFrom ? [fallbackFrom] : []
+        from: from.length ? [...new Set<PersonaId>(from)] : fallbackFrom ? [fallbackFrom] : [],
+        evidence: coerceEvidence(r?.evidence),
+        ...(Array.isArray(r?.ids) ? { ids: r.ids.filter((x: unknown) => Number.isInteger(x) || (typeof x === 'string' && /^\d+$/.test(x))).map(Number) } : {})
       }
     })
-    .filter(Boolean) as Idea[]
+    .filter(Boolean) as (Idea & { ids?: number[] })[]
+}
+
+const COST = { S: 1, M: 2, L: 3 }
+const score = (i: Idea) => (i.impact ?? 3) / COST[i.effort ?? 'M']
+
+/** Among neighbours with the same score, the ones with evidence first. Nothing else moves, so a ranking stays the ranking. */
+export function rankTies(ideas: Idea[]): Idea[] {
+  const out: Idea[] = []
+  for (let i = 0; i < ideas.length; ) {
+    const s = score(ideas[i]!)
+    let end = i + 1
+    while (end < ideas.length && score(ideas[end]!) === s) end++
+    const tied = ideas.slice(i, end)
+    out.push(...tied.filter((x) => !x.unverified), ...tied.filter((x) => x.unverified))
+    i = end
+  }
+  return out
 }
 
 /** Without a merge pass: everything, roughly ranked (impact up, effort down). */
-function localRank(ideas: Idea[]): Idea[] {
-  const cost = { S: 1, M: 2, L: 3 }
-  return [...ideas].sort((a, b) => (b.impact ?? 3) / cost[b.effort ?? 'M'] - (a.impact ?? 3) / cost[a.effort ?? 'M']).slice(0, 12)
-}
+const localRank = (ideas: Idea[]): Idea[] => rankTies([...ideas].sort((a, b) => score(b) - score(a))).slice(0, 12)
 
 /** A short view of the board for the panel: team goal, console names, notes and plan lines. */
 function boardHint(): string {
@@ -228,14 +320,18 @@ async function runPanel(id: string, topic: string, panel: Panelist[], project: {
       return { persona: p.persona, ideas: r.ideas }
     })
   )
-  const all = results.filter((r) => r.ideas.length)
-  if (!all.length) return update(id, { status: 'failed', error: 'None of the panel came back with ideas. Check that your agent CLIs are signed in.' })
-  update(id, { status: 'merging', ideas: localRank(all.flatMap((r) => r.ideas)) })
+  const replied = results.filter((r) => r.ideas.length)
+  if (!replied.length) return update(id, { status: 'failed', error: 'None of the panel came back with ideas. Check that your agent CLIs are signed in.' })
+  const there = await citedFiles(replied.flatMap((r) => r.ideas), project.path)
+  // from the seat that sent it, whatever its reply says: a merged idea's sources are matched on it
+  const all = replied.map((r) => ({ ...r, ideas: r.ideas.map((i) => withEvidence({ ...i, from: [r.persona] }, (i.evidence ?? []).filter((e) => there.has(e.file)))) }))
+  const ideas = all.flatMap((r) => r.ideas)
+  update(id, { status: 'merging', ideas: localRank(ideas) })
   try {
     const app = useApp.getState()
     const res = await runCli({ prompt: mergePrompt(topic, all), cwd: project.path, agentId: readOnlyAgent(app.settings.plannerAgent) }).promise
-    const merged = coerceIdeas(extractJson(res.text))
-    update(id, { status: 'done', ideas: merged.length ? merged.slice(0, 10) : localRank(all.flatMap((r) => r.ideas)) })
+    const merged = mergedIdeas(extractJson(res.text), ideas)
+    update(id, { status: 'done', ideas: merged.length ? rankTies(merged).slice(0, 10) : localRank(ideas) })
   } catch {
     update(id, { status: 'done' })
   }

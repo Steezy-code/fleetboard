@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { Check, CircleX, FileText, LoaderCircle, RotateCcw, Sparkles, Telescope, Users, X } from 'lucide-react'
 import type { NodeProps } from './types'
 import { agentColor, agentLabel } from '../engine/consoles'
-import { PERSONAS, dropIdea, ideaDeeper, ideaToPlan, ideaToTeam, isRunning, rerunBrainstorm, startOn, type BrainstormData, type Idea, type PersonaId } from '../voice/helm/brainstorm'
+import { useApp } from '../state/store'
+import { joinPath } from '../workbench/paths'
+import { PERSONAS, dropIdea, evidenceShown, ideaDeeper, ideaToPlan, ideaToTeam, isRunning, rerunBrainstorm, startOn, type BrainstormData, type Evidence, type Idea, type PersonaId } from '../voice/helm/brainstorm'
 
 const PERSONA_TONE: Record<PersonaId, string> = { pragmatist: 'var(--ok)', wildcard: 'var(--accent)', critic: 'var(--info)' }
 const DONE_LABEL = { team: 'Sent to the team', plan: 'In PLAN.md', deeper: 'Went deeper' } as const
@@ -130,6 +132,12 @@ function Session({ nodeId, d }: { nodeId: string; d: BrainstormData }) {
   )
 }
 
+/** Open a cited file in Code studio, at its line. */
+function openCited({ file, line }: Evidence) {
+  const app = useApp.getState()
+  if (app.project) app.openPanel('code', { path: joinPath(app.project.path, file), line })
+}
+
 function IdeaCard({ nodeId, idea, rank }: { nodeId: string; idea: Idea; rank: number }) {
   const [busy, setBusy] = useState(false)
   const act = async (fn: () => unknown) => {
@@ -140,6 +148,7 @@ function IdeaCard({ nodeId, idea, rank }: { nodeId: string; idea: Idea; rank: nu
       setBusy(false)
     }
   }
+  const cites = evidenceShown(idea)
   return (
     <div className={`bs-idea ${idea.done ? 'used' : ''}`}>
       <div className="bs-idea-top">
@@ -160,6 +169,19 @@ function IdeaCard({ nodeId, idea, rank }: { nodeId: string; idea: Idea; rank: nu
       </div>
       <div className="bs-pitch">{idea.pitch}</div>
       {idea.why && <div className="bs-why">{idea.why}</div>}
+      {cites && (
+        <div className="bs-cites">
+          {cites.length === 0 && <span title="It cites no file found in this project">No file cited</span>}
+          {cites.map((e) => {
+            const at = e.line ? `${e.file}:${e.line}` : e.file
+            return (
+              <button key={at} className="bs-cite" title={`Open ${at}`} onClick={() => openCited(e)}>
+                {at}
+              </button>
+            )
+          })}
+        </div>
+      )}
       <div className="bs-actions">
         {idea.done ? (
           <span className="bs-done">
