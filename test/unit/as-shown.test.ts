@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { emptyFleet } from '../../src/shared/fleet'
+import { reviewReady } from '../../src/shared/mergeReview'
 import type { SoloPreview } from '../../src/shared/types'
 import { ipcMain } from '../support/electron-stub'
 
@@ -191,6 +192,7 @@ const release = (d: string) => void g(d, 'checkout', '-q', '-b', 'release/1.2')
 await team('merges', work, { mine: release })
 const anew = (top: string) => commit(top, 'work', { 'other/new.txt': 'by an agent' })
 await team('stray', anew)
+await team('names', (top) => commit(top, 'work', { 'Entwürfe/Größe.md': 'a\n', 'app/b.ts': 'b\n' }))
 await team('old', work)
 /** a console for the tests that leave it as it was */
 const plain = await solo(work)
@@ -265,6 +267,13 @@ test('neither a replace ref nor a grafts file changes what is shown', async () =
   g(at.d, 'replace', '-d', last!)
   put(path.join(at.d, '.git'), { 'info/grafts': `${evil}\n${base} ${evil}\n` })
   await shown()
+})
+
+test('a team’s card names a file with an umlaut as it is, and marks it where the user ruled it out', async () => {
+  const at = await teamOf('names')
+  assert.deepEqual([at.ready().files, at.ready().stat!.map((f) => f.path)], [['Entwürfe/Größe.md', 'app/b.ts'], ['Entwürfe/Größe.md', 'app/b.ts']])
+  ruledOut('names', 'Entwürfe')
+  assert.deepEqual(reviewReady(fleet.fleetState('names')!)!.flags, [{ path: 'Entwürfe/Größe.md', outside: false, excluded: 'Entwürfe' }])
 })
 
 test('a submodule’s new commit is shown whatever .gitmodules says, and a push takes along nothing of the submodule', async () => {

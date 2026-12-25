@@ -1272,13 +1272,14 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
         const base = m.base ?? `${head}~1`
         const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
-        const names = await git(m.cwd, ['diff', '--name-only', '--ignore-submodules=none', `${base}..${head}`])
-        const lines = await git(m.cwd, ['diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
+        // git quotes a name that is not ASCII otherwise: the card would show it that way, and no exclusion would match it
+        const names = await git(m.cwd, ['diff', '--name-only', '-z', '--ignore-submodules=none', `${base}..${head}`])
+        const lines = await git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
         // a card made of these would say that there is nothing to merge
         const failed = [count, names, lines].find((r) => !r.ok)
         if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
         const commits = Number(count.out) || 0
-        const files = names.out.split('\n').filter(Boolean)
+        const files = names.out.split('\0').filter(Boolean)
         const stat = numstat(lines.out)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
