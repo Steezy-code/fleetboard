@@ -11,9 +11,9 @@ import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ideasFrom, parseTodo, testsIn } from '../../src/main/starter'
-import { agentById } from '../../src/shared/agents'
+import { AGENTS, agentById } from '../../src/shared/agents'
 
-const { agentTrouble, foundLine, readinessOf } = await import('@/chrome/readiness')
+const { agentTrouble, foundLine, lineFor, readinessOf } = await import('@/chrome/readiness')
 const { EmptyBoard, openTerminal, whatCanThisDo } = await import('@/chrome/EmptyBoard')
 const { useApp } = await import('@/state/store')
 const { useHelm } = await import('@/voice/helm/helm')
@@ -72,19 +72,36 @@ test('empty board: the agent the bar starts is missing, does not run, or is miss
   assert.deepEqual(says(agentTrouble([absent('claude'), broken('gemini'), works('codex')], 'claude')), ['other', 'claude', 'codex'])
 })
 
+const drawn = (agents: object[], bar: string) => {
+  // server rendering reads the store's initial state
+  const s = useApp.getInitialState()
+  Object.assign(s, { agents, settings: { ...s.settings, defaultAgent: bar } })
+  return renderToStaticMarkup(createElement(EmptyBoard))
+}
+
 test('empty board: a terminal takes the place of Start while the agent the bar starts does not run, and is the main button where it has a line to type', () => {
-  const button = (agents: object[], bar: string) => {
-    // server rendering reads the store's initial state
-    const s = useApp.getInitialState()
-    Object.assign(s, { agents, settings: { ...s.settings, defaultAgent: bar } })
-    return /class="(btn[^"]*)"[^>]*>(Open a terminal|Start [^<]+)</.exec(renderToStaticMarkup(createElement(EmptyBoard)))?.slice(1).join(': ')
-  }
+  const button = (agents: object[], bar: string) => /class="(btn[^"]*)"[^>]*>(Open a terminal|Start [^<]+)</.exec(drawn(agents, bar))?.slice(1).join(': ')
   assert.equal(button([], 'claude'), 'btn primary: Start Claude Code', 'the app still looks')
   assert.equal(button([works('claude'), broken('codex')], 'claude'), 'btn primary: Start Claude Code')
   assert.equal(button([absent('claude'), broken('codex')], 'claude'), 'btn primary: Open a terminal')
   assert.equal(button([broken('claude'), works('codex')], 'claude'), 'btn primary: Open a terminal')
   assert.equal(button([absent('claude'), works('codex')], 'claude'), 'btn: Open a terminal', 'the card offers the other one, and no line')
   assert.equal(button([absent('aider')], 'aider'), 'btn: Open a terminal', 'Fleetboard knows no install line for it')
+  // these tests run as on a computer that is not Windows
+  assert.equal(button([absent('antigravity')], 'antigravity'), 'btn: Open a terminal', 'its line is for another shell')
+})
+
+test('empty board: the card gives the install line and then the command that starts the agent, and speaks of no line that is for another shell', () => {
+  const card = (agents: object[], bar: string) =>
+    /<div class="eb-ideas">.*?Check again/.exec(drawn(agents, bar))![0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+  assert.equal(card([absent('claude')], 'claude'), `Claude Code is not installed. “Open a terminal” types this for you: ${claude.install} Press Enter there to install it, then start it once with claude and sign in if it asks. Check again`)
+  assert.match(card([absent('opencode')], 'opencode'), /install \| bash Press Enter there to install it, then start it once with opencode and/)
+  assert.equal(card([broken('claude')], 'claude'), `Claude Code is installed, but it does not run: Error: no such module. Installing it again often helps. “Open a terminal” types this for you: ${claude.install} Press Enter there to run it. Check again`)
+  assert.equal(card([absent('antigravity')], 'antigravity'), 'Antigravity CLI is not installed. Check again')
+  assert.equal(card([broken('antigravity')], 'antigravity'), 'Antigravity CLI is installed, but it does not run: Error: no such module. Check again')
+
+  const left = (win: boolean) => AGENTS.filter((a) => a.install && !lineFor(a, win)).map((a) => a.id)
+  assert.deepEqual([left(true), left(false)], [['opencode'], ['antigravity']], 'a bash line on Windows, a PowerShell line anywhere else')
 })
 
 test('the install line is typed in the new terminal once it waits, never behind the user’s own text, and nothing waits for a closed one', async (t) => {

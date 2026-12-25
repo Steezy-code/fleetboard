@@ -56,6 +56,13 @@ export function agentTrouble(agents: AgentAvailability[], bar: string): Trouble 
   return instead ? { kind: 'other', agent, instead: agentById(instead)! } : { kind: 'missing', agent }
 }
 
+/**
+ * The install line, where it is one for the shell of a plain terminal here.
+ * ponytail: goes by the end of the two lines in AGENTS that are for one shell only, and takes Windows for
+ * PowerShell and everything else for a shell like bash. A third kind of line needs a field of its own there.
+ */
+export const lineFor = (agent: AgentDef, win: boolean) => (agent.install?.endsWith(win ? '| bash' : '| iex') ? undefined : agent.install)
+
 /** What "Check again" found. */
 export function foundLine(agents: AgentAvailability[], bar: string): string {
   const t = agentTrouble(agents, bar)

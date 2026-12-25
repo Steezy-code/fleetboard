@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { CircleAlert, RefreshCw } from 'lucide-react'
 import type { SessionSummary, Workspace } from '@shared/types'
 import { readOnlyAgent } from '@shared/agents'
-import { errorText, request } from '../lib/api'
+import { errorText, IS_WIN, request } from '../lib/api'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentLabel, sendToConsole } from '../engine/consoles'
 import { draftInBar, startOne } from '../voice/bar'
@@ -11,7 +11,7 @@ import { useThread } from '../voice/thread'
 import { sameFolder } from '../workbench/paths'
 import { useGoalIdeas } from './goalIdeas'
 import { Hint } from './Home'
-import { agentTrouble, foundLine, type Trouble } from './readiness'
+import { agentTrouble, foundLine, lineFor, type Trouble } from './readiness'
 
 export const isEmpty = (ws: Workspace) => !ws.nodes.length && !ws.groups.length && !ws.ink.length
 
@@ -60,8 +60,9 @@ export function openTerminal(install?: string) {
 /**
  * An empty board offers three things: up to three rows (the last conversation had in this folder, then goals
  * taken from the repo for the bar), a conversation with the agent that the bar starts, and an answer to "What
- * can this do?". While that agent is missing or does not run, a card says so in place of the rows, which lead to
- * it too, and the second is a plain terminal to put that right in.
+ * can this do?". While that agent is missing or does not run, a card says so in place of the rows, and the second
+ * is a plain terminal to put that right in. The goals lead to that agent too; the last conversation can be one of
+ * another, and stays in Sessions.
  */
 export function EmptyBoard() {
   const app = useApp.getState()
@@ -70,7 +71,7 @@ export function EmptyBoard() {
   const agents = useApp((s) => s.agents)
   const bar = useApp((s) => s.settings.defaultAgent)
   const trouble = agentTrouble(agents, bar)
-  const install = trouble && trouble.kind !== 'other' ? trouble.agent.install : undefined
+  const install = trouble && trouble.kind !== 'other' ? lineFor(trouble.agent, IS_WIN) : undefined
   const [last, setLast] = useState<SessionSummary | null>(null)
   useEffect(() => {
     let alive = true
@@ -149,14 +150,18 @@ function AgentTrouble({ t, install }: { t: Trouble; install?: string }) {
           {t.kind === 'broken' && `${name} is installed, but it does not run: ${t.why.replace(/\.$/, '')}.`}
           {t.kind === 'other' && `The bar starts ${name}, which is not installed. ${t.instead.name} is installed.`}
           {install && (
-            <Hint
-              text={
-                t.kind === 'missing'
-                  ? `“Open a terminal” types this for you. Press Enter there, then start ${name} once and sign in if it asks:`
-                  : 'Installing it again often helps. “Open a terminal” types this for you. Press Enter there to run it:'
-              }
-              command={install}
-            />
+            <>
+              <Hint text={`${t.kind === 'broken' ? 'Installing it again often helps. ' : ''}“Open a terminal” types this for you:`} command={install} />
+              <div className="ar-hint">
+                {t.kind === 'broken' ? (
+                  'Press Enter there to run it.'
+                ) : (
+                  <span>
+                    Press Enter there to install it, then start it once with <code className="mono">{t.agent.bin}</code> and sign in if it asks.
+                  </span>
+                )}
+              </div>
+            </>
           )}
         </div>
         {t.kind === 'other' ? (

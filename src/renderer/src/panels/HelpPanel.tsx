@@ -7,8 +7,8 @@ import { ShortcutRows } from './shortcuts'
 const FROM_CLAUDE: [string, string][] = [
   ['claude', 'Type what you want in the bar and press Enter, or press New console. Each console is the real Claude Code, with your own settings, CLAUDE.md, skills, hooks and MCP servers.'],
   ['claude --resume', 'Sessions, or /resume in the bar: every conversation on this computer, whichever app it was in.'],
-  ['The next message', 'Click a console and type in it. Or select it, and the bar writes to it. Select nothing and the bar starts a new one.'],
-  ['/model, /compact, /clear…', 'In the console as always, or in the bar while a console is selected.'],
+  ['The next message', 'Click a console and type in it. Or select an agent’s console, and the bar writes to it. With nothing selected, or a plain terminal, the bar starts a new agent.'],
+  ['/model, /compact, /clear…', 'In the console as always, or in the bar while an agent’s console is selected.'],
   ['Shift+Tab, Esc, Ctrl+C', 'The same, once you have clicked into a console.'],
   ['Permission prompts', 'Answer in the console, or on the card that comes up over the bar.'],
   ['A second terminal', 'Another console. Give it its own worktree when both will edit; Finish merges it back.'],

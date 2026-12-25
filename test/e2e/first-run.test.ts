@@ -121,7 +121,7 @@ test('without an agent the board gives the install line, leaves it to the user t
   try {
     await app.openProject(makeRepo(sb, 'repo', FILES))
     const said = await app.waitFor(() => note(app), { label: 'what is missing' })
-    assert.equal(said, `Claude Code is not installed. “Open a terminal” types this for you. Press Enter there, then start Claude Code once and sign in if it asks: ${INSTALL} Check again`)
+    assert.equal(said, `Claude Code is not installed. “Open a terminal” types this for you: ${INSTALL} Press Enter there to install it, then start it once with claude and sign in if it asks. Check again`)
     assert.deepEqual(await offers(app), ['Copy', 'Check again', 'Open a terminal', 'What can this do?'], 'no goal that nothing here could take')
     assert.deepEqual(await app.texts('.empty-board .btn.primary'), ['Open a terminal'], 'the next step')
     await look(app, 'without-cli')
@@ -197,7 +197,7 @@ test('an agent that is installed and does not run is named, with what it said', 
     assert.match(row, /Installed, but it does not run: Error: Cannot find module 'yoga\.wasm'/)
     await app.openProject(makeRepo(sb, 'repo', FILES))
     const said = await app.waitFor(() => note(app), { label: 'what is wrong' })
-    assert.equal(said, `Claude Code is installed, but it does not run: Error: Cannot find module 'yoga.wasm'. Installing it again often helps. “Open a terminal” types this for you. Press Enter there to run it: ${INSTALL} Check again`)
+    assert.equal(said, `Claude Code is installed, but it does not run: Error: Cannot find module 'yoga.wasm'. Installing it again often helps. “Open a terminal” types this for you: ${INSTALL} Press Enter there to run it. Check again`)
     assert.deepEqual(await offers(app), ['Copy', 'Check again', 'Open a terminal', 'What can this do?'], 'nothing that leads to what does not run')
     await look(app, 'broken-cli')
     await app.click('.empty-board button', 'What can this do?')
