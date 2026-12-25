@@ -160,3 +160,86 @@ test('a damaged board comes back from its snapshot, on one line or indented', ()
   fs.writeFileSync(path.join(home, 'projects', 'hka.json'), '')
   assert.equal(store.loadProject('hka')?.name, 'snapped')
 })
+
+const newerThanMine = (id: string) => JSON.stringify({ ...board(id, 'mine'), schema: SCHEMA_VERSION + 1 })
+const failing = (code: string) => () => {
+  throw Object.assign(new Error(`${code}: held by a scanner`), { code })
+}
+
+for (const [call, code] of [['readFileSync', 'EBUSY'], ['statSync', 'EPERM']] as const)
+  test(`a board file that cannot be looked at (${call}, ${code}) is not written over, and saves again once it can be`, (t) => {
+    const id = `locked-${call}`
+    const file = path.join(home, 'projects', `${id}.json`)
+    fs.writeFileSync(file, newerThanMine(id))
+    const real = fs[call] as (...a: unknown[]) => unknown
+    const m = t.mock.method(fs, call, ((...a: unknown[]) => (a[0] === file ? failing(code)() : real(...a))) as never)
+    assert.throws(() => store.saveProject(board(id, 'mine') as never), new RegExp(`could not be read \\(${code}\\)`))
+    assert.throws(() => store.loadProject(id), new RegExp(`could not be read \\(${code}\\)`))
+    m.mock.restore()
+    assert.equal(fs.readFileSync(file, 'utf8'), newerThanMine(id), 'untouched')
+    assert.throws(() => store.saveProject(board(id, 'mine') as never), /newer version/, 'readable again: it is seen for what it is')
+
+    // the same, for a file that turns out to be ours
+    fs.writeFileSync(file, JSON.stringify(board(id, 'earlier')))
+    const again = t.mock.method(fs, call, ((...a: unknown[]) => (a[0] === file ? failing(code)() : real(...a))) as never)
+    assert.throws(() => store.saveProject(board(id, 'mine') as never), /could not be read/)
+    again.mock.restore()
+    store.saveProject(board(id, 'mine') as never)
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).name, 'mine')
+  })
+
+// The remembered file is known by its size, its time and its number. Each test below changes one of
+// the three and no other, so dropping any of them from the comparison fails one.
+/** Times as a file system with coarse ones gives them: every file the same. */
+const coarseTimes = (t: TestContext) => {
+  for (const call of ['statSync', 'fstatSync'] as const) {
+    const real = fs[call] as (...a: unknown[]) => fs.Stats
+    t.mock.method(fs, call, ((...a: unknown[]) => {
+      const st = real(...a)
+      if (st) st.mtimeMs = 1000
+      return st
+    }) as never)
+  }
+}
+
+test('a newer board of the same size, written into the same file, is noticed by its time', () => {
+  const file = path.join(home, 'projects', 'only-time.json')
+  store.saveProject(board('only-time', 'mine') as never)
+  const mine = fs.statSync(file)
+  fs.writeFileSync(file, newerThanMine('only-time'))
+  fs.utimesSync(file, new Date(), new Date(mine.mtimeMs + 5000))
+  assert.deepEqual([fs.statSync(file).size, fs.statSync(file).ino], [mine.size, mine.ino], 'only the time differs')
+  assert.throws(() => store.saveProject(board('only-time', 'mine') as never), /newer version/)
+})
+
+test('a newer board of the same size and time, in a file of its own, is noticed by its number', (t) => {
+  const file = path.join(home, 'projects', 'only-ino.json')
+  coarseTimes(t)
+  store.saveProject(board('only-ino', 'mine') as never)
+  const mine = fs.statSync(file)
+  fs.writeFileSync(`${file}.other`, newerThanMine('only-ino'))
+  fs.renameSync(`${file}.other`, file)
+  const theirs = fs.statSync(file)
+  assert.deepEqual([theirs.size, theirs.mtimeMs], [mine.size, mine.mtimeMs])
+  assert.notEqual(theirs.ino, mine.ino)
+  assert.throws(() => store.saveProject(board('only-ino', 'mine') as never), /newer version/)
+})
+
+test('a newer board written into the same file at the same time is noticed by its size', (t) => {
+  const file = path.join(home, 'projects', 'only-size.json')
+  coarseTimes(t)
+  store.saveProject(board('only-size', 'mine') as never)
+  const mine = fs.statSync(file)
+  fs.writeFileSync(file, JSON.stringify({ ...board('only-size', 'mine, and longer'), schema: SCHEMA_VERSION + 1 }))
+  assert.deepEqual([fs.statSync(file).ino, fs.statSync(file).mtimeMs], [mine.ino, mine.mtimeMs])
+  assert.throws(() => store.saveProject(board('only-size', 'mine') as never), /newer version/)
+})
+
+test('a save whose size and time cannot be asked for is still a save; the next one reads the file', (t) => {
+  const file = path.join(home, 'projects', 'nostat.json')
+  const m = t.mock.method(fs, 'fstatSync', failing('EIO') as never)
+  store.saveProject(board('nostat', 'kept') as never)
+  m.mock.restore()
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).name, 'kept')
+  assert.equal(readsOf(t, file, () => store.saveProject(board('nostat', 'and again') as never)), 1)
+})

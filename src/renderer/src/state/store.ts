@@ -307,6 +307,17 @@ function clearFocusReturn(w: Workspace): Workspace {
 
 let saveTimer: number | undefined
 let saveWarnedAt = 0
+/** the user was told that saving fails, and not yet that it works again */
+let saveFailing = false
+/** the first wait after a failure. Each further one is twice as long, up to a minute: a try can hold
+ *  main for half a second (renameRetrying), and some refusals last. An edit or a success starts over. */
+const SAVE_RETRY_MS = 5000
+const SAVE_RETRY_MAX_MS = 60_000
+/** The save of `p` failed. It may have been left meanwhile: then it goes by its name. */
+function tellNotSaved(p: Project, e: unknown) {
+  const app = useApp.getState()
+  app.toast(`Could not save ${app.project?.id === p.id ? 'the board' : p.name}: ${errorText(e)}`, 'warn')
+}
 /**
  * Drop a save that is still waiting out its debounce. Only for the paths that save straight away:
  * the pending timer holds an older snapshot of the project and would write it back over the newer
@@ -319,17 +330,99 @@ function cancelScheduledSave() {
 function scheduleSave(p: Project | null) {
   if (!p) return
   window.clearTimeout(saveTimer)
-  saveTimer = window.setTimeout(
-    () =>
-      request('store:saveProject', p).catch((e) => {
-        // a board that silently stops saving loses everything done since: say so (not on every change)
-        console.error('saving the board failed', e)
-        if (Date.now() - saveWarnedAt < 30_000) return
-        saveWarnedAt = Date.now()
-        useApp.getState().toast(`Could not save the board: ${errorText(e)}`, 'warn')
-      }),
-    350
-  )
+  saveTimer = window.setTimeout(() => void saveNow(p), 350)
+}
+/**
+ * Save, and after a failure try again until it works: the file is often only held for a moment, by a
+ * virus scanner or a sync client, and there may be no further edit to bring the next save.
+ */
+async function saveNow(p: Project, retry = 0) {
+  saveTimer = undefined
+  // a board that was changed since, or left, is not this one's to write any more
+  const isCurrent = () => useApp.getState().project === p
+  if (retry && !isCurrent()) return
+  try {
+    await request('store:saveProject', p)
+    if (saveFailing) {
+      useApp.getState().toast('The board is saved.', 'ok')
+      // failing again after that has to be said, however soon
+      saveWarnedAt = 0
+    }
+    saveFailing = false
+  } catch (e) {
+    if (isCurrent() && saveTimer === undefined) saveTimer = window.setTimeout(() => void saveNow(p, retry + 1), Math.min(SAVE_RETRY_MAX_MS, SAVE_RETRY_MS * 2 ** retry))
+    if (retry) return
+    // a board that silently stops saving loses everything done since: say so (not on every change)
+    console.error('saving the board failed', e)
+    // one that was left by now says so on its own, and changes nothing for the board that is open
+    if (useApp.getState().project?.id !== p.id) return tellNotSaved(p, e)
+    if (Date.now() - saveWarnedAt < 30_000) return
+    saveWarnedAt = Date.now()
+    saveFailing = true
+    tellNotSaved(p, e)
+  }
+}
+/**
+ * Save the open board until what is on disk is what is on screen: consoles and engines go on changing
+ * it while main writes. Null once it is, else why not. Not for ever, on a board that never settles.
+ */
+async function saveOpenBoard(rounds = 5): Promise<string | null> {
+  for (let i = 0; i < rounds; i++) {
+    const p = useApp.getState().project
+    if (!p) return null
+    cancelScheduledSave()
+    try {
+      await request('store:saveProject', p)
+    } catch (e) {
+      return errorText(e)
+    }
+    if (useApp.getState().project === p) return null
+  }
+  return 'It keeps changing while it is being saved'
+}
+const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
+
+/** a Close or a Leave is on its way: a second press must not ask again, nor reach the next board */
+let leaving = false
+/**
+ * Save the open board before the page lets go of it. One that cannot be saved is tried once more a
+ * second later, then the user is asked; false means stay.
+ */
+export async function savedBeforeLeaving(verb: 'Quit' | 'Close' | 'Leave'): Promise<boolean> {
+  // quitting neither waits for the others nor holds them up
+  if (verb === 'Quit') return saveOrAsk(verb)
+  if (leaving) return false
+  leaving = true
+  try {
+    return await saveOrAsk(verb)
+  } finally {
+    leaving = false
+  }
+}
+async function saveOrAsk(verb: string): Promise<boolean> {
+  let failed = await saveOpenBoard()
+  if (failed !== null) {
+    await wait(1000)
+    failed = await saveOpenBoard()
+  }
+  if (failed !== null) {
+    const anyway = await useApp.getState().confirm({
+      title: 'The board could not be saved',
+      body: `${failed.replace(/\.$/, '')}. ${verb} anyway? Changes since the last save are lost.`,
+      confirm: `${verb} anyway`,
+      danger: true
+    })
+    if (!anyway) {
+      scheduleSave(useApp.getState().project)
+      return false
+    }
+    // the file may have come free while the question was up; the user has decided, so no more is said
+    await Promise.race([saveOpenBoard(1), wait(1000)])
+  }
+  // what was said about this board is not about the next one
+  saveFailing = false
+  saveWarnedAt = 0
+  return true
 }
 
 export const useApp = create<AppState>((set, get) => {
@@ -414,6 +507,9 @@ export const useApp = create<AppState>((set, get) => {
     openProject: async (path) => {
       // from a playbook or by voice as well as the home screen: an editor's unsaved work goes only if the user says so
       if (get().project && get().project!.path !== path && !(await mayDropUnsaved('Open another project'))) return
+      // before main hears of the other folder: a "no" here leaves everything as it was
+      const left = get().project
+      if (!(await savedBeforeLeaving('Leave'))) return
       const id = await request('store:projectId', path)
       // null means there is no board for this folder yet. A *refusal* means there is one and this
       // build must not touch it — opening a blank board over that id would be a board that can never
@@ -422,7 +518,8 @@ export const useApp = create<AppState>((set, get) => {
         get().toast(errorText(e), 'warn')
         return undefined
       })
-      if (loaded === undefined) return
+      // still on the first board, which may have been left "anyway": go on trying to save it
+      if (loaded === undefined) return scheduleSave(get().project)
       let project = loaded
       if (!project) {
         const ws = newWorkspace('Workspace 1')
@@ -440,11 +537,12 @@ export const useApp = create<AppState>((set, get) => {
       project = { ...project, path, lastOpened: Date.now() }
       // quit while focused: come back at the view from before focusing
       project = { ...project, workspaces: mapWorkspaces(project, clearFocusReturn) }
-      // the board being replaced is saved now: its pending save would be cancelled by the new one's
+      // changed since it was saved, while the other one was being read: saved now, as its pending save
+      // would be cancelled by the new one's
       const previous = get().project
-      if (previous && previous.id !== project.id) {
+      if (previous && previous !== left && previous.id !== project.id) {
         cancelScheduledSave()
-        void request('store:saveProject', previous)
+        request('store:saveProject', previous).catch((e) => tellNotSaved(previous, e))
       }
       set({ project, selection: [], panel: null, drawer: null, focusedNode: null })
       scheduleSave(project)
@@ -455,7 +553,10 @@ export const useApp = create<AppState>((set, get) => {
       const previous = get().project
       if (!previous) return
       cancelScheduledSave()
-      await request('store:saveProject', previous)
+      await request('store:saveProject', previous).catch((e) => {
+        scheduleSave(get().project)
+        throw e
+      })
       if (get().project !== previous) throw new Error('The board changed during recovery; preview it again')
       cancelScheduledSave()
       const project = await request('recovery:apply', token)
@@ -464,11 +565,9 @@ export const useApp = create<AppState>((set, get) => {
     },
     closeProject: async () => {
       if (!(await mayDropUnsaved('Close the project'))) return
-      windowSession.set(OPEN_PROJECT, null)
       restoreFocusInstantly()
-      const p = get().project
-      cancelScheduledSave()
-      if (p) request('store:saveProject', p)
+      if (!(await savedBeforeLeaving('Close'))) return
+      windowSession.set(OPEN_PROJECT, null)
       set({ project: null, selection: [], panel: null, drawer: null, focusedNode: null })
       invoke<ProjectMeta[]>('store:projects').then((projects) => set({ projects }))
     },

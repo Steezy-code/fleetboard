@@ -36,6 +36,7 @@ test('native import/export round trip previews, refuses live consoles and backs 
   assert.equal(currentProject()?.workspaces[0].name, 'Imported workspace')
   const backups = fs.readdirSync(dirs.history).filter((f) => f.startsWith('project-')).map((f) => JSON.parse(fs.readFileSync(path.join(dirs.history, f), 'utf8')))
   assert.ok(backups.some((p) => p.workspaces[0].name === 'Work'))
+  for (const f of fs.readdirSync(dirs.history).filter((f) => f.startsWith('project-'))) assert.doesNotMatch(fs.readFileSync(path.join(dirs.history, f), 'utf8'), /\n/, 'on one line: the list leaves out a backup over 20 MB')
   await assert.rejects(ipcMain.invoke('recovery:apply', preview.token), /expired/)
   await assert.rejects(ipcMain.invoke('recovery:preview', '../app.json'), /not found/)
 })

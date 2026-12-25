@@ -49,17 +49,21 @@ function syncDir(dir: string) {
  * loses up to five minutes of work for a write that had already "succeeded" — and a file in the
  * user's own project has no snapshot to fall back to at all.
  *
- * Returns the size and time of what was written, taken before the rename: whatever `file` is by the
- * time the caller looks, these belong to these contents and to nobody else's.
+ * Returns the stat of the file it wrote, taken before the rename, so it cannot be that of a file
+ * someone else puts there afterwards. Undefined when it could not be had: the write still stands.
  */
-export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`): fs.Stats {
-  let written: fs.Stats
+export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`): fs.Stats | undefined {
+  let written: fs.Stats | undefined
   try {
     const fd = fs.openSync(tmp, 'w', mode ?? 0o666)
     try {
       fs.writeFileSync(fd, text)
       fs.fsyncSync(fd)
-      written = fs.fstatSync(fd)
+      try {
+        written = fs.fstatSync(fd)
+      } catch {
+        /* the contents are on disk, which is what was asked for */
+      }
     } finally {
       fs.closeSync(fd)
     }
@@ -80,7 +84,7 @@ export function writeDurable(file: string, text: string | Uint8Array, mode?: num
 }
 
 /** writeDurable for state we keep as JSON. `pretty: false` for files nobody reads by hand. */
-export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}): fs.Stats {
+export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}): fs.Stats | undefined {
   return writeDurable(file, opts.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2), mode)
 }
 

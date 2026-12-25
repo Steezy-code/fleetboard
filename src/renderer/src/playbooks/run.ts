@@ -29,7 +29,11 @@ export async function runPlaybook(id: string, inputs: Record<string, string> = {
     app.openPanel(pb.panel)
     return null
   }
-  if (opts.projectPath && app.project?.path !== opts.projectPath) await app.openProject(opts.projectPath)
+  if (opts.projectPath && app.project?.path !== opts.projectPath) {
+    await app.openProject(opts.projectPath)
+    // refused, or the user chose to stay: said there, and nothing for this one to start in
+    if (useApp.getState().project?.path !== opts.projectPath) return null
+  }
   const p = useApp.getState().project
   if (!p) throw new Error('Open a project first')
 
