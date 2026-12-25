@@ -683,6 +683,54 @@ test('a file that moved is judged on the name it left as well as the one it took
   assert.deepEqual(moved('src/a.ts', 'src/b.ts'), [])
 })
 
+test('a test that is renamed to what no runner starts is flagged, whatever is put behind its name', () => {
+  const moved = (from: string, path: string) => riskFlags([{ path, from, added: 0, removed: 0, patch: `diff --git a/${from} b/${path}\nsimilarity index 100%\nrename from ${from}\nrename to ${path}` }]).map((r) => [r.flag, r.file, r.why])
+  for (const [from, to] of [
+    ...['bak', 'disabled', 'skip', 'off', 'orig'].map((end) => ['src/pay.test.ts', `src/pay.test.ts.${end}`]),
+    ['src/pay.test.ts', 'src/pay.test.txt'],
+    ['src/pay.test.ts', 'src/pay.test.off.ts'],
+    ['src/__tests__/pay.js', 'src/__tests__/pay.js.bak'],
+    ['tests/test_pay.py', 'tests/test_pay.py.bak'],
+    ['a_test.go', 'a_test.go.txt'],
+    // one that only its folder says is a test
+    ['test/pay.js', 'test/pay.js.disabled']
+  ] as [string, string][]) assert.deepEqual(moved(from, to), [['tests-removed', from, `moves a test file to ${to}, which is not a test`]], to)
+  for (const [from, to] of [['src/pay.test.ts', 'src/pay.spec.tsx'], ['src/pay.test.js', 'test/pay.test.mjs'], ['test/helper.js', 'src/helper.js'], ['test/fixtures/a.json', 'test/fixtures/a.json.bak'], ['src/pay.test.ts.bak', 'src/pay.test.ts']] as const) assert.deepEqual(moved(from, to), [], to)
+  // changed so much on the way that git calls it one deleted and one added
+  const gone = change('test/pay.test.ts', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n${many(3).map((l) => `-${l}`).join('\n')}`)
+  assert.deepEqual(removedIn(gone, change('test/pay.test.ts.bak', patchOf([], many(3)))), [['test/pay.test.ts', 'deletes a test file']])
+  assert.deepEqual(removedIn(gone, change('test/pay2.test.ts', patchOf([], many(3)))), [])
+})
+
+test('what lies beside the tests and is no code is no test', () => {
+  const gone = (path: string) => flagsOf(change(path, 'deleted file mode 100644\n@@ -1,2 +0,0 @@\n-exports[`x 1`] = `1`;\n-{}'))
+  for (const file of ['src/a.test.ts.snap', 'src/__tests__/__snapshots__/a.test.ts.snap', 'src/a.test.json', 'src/__tests__/data.csv', 'test/a.spec.md']) assert.deepEqual(gone(file), [], file)
+  for (const file of ['src/a.test.ts', 'src/a.spec.mjs', 'cypress/a.cy.jsx', 'src/a.test.vue', 'src/__tests__/a.ts']) assert.deepEqual(gone(file), [['tests-removed', file]], file)
+})
+
+test('no line is slow to look through, however it is made', () => {
+  const fill = (s: string) => s.repeat(Math.ceil(200_000 / s.length))
+  for (const [file, starts] of Object.entries({
+    'a.test.ts': ["{skip:'a' ", "{skip:'", '{skip:"a" ', '{skip:`a` ', "{skip:'a\"b`", '{ skip: ', "it('", 'it("a" ', 'it.a.', 'test.concurrent.', 'fdescribe.a'],
+    'test_a.py': ['pytestmark = pytest.mark.', 'pytestmark = ', '@pytest.mark.', 'def test_'],
+    'a_test.go': ['func (a) ', 'func ('],
+    'ATests.cs': ['Skip ', '[Fact('],
+    '.env': ['PASSWORD ', 'export ', 'TOKEN', 'PUBLIC'],
+    'k.pem': ['-----BEGIN ', '-----BEGIN PRIVATE KEY-----', 'xoxb-', 'sk-', '-----BEGIN A']
+  })) for (const start of starts) for (const line of [fill(start), start + fill(' '), start + fill('a')]) {
+    const t = performance.now()
+    riskFlags([change(file, `@@ -0,0 +1 @@\n+${line}`)])
+    const ms = performance.now() - t
+    // as in the test of slow entries above: far over what it takes, far under what it took
+    assert.ok(ms < 1500, `${file}: ${Math.round(ms)} ms for a line of ${JSON.stringify(start)}`)
+  }
+})
+
+test('a line of many megabytes does not break the review off', () => {
+  for (const [file, start, more] of [['a.test.ts', 'it.a', '.a'], ['a.test.ts', 'fit.a', '.a'], ['a.test.ts', 'it', '.only'], ['tests/a.rs', '#[', 'a::'], ['.env', 'PASSWORD=', 'b7'], ['k.txt', 'xoxb-', 'b7']] as const)
+    assert.ok(riskFlags([change(file, `@@ -0,0 +1 @@\n+${start}${more.repeat(5_000_000)}`)]).length <= 1, file)
+})
+
 // the card, the phone and Finish show them as they come: the card folds a long list, and a phone is short
 test('secrets come first, before the names in order', () => {
   const risks = riskFlags([change('Makefile'), change('a/Makefile'), change('z.ts', '@@ -1 +1,2 @@\n x\n+' + 'AKIA' + 'A1B2'.repeat(4))])

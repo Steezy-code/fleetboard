@@ -437,20 +437,27 @@ export const notRead = (files: PatchFile[]): string[] => {
 export const notLookedAt = (r: Pick<FleetReady, 'branch' | 'risksUnread'>): string[] =>
   r.risksUnread ?? (r.branch ? ['This card is from an older version, which did not look through the changes.'] : [])
 
-const TEST_FILE = /\.(test|spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.(py|rb)$|_(test|spec)\.(py|go|rb|exs|dart|rs|lua|c|cc|cpp)$|[a-z\d](Tests?|IT)\.(java|kt|groovy|scala|cs|swift|php)$|[a-z\d]Spec\.(kt|groovy|scala)$|(^|\/)__tests__\//
+/** The endings of files that hold code. `a.test.ts.bak` holds none that a runner starts, nor does the `a.test.ts.snap` beside a test. */
+const CODE = /\.([cm]?[jt]sx?|vue|svelte|coffee|py|rb|go|rs|php|java|kts?|groovy|scala|cs|swift|dart|exs|lua|cc?|cpp|sh|bats|ps1|clj[cs]?)$/
+const TEST_NAME = /\.(test|spec|cy)\.[^/.]+$|(^|\/)test_[^/]*\.(py|rb)$|_(test|spec)\.(py|go|rb|exs|dart|rs|lua|c|cc|cpp)$|[a-z\d](Tests?|IT)\.(java|kt|groovy|scala|cs|swift|php)$|[a-z\d]Spec\.(kt|groovy|scala)$|(^|\/)__tests__\//
 /** Folders for tests, which also hold what the tests only use: a file there is one when a test is declared in it. */
 const TEST_FOLDER = /(^|\/)(tests?|specs?|e2e)\//
+const isTest = (file: string): boolean => CODE.test(file) && TEST_NAME.test(file)
+const mayHoldTests = (file: string): boolean => isTest(file) || (CODE.test(file) && TEST_FOLDER.test(file))
 
-/** Where a test is declared, in the languages people mostly write them in; with its name, where that is on the same line. */
+/**
+ * Where a test is declared, in the languages people mostly write them in; with its name, where that is on the same line.
+ * Here and below it is up to nine names in a row, not any number: the engine has room for only so many, and throws on more.
+ */
 const DECLARES = [
   // JavaScript: not a method of something else, and not one that a string or a patch in a test quotes
-  /(?<![\w.$'"`+-])(?:(?:Deno|QUnit|t)\.)?[xf]?(?:it|test|specify)(?:\.(?:only|skip|todo|fixme|fails|failing|concurrent|sequential|serial|each|skipIf|runIf))*\((?:\s*(['"`])(?<name>.*?)\1)?/g,
+  /(?<![\w.$'"`+-])(?:(?:Deno|QUnit|t)\.)?[xf]?(?:it|test|specify)(?:\.(?:only|skip|todo|fixme|fails|failing|concurrent|sequential|serial|each|skipIf|runIf)){0,9}\((?:\s*(['"`])(?<name>.*?)\1)?/g,
   // Ruby
   /^\s*x?(?:it|specify|test) (['"])(?<name>.*?)\1/g,
   // Python, Go, Swift, Ruby, PHP
   /\b(?:def|func(?: \([^)]{0,80}\))?|public function) (?<name>[Tt]est\w*|Fuzz\w*)/g,
   // Rust, then Java and Kotlin, then C#
-  /#\[(?:\w+::)*(?:test|rstest|test_case)\b|@(?:Test|ParameterizedTest|RepeatedTest)\b|\[(?:Test|TestCase|TestMethod|Fact|Theory)[\](]/g
+  /#\[(?:\w+::){0,9}(?:test|rstest|test_case)\b|@(?:Test|ParameterizedTest|RepeatedTest)\b|\[(?:Test|TestCase|TestMethod|Fact|Theory)[\](]/g
 ]
 const COMMENT = /^\s*(\/\/|\/?\*|#(?!\[))/
 const testsIn = (lines: string[]): string[] =>
@@ -463,8 +470,8 @@ const testsIn = (lines: string[]): string[] =>
 const OFF: { files: RegExp; only?: RegExp; skip: RegExp }[] = [
   {
     files: /\.[cm]?[jt]sx?$/,
-    only: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+)*\.only\b|f(?:it|describe|context)(?:\.\w+)*\()|[{,]\s*only:\s*true\b/,
-    skip: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+)*\.(?:skip|skipIf|todo|fixme|ignore)\b|x(?:it|test|specify|describe|context)(?:\.\w+)*\(|(?:t|this|ctx|QUnit)\.(?:skip|todo)\()|[{,]\s*skip:\s*(?:true\b|(['"`]).*?\1\s*[,}])/
+    only: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+){0,9}\.only\b|f(?:it|describe|context)(?:\.\w+){0,9}\()|[{,]\s*only:\s*true\b/,
+    skip: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+){0,9}\.(?:skip|skipIf|todo|fixme|ignore)\b|x(?:it|test|specify|describe|context)(?:\.\w+){0,9}\(|(?:t|this|ctx|QUnit)\.(?:skip|todo)\()|[{,]\s*skip:\s*(?:true\b|(?:"[^"]*"|'[^']*'|`[^`]*`)\s*[,}])/
   },
   { files: /\.py$/, skip: /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)|\.skipTest\(/ },
   { files: /\.go$/, skip: /\bt\.Skip(?:f|Now)?\(/ },
@@ -510,7 +517,7 @@ const SECRETS: { kind: string; re: RegExp }[] = [
   { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/g },
   { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g },
   { kind: 'a Google key', re: /\bAIza[\w-]{35}/g },
-  { kind: 'a Slack token', re: /\bxox[abeoprs]-[A-Za-z0-9-]{20,}/g },
+  { kind: 'a Slack token', re: /\bxox[abeoprs]-[A-Za-z0-9-]{20,500}/g },
   { kind: 'a Stripe key', re: /\b[sr]k_live_[A-Za-z0-9]{20}/g },
   { kind: 'an npm token', re: /\bnpm_[A-Za-z0-9]{36}/g },
   { kind: 'a GitLab token', re: /\bglpat-[\w-]{20}/g },
@@ -521,7 +528,7 @@ const SECRETS: { kind: string; re: RegExp }[] = [
 /** A password has no shape of its own, so only where one is expected: a .env file, not one that shows others how to write theirs. */
 const ENV_FILE = /\.env(\.[^/]*)?$/
 const ENV_SAMPLE = /(example|sample|template|dist|default|test)[^/]*$/i
-const ENV_SECRET = /^\s*(?:export\s+)?(?!\w*PUBLIC)\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|(?:SECRET|PRIVATE|ACCESS)_?KEY)\s*=\s*(['"]?)([^\s'"]{8,})/i
+const ENV_SECRET = /^\s*(?:export\s+)?(?!\w*PUBLIC)\w*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|(?:SECRET|PRIVATE|ACCESS)_?KEY)\s*=\s*(['"]?)([^\s'"]{8,5000})/i
 /** what stands in for one: a reference to where it is, or words that ask for it */
 const NO_SECRET = /^([$<{%]|\w+:)|change|your|example|placeholder|dummy|replace|xxx|\*\*\*|\.\.\.|^(password|postgres|secret)\d*$/i
 
@@ -584,7 +591,7 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
   // over the whole diff: a test that turns up in another file was moved
   const sides = files.map((f, i) => {
     const file = paths[i]!
-    const hunks = TEST_FILE.test(file) || TEST_FOLDER.test(file) ? splitPatch(f.patch ?? '')[1] : []
+    const hunks = mayHoldTests(file) ? splitPatch(f.patch ?? '')[1] : []
     const of = (lines: string[]) => ({ tests: testsIn(lines), only: offIn(file, lines, 'only'), skip: offIn(file, lines, 'skip') })
     return { had: of(side(hunks, '-')), has: of(side(hunks, '+')) }
   })
@@ -606,10 +613,11 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     // git shows a few lines around a change, so an end at line 0 is that of a file with nothing in it
     const empty = hunks.length > 0 && /^@@ -\S+ \+0,0 @@/.test(hunks[0]!)
     if (deletes(head) || empty) {
-      if (gone || (TEST_FILE.test(file) && !sides[i]!.had.tests.length)) flag('tests-removed', `${empty && !deletes(head) ? 'empties' : 'deletes'} a test file`)
+      if (gone || (isTest(file) && !sides[i]!.had.tests.length)) flag('tests-removed', `${empty && !deletes(head) ? 'empties' : 'deletes'} a test file`)
     } else if (gone && (!anew || gone - anew > 2)) flag('tests-removed', `takes out ${gone} ${gone > 1 ? 'tests' : 'test'}${anew ? ` and adds ${anew}` : ''}`)
-    else if (TEST_FILE.test(file) && patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
-    const test = movedAway((p) => TEST_FILE.test(p))
+    else if (isTest(file) && patch === undefined && added === 0 && removed > 0) flag('tests-removed', 'takes lines out of a test file and adds none')
+    // a file that only its folder says may be a test can move out of there as what the code uses too, but not lose its ending
+    const test = movedAway(isTest) ?? (CODE.test(file) ? null : movedAway(mayHoldTests))
     if (test) flag('tests-removed', `moves a test file to ${file}, which is not a test`, test)
     if (only[i]!.length) flag('tests-skipped', 'runs only the tests that are marked, and skips all others')
     else if (skip[i]!.length) flag('tests-skipped', 'skips a test')
