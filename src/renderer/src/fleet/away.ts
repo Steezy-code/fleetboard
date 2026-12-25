@@ -1,9 +1,9 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
-import { awaySummary, spanMs, type JournalLine } from './awaySummary'
+import { awaySummary, spanMs } from './awaySummary'
 import type { InboxItem } from './inboxModel'
 
 // Noticing that you left and came back, so the Inbox can open with what happened meanwhile
@@ -41,7 +41,7 @@ async function back() {
   if (now - since < AWAY_MS) return
   const project = useApp.getState().project?.path
   const days = Math.ceil((now - since) / 86_400_000) + 1
-  const entries = await invoke<JournalLine[]>('journal:read', { days, limit: 2000 }).catch((): JournalLine[] => [])
+  const entries = await request('journal:read', { days, limit: 2000 }).catch(() => [])
   // the journal is app-wide: another project's loops and merges are not news about this board
   const here = entries.filter((e) => !e.project || e.project === project)
   const lines = awaySummary({ since, entries: here, fleet: useFleet.getState().state })

@@ -84,6 +84,57 @@ test('a goal goes plan → workers in worktrees → merge → review → Ready �
   assert.ok(Object.values(after.members).every((m: any) => m.status === 'closed'))
 })
 
+test('the plan card says what past teams suggest it will take, once there are three, and a merged team is recorded', async () => {
+  const sb = makeSandbox()
+  const repo = makeRepo(sb)
+  // the record reads the usage logs under the home folder: the sandbox's on Windows too, not the developer's
+  const { USERPROFILE } = process.env
+  if (USERPROFILE) process.env.USERPROFILE = sb.home
+  try {
+    app = await App.launch({ sandbox: sb, scenario: {} })
+  } finally {
+    if (USERPROFILE) process.env.USERPROFILE = USERPROFILE
+  }
+  const projectId = await app.openProject(repo)
+  const past = (tokens: number | null, min: number) => app!.invoke('journal:append', { kind: 'team', text: 'Team finished', detail: { tasks: 1, tokens, ms: min * 60_000, plans: 1, cards: 1 } })
+  const card = () => app!.eval(() => [...document.querySelectorAll('.plan-body')].map((e) => (e as HTMLElement).innerText).join('\n'))
+  // the Lead's tools, called as it would call them
+  const startLead = async (nth: number) => {
+    const lead = await app!.invoke('fleet:startLead', { projectId, projectPath: repo, goal: `add the files, round ${nth}` })
+    const { url, headers } = await app!.waitFor(() => app!.fakeLog((e) => e.event === 'mcp-auth')[nth - 1] as unknown as { url: string; headers: Record<string, string> }, { label: 'the Lead is connected' })
+    const call = async (name: string, args: object) => {
+      const r = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })
+      assert.equal(r.status, 200)
+    }
+    await call('fleet_plan', { tasks: ['Write a.txt', 'Write b.txt'] })
+    return { cwd: lead.cwd as string, call }
+  }
+
+  await past(500_000, 10)
+  await past(700_000, 12)
+  const lead = await startLead(1)
+  await app.waitFor(async () => (await card()).includes('Write b.txt') || null, { label: 'the plan on its card' })
+  assert.doesNotMatch(await card(), /Likely|Estimate/, 'two past teams are too few to go on')
+  fs.writeFileSync(path.join(lead.cwd, 'a.txt'), 'a\n')
+  git(sb, lead.cwd, 'add', 'a.txt')
+  git(sb, lead.cwd, 'commit', '-qm', 'a')
+  await lead.call('fleet_finish', { summary: 'Added a.txt' })
+  const res = await app.invoke('fleet:mergeReady', projectId)
+  assert.equal(res.ok, true, JSON.stringify(res))
+
+  const teams = () => app!.invoke('journal:read', { days: 1, kind: 'team' })
+  const [record] = await app.waitFor(async () => ((await teams()).length === 3 ? teams() : null), { label: 'the merged team is recorded' })
+  assert.equal(record.detail.tasks, 2)
+  assert.ok(record.detail.ms > 0)
+  // the scripted agent writes no usage log, so its tokens are unknown: only its time counts
+  assert.equal(record.detail.tokens, null, record.text)
+
+  await past(900_000, 20)
+  await startLead(2)
+  const line = await app.waitFor(async () => /Likely.*/.exec(await card())?.[0], { label: 'the estimate on the card' })
+  assert.equal(line, 'Likely 1.2–1.6M tokens, 22–32 min (from your last 3 teams)')
+})
+
 test('workers show on the plan when the lead names the task by number, by other words, or not at all', async () => {
   const { projectId } = await team({
     lead: {

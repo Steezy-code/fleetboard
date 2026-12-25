@@ -2,7 +2,7 @@ import type { FleetMember, FleetReady, FleetState, StartLeadRequest } from './fl
 import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { Freeze, PauseResult, StopState } from './stop'
 import type { AskReason, RuleBinding } from './approvals'
-import type { SessionContext, SessionSummary, SoloPreview, PushPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
+import type { SessionContext, SessionSummary, SoloPreview, PushPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, JournalEntry, JournalQuery, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
@@ -87,6 +87,7 @@ export interface IpcContract {
   'pty:teamRules': { args: [rules: RuleBinding[]]; result: void }
   'pty:say': { args: [id: string, text: string]; result: boolean }
   'pty:askReason': { args: [id: string, command: string]; result: AskReason | null }
+  'journal:read': { args: [query?: JournalQuery]; result: JournalEntry[] }
   /** the Night log's folder, in the file manager; '' or why not */
   'journal:open': { args: []; result: string }
   'solo:create': { args: [projectPath: string, projectId: string, name: string]; result: { cwd: string; branch: string } }
@@ -120,7 +121,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'dialog:openFolder',
   'dialog:saveFile',
   'journal:append',
-  'journal:read',
   'knowledge:read',
   'profiles:create',
   'profiles:default',

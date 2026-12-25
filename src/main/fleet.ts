@@ -23,6 +23,7 @@ import { newSecret, refuse, sameSecret } from './localserver'
 import { findTask, guessTask } from './plan'
 import { geminiTeamHome, geminiTrusts, removeGeminiTeamHome } from './gemini-home'
 import { stopState } from './stop'
+import { recordTeam } from './teamrecord'
 import { observeCheck, outsideWork, runCheck, startLive, stopCheck, stopLive } from './live'
 
 // Lead/worker teams. Every fleet console is connected to this local MCP server, which gives the lead
@@ -1052,6 +1053,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
 
   switch (name) {
     case 'fleet_plan': {
+      // (a team from before these were counted has its plan, or its card, to count from)
+      m.plans = (m.plans ?? (s.tasks.length ? 1 : 0)) + 1
       const estimates: unknown[] = Array.isArray(a.estimates) ? a.estimates : []
       let ignored = 0
       s.tasks = (a.tasks ?? []).map((t: string, i: number, all: string[]): FleetTask => {
@@ -1123,6 +1126,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       }
       // it never ran, so nobody has begun its task: that is anyone's to take up, unless it has been given on meanwhile
       const free = () => {
+        w.neverRan = true
         if (ref?.owner !== id) return
         ref.status = 'todo'
         delete ref.owner
@@ -1297,6 +1301,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       return text(`Team:\n${lines.join('\n')}\n\nPlan:\n${plan.join('\n') || '(none)'}`)
     }
     case 'fleet_finish': {
+      const cards = (m.cards ?? (s.ready ? 1 : 0)) + 1
       const verified = a.verified ? String(a.verified).slice(0, 200) : undefined
       if (!m.branch) {
         s.ready = { leadId: m.id, branch: '', summary: String(a.summary), commits: 0, files: [], at: Date.now(), ...(verified ? { verified } : {}) }
@@ -1324,6 +1329,7 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
         s.ready.evidence = { command: s.check.command, run: { ...observed } }
       }
+      m.cards = cards
       m.status = 'reported'
       changed(s)
       ctx.emit('fleet:ready', s.ready)
@@ -1838,6 +1844,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
         // the one thing that identifies it afterwards
         detail: { branch: lead.branch, into: current.out, commit, commits: s.ready?.commits, files: s.ready?.files.length }
       })
+      // what it took, for the next plan's estimate; not waited for, and only when there was something to merge
+      if (commit) void recordTeam(s, lead)
       await dismissTeam(s, lead, 'merged')
       return { ok: true, into: current.out, ...(commit ? { commit } : {}) }
     }

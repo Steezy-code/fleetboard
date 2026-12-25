@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
-import { invoke, request } from '../lib/api'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal, Users } from 'lucide-react'
+import { request } from '../lib/api'
+import type { JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
@@ -9,19 +10,12 @@ import { Drawer } from '../ui/Modal'
 // answered on your behalf used to leave nothing behind. The thing you want at 7am is to read down the
 // list once: so one line each, the time on the left, and "what did it decide" separable from the rest.
 
-interface Entry {
-  at: number
-  kind: string
-  text: string
-  project?: string
-  detail?: Record<string, unknown>
-}
-
 const ICONS: Record<string, typeof Repeat> = {
   loop: Repeat,
   check: ClipboardCheck,
   prompt: ShieldAlert,
   fleet: GitMerge,
+  team: Users,
   guard: AlertTriangle,
   console: SquareTerminal
 }
@@ -44,13 +38,13 @@ const day = (at: number) => {
 }
 
 export default function JournalPanel() {
-  const [entries, setEntries] = useState<Entry[] | null>(null)
+  const [entries, setEntries] = useState<JournalEntry[] | null>(null)
   const [group, setGroup] = useState<keyof typeof GROUPS>('all')
   const alive = useRef(true)
   useEffect(() => () => void (alive.current = false), [])
 
   const load = useCallback(async () => {
-    const list = await invoke<Entry[]>('journal:read', { days: 7, limit: 800 }).catch(() => [])
+    const list = await request('journal:read', { days: 7, limit: 800 }).catch(() => [])
     if (alive.current) setEntries(list)
   }, [])
   useEffect(() => void load(), [load])

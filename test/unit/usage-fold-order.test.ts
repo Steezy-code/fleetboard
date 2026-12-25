@@ -52,7 +52,8 @@ const start = async () => {
     claude: async (force = false) => (await on['usage:tokens']!(null, { force })).agents.claude,
     limits: () => on['usage:limits']!(null, 'claude'),
     used: (...ids: string[]) => on['usage:sessions']!(null, ids),
-    spent: async () => (await on['usage:spentIn']!(null, ['/p']))['/p'].total
+    spent: async () => (await on['usage:spentIn']!(null, ['/p']))['/p'].total,
+    spentWithin: async (since: number, until: number) => (await mod.spentIn(['/p'], { since, until }))['/p']?.total
   }
 }
 
@@ -144,6 +145,26 @@ test('nothing is folded or saved while the clock shows another zone than the one
   const { zone, files } = readCache()
   assert.equal(zone, 'America/Chicago')
   assert.ok(files[later])
+})
+
+test('what a team spent in its time counts a resumed conversation once, before and after its old messages are folded', async () => {
+  const old = line('m1', now - 40 * DAY, 1000) + line('m2', now - 39 * DAY, 300)
+  put('a.jsonl', old)
+  put('b.jsonl', old + line('m3', now - 20 * DAY, 20))
+  const same = async () => {
+    const app = await start()
+    const within = (from: number, to: number) => app.spentWithin(now - from * DAY, now - to * DAY)
+    assert.deepEqual([await within(41, 38), await within(41, 0), await within(38, 19), await within(10, 0)], [1300, 1320, 20, 0])
+  }
+  ahead = -10 * DAY
+  await same()
+  assert.equal(foldedMessages(), 0)
+  ahead = 0
+  put('new.jsonl', line('n', now - 50 * DAY, 7, 's3')) // something new, so the cache is saved
+  for (let i = 0; i < 2; i++) {
+    await same()
+    assert.equal(foldedMessages(), 3)
+  }
 })
 
 // ---- a conversation's total, which its token limit is measured by ----

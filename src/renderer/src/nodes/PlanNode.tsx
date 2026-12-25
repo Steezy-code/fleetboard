@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, TerminalSquare, TriangleAlert } from 'lucide-react'
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
@@ -6,6 +6,7 @@ import { useApp } from '../state/store'
 import { fb, request } from '../lib/api'
 import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
+import { estimate, estimateLabel, estimateNote, pastTeams, type PastTeam } from '@shared/estimate'
 import { overlapLines, overlaps, planClaims, type FleetState } from '@shared/fleet'
 
 const ICON = {
@@ -72,6 +73,33 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
   )
 }
 
+/**
+ * What a plan this size is likely to take, from the teams merged in the days the Night log keeps
+ * (main/teamrecord.ts). Only words: nothing waits on it, and until there are enough teams to go on it
+ * is not there.
+ */
+function Likely({ tasks }: { tasks: number }) {
+  const [teams, setTeams] = useState<PastTeam[]>([])
+  useEffect(() => {
+    let alive = true
+    // ponytail: main reads up to 30 days of journal files synchronously each time a plan card mounts,
+    // each file at most 2 MB; keep the team records in a file of their own if that is ever felt
+    request('journal:read', { days: 30, limit: 5000, kind: 'team' }).then(
+      (entries) => alive && setTeams(pastTeams(entries)),
+      () => undefined
+    )
+    return () => void (alive = false)
+  }, [])
+  const e = estimate(teams, tasks)
+  if (!e) return null
+  return (
+    <div className="plan-meta" title={estimateNote(e)}>
+      <span className="plan-est">Estimate</span>
+      <span>{estimateLabel(e)}</span>
+    </div>
+  )
+}
+
 /** The lead's live plan: goal, tasks with owners and how long each has taken, the charter's check, and who is on the team. */
 export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const fleet = useFleet((s) => s.state)
@@ -95,6 +123,7 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
           <Elapsed t={job} now={now} />
         </div>
       )}
+      {tasks.length > 0 && <Likely tasks={tasks.length} />}
       {fleet && <DoneWhen fleet={fleet} />}
       {ranWithout && <div className="plan-meta">{ranWithout}</div>}
       {tasks.length > 0 && (

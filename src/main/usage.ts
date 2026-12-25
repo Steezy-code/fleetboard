@@ -979,8 +979,11 @@ export const projectSlug = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-')
  * Claude Code only: it files its logs per cwd, so the attribution is exact. Codex and Gemini
  * partition by date with no cwd in the path, so there is nothing here to key on and those members
  * get null rather than a number built from somebody else's session.
+ *
+ * With `since` or `until` (ms, both included), only what was logged between them: a folder with a log
+ * and nothing in that time spent zero, which is not the null of a folder with no log.
  */
-export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null>> {
+export async function spentIn(cwds: string[], { since = -Infinity, until = Infinity }: { since?: number; until?: number } = {}): Promise<Record<string, Tot | null>> {
   await scan(false)
   // The folder Claude Code filed each log under: the first one below its projects root. Not the log's
   // own folder, which for a subagent's log is <session>/subagents, a third of what a member spends.
@@ -995,6 +998,9 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
     const folder = file.slice(root.length).split(path.sep)[0]!
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), f])
   }
+  // ponytail: of a message over 35 days old only the day is known (see fold), so the days that the window begins and ends
+  // in count whole. It takes a Ready card that waited that long for its merge. Finer needs the time kept with each sum.
+  const dayIn = (day: string) => (since === -Infinity || day >= dayKey(since)) && (until === Infinity || day <= dayKey(until))
   const out: Record<string, Tot | null> = {}
   for (const cwd of cwds) {
     const files = byFolder.get(folderFor(cwd, [...byFolder.keys()]) ?? '') ?? []
@@ -1002,8 +1008,15 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
     const first = firstOf(files)
     let tot: Tot | null = null
     for (const f of files) {
-      for (const models of Object.values(f.daily ?? {})) for (const n of Object.values(models)) addCounts((tot ??= zero()), n)
-      for (const e of f.events) if (first('claude', e)) add((tot ??= zero()), e)
+      for (const [day, models] of Object.entries(f.daily ?? {})) {
+        tot ??= zero()
+        if (dayIn(day)) for (const n of Object.values(models)) addCounts(tot, n)
+      }
+      for (const e of f.events) {
+        if (!first('claude', e)) continue
+        tot ??= zero()
+        if (e[0] >= since && e[0] <= until) add(tot, e)
+      }
     }
     out[cwd] = tot
   }

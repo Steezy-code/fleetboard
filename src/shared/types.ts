@@ -413,6 +413,24 @@ export interface TreeEntry {
   children?: TreeEntry[]
 }
 
+/** One line of the Night log (main/journal.ts). */
+export interface JournalEntry {
+  at: number
+  /** area.event, e.g. loop.fire, prompt.answer, guard.ceiling */
+  kind: string
+  /** one line, for a person reading the night back */
+  text: string
+  project?: string
+  detail?: Record<string, unknown>
+}
+
+/** journal:read: how far back, how many at most, and only entries of one kind */
+export interface JournalQuery {
+  days?: number
+  limit?: number
+  kind?: string
+}
+
 /** fs:stat */
 export interface FileStat {
   size: number
