@@ -29,18 +29,31 @@ function cli(win: string, posix: string): string {
 }
 
 test('probe: the first line the CLI prints', async () => {
-  assert.equal(await probeVersion(cli('echo 2.1.314 (Claude Code)\r\necho more', 'echo "2.1.314 (Claude Code)"\necho more'), 60_000), '2.1.314 (Claude Code)')
+  assert.deepEqual(await probeVersion(cli('echo 2.1.314 (Claude Code)\r\necho more', 'echo "2.1.314 (Claude Code)"\necho more'), 60_000), { version: '2.1.314 (Claude Code)' })
 })
 
-test('probe: a CLI that fails, says nothing or cannot start is null, never an error', async () => {
-  assert.equal(await probeVersion(cli('exit /b 3', 'exit 3')), null)
-  assert.equal(await probeVersion(cli('rem', ':')), null)
-  assert.equal(await probeVersion(path.join(os.tmpdir(), 'fb-no-such-cli')), null)
+test('probe: a CLI that fails or cannot start says why; one that says nothing is only without a version', async () => {
+  assert.deepEqual(await probeVersion(cli('exit /b 3', 'exit 3'), 60_000), { version: null, problem: 'it ended with code 3 and no message' })
+  assert.deepEqual(await probeVersion(cli('rem', ':'), 60_000), { version: null })
+  const gone = await probeVersion(path.join(os.tmpdir(), 'fb-no-such-cli'))
+  assert.equal(gone.version, null)
+  assert.match(gone.problem!, /ENOENT/)
+})
+
+test('probe: of what a failed CLI prints, the line that names the error, as plain text and not without end', async () => {
+  const file = cli(`"${process.execPath}" "%~dp0crash.cjs"`, `exec "${process.execPath}" "$(dirname "$0")/crash.cjs"`)
+  const crash = (js: string) => fs.writeFileSync(path.join(path.dirname(file), 'crash.cjs'), `process.exitCode = 1; ${js}`)
+  crash(`console.error("node:internal/modules/cjs/loader:1228\\n  throw err;\\n\\n\\x1b[31mError: Cannot find module 'yoga.wasm'\\x1b[0m\\n    at x")`)
+  assert.deepEqual(await probeVersion(file, 60_000), { version: null, problem: "Error: Cannot find module 'yoga.wasm'" })
+  crash(`console.log('This needs a newer Node. ' + 'x'.repeat(5000))`)
+  const { problem } = await probeVersion(file, 60_000)
+  assert.match(problem!, /^This needs a newer Node\. x+â€¦$/)
+  assert.equal(problem!.length, 160)
 })
 
 test('probe: a CLI that never answers is given up on, whatever it started', async () => {
   const from = Date.now()
-  assert.equal(await probeVersion(cli('ping -n 20 127.0.0.1', 'sleep 20 & wait'), 500), null)
+  assert.deepEqual(await probeVersion(cli('ping -n 20 127.0.0.1', 'sleep 20 & wait'), 500), { version: null }, 'slow is not broken')
   assert.ok(Date.now() - from < 5000, `took ${Date.now() - from} ms`)
 })
 
@@ -67,7 +80,7 @@ test('probe: giving up ends all that the CLI started, and what it starts while i
   )
   // how long anything takes is the machine's: what counts is that the CLI was running, and that all of it comes to an end
   let ms = 250
-  do assert.equal(await probeVersion(file, (ms *= 2)), null)
+  do assert.deepEqual(await probeVersion(file, (ms *= 2)), { version: null })
   while (!fs.existsSync(ran))
   // gone, and not only silent: one that is left frozen says nothing either
   const until = Date.now() + 60_000
@@ -114,14 +127,14 @@ test('probe: a CLI that has ended is not ended again: its number may be anotherâ
   for (const [ended, want] of [[{ exitCode: 0 }, 0], [{ exitCode: null, signalCode: 'SIGTERM' }, 0], [{ signalCode: null }, 1]] as const) {
     Object.assign(cli, ended)
     probe = true
-    assert.equal(await probeVersion(path.join(os.tmpdir(), 'fb-cli.exe'), 10), null)
+    assert.deepEqual(await probeVersion(path.join(os.tmpdir(), 'fb-cli.exe'), 10), { version: null })
     await new Promise((r) => setTimeout(r, 20))
     assert.equal(helpers.length, want, JSON.stringify(ended))
   }
   assert.match(helpers[0]!, new RegExp(`-Root ${cli.pid} `), 'one that runs is')
 })
 
-test('probe: a child that came back with no pipes (out of file handles) is null, its error handled', async (t) => {
+test('probe: a child that came back with no pipes (out of file handles) says so, its error handled', async (t) => {
   let asked = 0
   instead(t, () => {
     asked++
@@ -129,7 +142,7 @@ test('probe: a child that came back with no pipes (out of file handles) is null,
     process.nextTick(() => child.emit('error', new Error('spawn EMFILE')))
     return child
   })
-  assert.equal(await probeVersion(path.join(os.tmpdir(), 'fb-cli.exe')), null)
+  assert.deepEqual(await probeVersion(path.join(os.tmpdir(), 'fb-cli.exe')), { version: null, problem: 'spawn EMFILE' })
   // an error event nobody listens to would surface here, after the probe has answered
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(asked, 1)

@@ -20,6 +20,13 @@ test('a lone string where a list was promised becomes a list of one', () => {
   assert.deepEqual(coerceArgs(spawn, { owns: ['a', 7] }).owns, ['a', '7'])
 })
 
+test('files named in one string are as many entries, or a long list of them would be one that nothing is compared with', () => {
+  assert.deepEqual(coerceArgs(spawn, { owns: 'src/a.ts, src/b/,test/a.test.ts' }).owns, ['src/a.ts', 'src/b/', 'test/a.test.ts'])
+  assert.deepEqual(coerceArgs(spawn, { owns: '' }).owns, [''], 'a claim to nothing stays one')
+  // a sentence has commas of its own
+  assert.deepEqual(coerceArgs(toolSchema('fleet_plan'), { tasks: 'Add a, b and c' }).tasks, ['Add a, b and c'])
+})
+
 test('a string field is a string, whatever the model sent', () => {
   assert.equal(coerceArgs(spawn, { task: 5 }).task, '5')
   assert.equal(coerceArgs(toolSchema('fleet_report'), { status: 'done', summary: ['did', 'it'] }).summary, 'did,it')
@@ -32,6 +39,7 @@ test('a missing or null field stays missing, numbers pass through, and undeclare
   assert.equal('extra' in a, false)
   assert.equal(coerceArgs(toolSchema('fleet_wait'), { timeout_seconds: 30 }).timeout_seconds, 30)
   assert.deepEqual(coerceArgs(toolSchema('fleet_plan'), { tasks: ['a'], estimates: [5] }).estimates, [5])
+  assert.deepEqual(coerceArgs(toolSchema('fleet_plan'), { tasks: ['a'], owns: [['a.ts']] }).owns, [['a.ts']])
 })
 
 test('arguments that are not an object at all give nothing rather than a throw', () => {

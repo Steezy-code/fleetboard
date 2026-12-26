@@ -339,6 +339,8 @@ Branch `feat/proactive`. Everything here surfaces through the existing Oracle ca
 
 Today Oracle answers when asked. It already has the signals (`boardContext`, CI state, review comments, the sweep).
 
+**As built:** four rules, without `ci-red-unowned`. The Inbox shows every red build already, and an Inbox card holds a notice back, so this one could only have come after the same build was dismissed.
+
 **Files:**
 - Create: `src/renderer/src/voice/helm/notice.ts`
 - Modify: `src/renderer/src/voice/helm/helm.ts` (`showHelm` gains `source: 'notice'`), `src/renderer/src/voice/helm/HelmCard.tsx`, `src/renderer/src/engine/engines.ts` (start the watcher), `SettingsPanel.tsx`
@@ -392,6 +394,8 @@ Make the existing Brainstorm card more trustworthy rather than adding another br
 
 "Simple, yet intuitive": the app has many surfaces. Do not add a tour; make the empty board do the teaching.
 
+**As built:** the third thing is **Start** with the agent that the bar starts, since a goal needs one. "Open a terminal" takes its place where that agent is missing or does not run, with the install line typed in it.
+
 **Files:**
 - Modify: the empty-board component, `src/main/starter.ts`, the first-team guide (`docs/HARDENING.md` "First team")
 - Test: `test/unit/first-run.test.ts`, `test/e2e/first-run.test.ts`
@@ -415,6 +419,8 @@ Added by Luke on 2026-12-24. Depends on Task 3.1.
 ### Task 3.6: End-of-day digest
 
 Added by Luke on 2026-12-24.
+
+**As built:** a document tile on the board, not a file in the vault. The project's folder is the user's repository, and an agent's next commit could take the file along, token figures and all.
 
 **Files:**
 - Create: `src/shared/digest.ts`
@@ -463,7 +469,7 @@ Added by Luke on 2026-12-24.
 
 - [ ] Unit + e2e on Windows, `npm run test:linux`.
 - [ ] One hour of real use with "Oracle speaks first" on and a real team running: count notices shown, acted on, dismissed. If more than half were dismissed, raise the thresholds before merging; put the counts in the PR.
-- [ ] README: "Oracle and playbooks" gains a short "Oracle speaks first" paragraph with the five rules and how to turn it off. PR.
+- [ ] README: "Oracle and playbooks" gains a short "Oracle speaks first" paragraph with the four rules and how to turn it off. PR.
 
 ---
 

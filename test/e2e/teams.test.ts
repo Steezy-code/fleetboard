@@ -4,6 +4,7 @@ import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../src/shared/time'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 let app: App | null = null
@@ -84,6 +85,64 @@ test('a goal goes plan → workers in worktrees → merge → review → Ready �
   assert.ok(Object.values(after.members).every((m: any) => m.status === 'closed'))
 })
 
+test('the plan card says what past teams suggest it will take, once there are three, and a merged team is recorded', async () => {
+  const sb = makeSandbox()
+  const repo = makeRepo(sb)
+  // the record reads the usage logs under the home folder: the sandbox's on Windows too, not the developer's
+  const { USERPROFILE } = process.env
+  if (USERPROFILE) process.env.USERPROFILE = sb.home
+  try {
+    app = await App.launch({ sandbox: sb, scenario: { lead: false } })
+  } finally {
+    if (USERPROFILE) process.env.USERPROFILE = USERPROFILE
+  }
+  const projectId = await app.openProject(repo)
+  const past = (tokens: number | null, min: number) => app!.invoke('journal:append', { kind: 'team', text: 'Team finished', detail: { tasks: 1, tokens, ms: min * 60_000, plans: 1, cards: 1 } })
+  const card = () => app!.eval(() => [...document.querySelectorAll('.plan-body')].map((e) => (e as HTMLElement).innerText).join('\n'))
+  // the Lead's tools, called as it would call them
+  const startLead = async (nth: number) => {
+    const lead = await app!.invoke('fleet:startLead', { projectId, projectPath: repo, goal: `add the files, round ${nth}` })
+    const { url, headers } = await app!.waitFor(() => app!.fakeLog((e) => e.event === 'mcp-auth')[nth - 1] as unknown as { url: string; headers: Record<string, string> }, { label: 'the Lead is connected' })
+    const call = async (name: string, args: object) => {
+      const r = await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })
+      assert.equal(r.status, 200)
+    }
+    await call('fleet_plan', { tasks: ['Write a.txt', 'Write b.txt'] })
+    return { cwd: lead.cwd as string, call }
+  }
+
+  await past(500_000, 10)
+  await past(700_000, 12)
+  // a day of the Night log that is too large to read
+  const large = new Date(new Date().setDate(new Date().getDate() - 1)).getTime()
+  fs.writeFileSync(path.join(sb.fbHome, 'journal', `${dayKey(large)}.jsonl`), '')
+  fs.truncateSync(path.join(sb.fbHome, 'journal', `${dayKey(large)}.jsonl`), 17 * 1024 * 1024)
+  const lead = await startLead(1)
+  await app.waitFor(async () => (await card()).includes('Write b.txt') || null, { label: 'the plan on its card' })
+  // what the card asks for: answered after it, so the card has its answer
+  await app.invoke('journal:read', { days: 30, limit: 5000, kind: 'team' })
+  assert.doesNotMatch(await card(), /Likely|Estimate|too large/, 'two past teams are too few to go on, and without an estimate nothing is missing from it')
+  fs.writeFileSync(path.join(lead.cwd, 'a.txt'), 'a\n')
+  git(sb, lead.cwd, 'add', 'a.txt')
+  git(sb, lead.cwd, 'commit', '-qm', 'a')
+  await lead.call('fleet_finish', { summary: 'Added a.txt' })
+  const res = await app.invoke('fleet:mergeReady', projectId)
+  assert.equal(res.ok, true, JSON.stringify(res))
+
+  const teams = () => app!.invoke('journal:read', { days: 1, kind: 'team' })
+  const [record] = await app.waitFor(async () => ((await teams()).length === 3 ? teams() : null), { label: 'the merged team is recorded' })
+  assert.equal(record.detail.tasks, 2)
+  assert.ok(record.detail.ms > 0)
+  // the scripted agent writes no usage log, so its tokens are unknown: only its time counts
+  assert.equal(record.detail.tokens, null, record.text)
+
+  await past(900_000, 20)
+  await startLead(2)
+  const line = await app.waitFor(async () => /Likely.*/.exec(await card())?.[0], { label: 'the estimate on the card' })
+  assert.equal(line, 'Likely 1.2–1.6M tokens, 22–32 min (from your last 3 teams)')
+  assert.ok((await card()).includes(`${line}\nThe Night log of ${dayKey(large)} is too large to read in full, so part of that day is missing here.`), `a day that it leaves out is said beside it: ${await card()}`)
+})
+
 test('workers show on the plan when the lead names the task by number, by other words, or not at all', async () => {
   const { projectId } = await team({
     lead: {
@@ -109,6 +168,28 @@ test('workers show on the plan when the lead names the task by number, by other 
   const spawns = toolCalls('fleet_spawn_worker').map((e) => e.result as string)
   assert.match(spawns[0], /On the plan: "Greeting file"/)
   assert.match(spawns[2], /not linked to a plan task: call fleet_update_task/, 'the lead is told how to fix it')
+})
+
+test('tasks that claim the same file are pointed out to the lead and on the plan card, and nothing is refused', async () => {
+  const { projectId } = await team({
+    lead: {
+      tasks: [
+        { task: 'Write a.txt', owns: ['src/a.txt'], done_when: 'src/a.txt exists', name: 'Ada' },
+        { task: 'Write the rest', owns: ['src/'], done_when: 'src exists', name: 'Bo' }
+      ],
+      waitMs: 1000
+    },
+    workers: { Bo: { files: { 'src/b.txt': 'Bo was here\n' } } }
+  })
+  await app!.waitFor(async () => (await app!.texts('.plan-overlap'))[0]?.includes('2 tasks both own src/a.txt'), { label: 'the overlap on the plan card' })
+  await app!.waitFor(() => toolCalls('fleet_spawn_worker')[1], { label: 'both workers answered' })
+  const planned = toolCalls('fleet_plan')[0]
+  assert.ok(!planned.isError)
+  assert.match(planned.result, /task 1 and task 2 both own src\/a\.txt/)
+  const spawns = toolCalls('fleet_spawn_worker')
+  assert.doesNotMatch(spawns[0].result, /both own/, 'nobody else is running yet')
+  assert.match(spawns[1].result, /^Bo started[\s\S]*Ada and Bo both own src\/a\.txt/)
+  assert.equal((await fleet(projectId)).tasks.length, 2, 'the plan stands')
 })
 
 test('a worker on a CLI that cannot reach the fleet tools is refused, not started to hang the team', async () => {
@@ -185,6 +266,29 @@ test('Merge on a detached HEAD is refused, and pressing it twice merges once', a
   const both = await Promise.all([app!.invoke('fleet:mergeReady', projectId), app!.invoke('fleet:mergeReady', projectId)])
   assert.deepEqual(both.map((r: any) => r.ok).sort(), [false, true], JSON.stringify(both))
   assert.equal(git(sb, repo, 'log', '--merges', '--first-parent', '--oneline').split('\n').filter(Boolean).length, 1, 'one merge commit')
+})
+
+test('Enter twice on "Cancel" of "Discard the team’s work?" discards nothing and merges nothing', async () => {
+  const { sb, projectId, repo } = await team({ lead: { tasks: [{ task: 'Write a.txt', owns: ['a.txt'], done_when: 'a.txt exists', name: 'Ada' }], review: false } })
+  await waitReady(projectId)
+  const n = await app!.waitFor(async () => (await app!.texts('.it-card[data-kind="ready"] .it-actions button')).findIndex((t) => t.trim().startsWith('Discard')) + 1, { label: 'the Ready card' })
+  const head = git(sb, repo, 'rev-parse', 'HEAD')
+  await app!.eval(() => document.querySelector<HTMLElement>('.command-bar .command-input')!.focus())
+  await new Promise((r) => setTimeout(r, 800))
+  await app!.press(String(n), `Digit${n}`, 48 + n)
+  await app!.waitFor(async () => (await app!.texts('.modal.confirm')).length, { label: 'the question' })
+  await new Promise((r) => setTimeout(r, 700))
+  const enter = async () => {
+    for (const type of ['keyDown', 'keyUp']) await (app as any).cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
+  }
+  await enter()
+  await new Promise((r) => setTimeout(r, 130))
+  await enter()
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.deepEqual([(await app!.texts('.modal.confirm')).length, git(sb, repo, 'rev-parse', 'HEAD') === head, !!(await fleet(projectId)).ready], [0, true, true])
+  // and then it merges, as the highlighted button says
+  await enter()
+  await app!.waitFor(() => fs.existsSync(path.join(repo, 'a.txt')), { label: 'merged' })
 })
 
 test("Merge is refused on a branch without the commit the team started from, which would bring in history the card never showed", async () => {
@@ -335,6 +439,28 @@ test('"Allow for the team" answers every worker asking for that same command, an
   for (const name of ['Ada', 'Bo']) assert.equal(app!.fakeLog((e) => e.event === 'dialog-answer' && e.name === name)[0]?.choice, 0, `${name} was allowed once, never "don't ask again"`)
   const log = await app!.invoke('journal:read', { days: 1 })
   assert.equal(log.filter((e: any) => e.kind === 'prompt.answer' && e.detail?.by === 'rule').length, 1, 'one asked you, the other was answered by the rule')
+})
+
+test('a rule of the team does not answer a second time in a console that hangs when it is opened full screen: the next question is for you', async () => {
+  // (on Windows the console draws its screen anew by itself for the new size, and that is no reaction of the agent's;
+  // nor is the report of the question that was answered, which comes in while it hangs, with a title behind it)
+  await team({ ...TWO_WORKERS, lead: { ...TWO_WORKERS.lead, review: false }, workers: { Ada: { bash: 'npm test', thenBash: ['rm -rf dist'], hangMs: 11_000, late: true }, Bo: { delayMs: 120_000 } } })
+  const cards = () => app!.texts('.it-card[data-kind="approval"]')
+  const card = (command: string) => app!.waitFor(async () => (await cards()).find((t) => t.includes(command) && t.includes('Allow once')), { label: `the card for ${command}`, timeout: 30_000 })
+  const of = (event: string) => app!.fakeLog((e) => e.event === event && e.name === 'Ada')
+  await card('npm test')
+  const entered = () => of('keys').filter((e) => e.data.includes('\r')).length
+  const before = entered()
+  await app!.click('.it-card[data-kind="approval"] .it-actions button', 'Allow for the team')
+  await app!.waitFor(async () => !(await cards()).length, { label: 'answered' })
+  const left = await card('npm test')
+  assert.match(left, /Your rule for the team would allow this, but no reaction to the last answer has been seen\./)
+  assert.doesNotMatch(left, /Allow for the team/)
+  await app!.click('.it-card button[title="Open the console full screen"]')
+  await card('rm -rf dist')
+  await new Promise((r) => setTimeout(r, 3500))
+  await card('rm -rf dist')
+  assert.deepEqual([of('dialog-answer').length, entered() - before], [1, 1])
 })
 
 for (const resume of [true, false]) {

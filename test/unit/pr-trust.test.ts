@@ -107,6 +107,29 @@ test('a fork’s PR is never "made by an agent of ours" and has no owner, whatev
   assert.equal(prf.ownerOf({ branch: 'fleet/csv-export-1a2b', fork: true }), null)
 })
 
+test('a shell is nobody’s agent: comments for its branch go to a new one, and none are typed into it', async () => {
+  ipc.handle('journal:append', () => {})
+  ipc.handle('store:saveProject', () => {})
+  const con = (id: string, data: object) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: id, agentId: 'claude', ...data } })
+  // a fixer started while Shell was the default agent, one whose own agent was removed since, one that runs a command
+  const shells = [con('shell', { agentId: 'shell' }), con('gone', { agentId: 'removed-cli' }), con('dev', { command: 'npm run dev' })]
+  const p = useApp.getState().project!
+  useApp.setState((s) => ({ live: { fixer: true, shell: true, gone: true, dev: true }, settings: { ...s.settings, autoApprove: false }, project: { ...p, workspaces: [{ ...p.workspaces[0]!, nodes: [con('fixer', {}), ...shells] }] } as never }))
+  prf.setBranchAgent('fix-login', 'fixer')
+  assert.equal(prf.ownerOf({ branch: 'fix-login', fork: false })?.id, 'fixer')
+  for (const { id } of shells) {
+    prf.setBranchAgent('fix-login', id)
+    assert.equal(prf.ownerOf({ branch: 'fix-login', fork: false }), null, id)
+  }
+  ipc.sent.length = 0
+  const sentTo = await prf.routeFeedback({ number: 11, title: 't', branch: 'fix-login', url: 'u', author: 'me', fork: false, comments: [comment('bob', 'OWNER')] })
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
+  const made = useApp.getState().project!.workspaces[0]!.nodes.at(-1)!
+  assert.deepEqual([made.id, made.data.name, made.data.agentId], [sentTo, 'PR #11 fixer', 'claude'])
+  assert.equal(useApp.getState().project!.extras.prAgents!['fix-login' as never], sentTo, 'and the branch is that one’s from now on')
+  useApp.setState({ live: {} })
+})
+
 test('a busy repo’s unchanged comments are not news on the next poll, however many there are', async () => {
   // more than the old 1000-id window: ids fell out of it and came back "new" every two minutes
   const comments = (pr: number, n: number) =>

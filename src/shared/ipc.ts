@@ -200,7 +200,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
   if (!inbound.has(channel)) throw new Error(`Unknown IPC channel: ${channel}`)
   if (stringFirst.has(channel) && !str(args[0])) throw new Error(`Invalid arguments for ${channel}`)
   const [a, b, c, d, e] = args
-  let ok = args.length <= 8
+  let ok = args.length <= 9
   switch (channel) {
     case 'pty:spawn': ok &&= obj(a) && str(a.id) && str(a.agentId) && str(a.cwd); break
     case 'pty:write': case 'pty:deliver': case 'pty:say': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
@@ -209,8 +209,8 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'solo:create': ok &&= str(a) && projectId(b) && str(c); break
     case 'solo:sweep': ok &&= str(a) && projectId(b) && Array.isArray(c) && c.every(str); break
     case 'solo:preview': case 'solo:remove': ok &&= str(a) && projectId(b) && str(c); break
-    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]); break
-    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]) && !!String(args[6]).trim() && str(args[7]); break
+    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]); break
+    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]) && str(args[7]) && !!String(args[7]).trim() && str(args[8]); break
     case 'fleet:openPr': ok &&= str(a) && (b === undefined || str(b)) && str(c); break
     case 'usage:sessions': ok &&= Array.isArray(a) && a.length <= 1000 && a.every(str); break
     case 'sessions:search': ok &&= str(a) && String(a).length <= 500; break
@@ -219,8 +219,10 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'pty:resize': ok &&= str(a) && finite(b) && finite(c) && Number(b) >= 2 && Number(c) >= 1 && Number(b) <= 2000 && Number(c) <= 2000; break
     case 'fs:write': ok &&= str(a) && str(b) && (c === undefined || (obj(c) && (c.base === undefined || c.base === null || str(c.base)))); break
     case 'cli:run': ok &&= obj(a) && str(a.runId) && str(a.prompt) && str(a.cwd); break
+    case 'fleet:diff': ok &&= str(a) && [b, c].every((x) => x === undefined || str(x)); break
     case 'fleet:startLead': ok &&= obj(a) && str(a.projectId) && str(a.projectPath) && str(a.goal); break
     case 'store:saveProject': ok &&= obj(a) && str(a.id) && str(a.path) && Array.isArray(a.workspaces); break
+    case 'journal:read': ok &&= a === undefined || (obj(a) && [a.days, a.limit].every((n) => n === undefined || finite(n)) && (a.kind === undefined || str(a.kind) || (Array.isArray(a.kind) && a.kind.every(str))) && (a.strict === undefined || typeof a.strict === 'boolean')); break
     case 'recovery:apply': case 'recovery:preview': ok &&= str(a) && args.length === 1; break
     case 'store:setSettings': ok &&= obj(a); break
     case 'stop:pauseAll': ok &&= Array.isArray(b) && b.every(str); break

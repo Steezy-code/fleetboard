@@ -28,8 +28,9 @@ import { startConnect } from '../orchestration/connect'
 type Filter = 'all' | Bucket
 type Sel = { kind: 'console' | 'team' | 'orch' | 'root'; id: string } | null
 
-const FILTERS: Filter[] = ['all', 'working', 'needs-you', 'idle', 'done']
-const BUCKET_COLOR: Record<Bucket, string> = { working: 'var(--accent)', 'needs-you': 'var(--warn)', idle: 'var(--ok)', done: '#60a5fa' }
+const BUCKETS: Bucket[] = ['working', 'needs-you', 'idle', 'paused', 'done']
+const FILTERS: Filter[] = ['all', ...BUCKETS]
+const BUCKET_COLOR: Record<Bucket, string> = { working: 'var(--accent)', 'needs-you': 'var(--warn)', idle: 'var(--ok)', paused: 'var(--text-2)', done: '#60a5fa' }
 
 // layout (graph px)
 const COL0 = { x: 20, w: 176, h: 58 }
@@ -97,7 +98,7 @@ export default function MissionMapPanel({ filter: initialFilter }: { filter?: Fi
   const st = (id: string): ConsoleStatus => statusOf(statuses, live, id)
 
   const counts = useMemo(() => {
-    const c: Record<Bucket, number> = { working: 0, 'needs-you': 0, idle: 0, done: 0 }
+    const c: Record<Bucket, number> = { working: 0, 'needs-you': 0, idle: 0, paused: 0, done: 0 }
     for (const x of fleet.consoles) c[bucketOf(statusOf(statuses, live, x.id))]++
     return c
   }, [fleet, statuses, live])
@@ -362,7 +363,7 @@ export default function MissionMapPanel({ filter: initialFilter }: { filter?: Fi
         <aside className="mm-side scrollable">
           <div className="mm-card">
             <div className="label">Fleet</div>
-            {(['working', 'needs-you', 'idle', 'done'] as Bucket[]).map((b) => (
+            {BUCKETS.map((b) => (
               <button key={b} className={`mm-stat ${filter === b ? 'on' : ''}`} onClick={() => setFilter(filter === b ? 'all' : b)}>
                 <span className="dot" style={{ background: BUCKET_COLOR[b] }} />
                 <span className="grow">{BUCKET_LABEL[b]}</span>

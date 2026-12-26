@@ -114,7 +114,7 @@ async function sampleDiff(s: FleetState, m: FleetMember) {
     const opts = { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 }
     const skip = await outsideWork(m.cwd)
     const [num, others] = await Promise.all([
-      git(m.cwd, ['diff', '--numstat', 'HEAD'], opts),
+      git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', 'HEAD'], opts),
       git(m.cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...skip], opts)
     ])
     if (num.code !== 0 || others.code !== 0) return

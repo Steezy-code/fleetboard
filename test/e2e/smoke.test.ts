@@ -82,15 +82,15 @@ test('a tile that cannot render its data stays inside its frame: the rest of the
   await app.waitFor(async () => !(await app.eval((id) => !!document.querySelector(`[data-node-id="${id}"]`), bad)), { label: 'tile removed' })
 })
 
-test('the app knows which Fleetboard it is, and asks GitHub once whether there is a newer one', async () => {
+test('the app knows which Fleetboard it is, and says why it cannot ask GitHub for a newer one', async () => {
   const out = await app.invoke<{ current: string; latest: unknown; newer: unknown; error?: string }>('update:check')
   const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../../package.json'), 'utf8'))
   assert.equal(out.current, pkg.version, "Fleetboard's own version, not Electron's")
   assert.equal(out.newer, null, 'no release is newer than the build under test')
-  // whatever gh does in the sandbox — missing, signed out, no releases — the answer is usable, not a throw
-  assert.ok(out.error === undefined || typeof out.error === 'string')
+  // the sandbox has its own gh, which is signed out, and never asks the one of whoever is at this computer
+  assert.equal(out.error, 'Sign in with `gh auth login` to check for a new version.')
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('settings'))
-  // the check can take a few seconds (gh, over the network), and the row says so while it does
+  // the check can take a moment, and the row says so while it does
   const shown = await app.waitFor(
     async () => {
       const t = (await app.texts('[data-section="data"] .settings-row')).join(' | ')

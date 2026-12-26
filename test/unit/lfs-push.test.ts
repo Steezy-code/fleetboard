@@ -13,6 +13,9 @@ import { ipcMain } from '../support/electron-stub'
 
 process.env.SHELL = '/bin/false'
 const ALL = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'fb-lfs-'))
+// before the clean-up, as no hook runs after one that has failed: a connection holds this process for ten minutes
+let server: http.Server | undefined
+after(() => server?.closeAllConnections())
 after(() => fs.rmSync(ALL, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 // not the user's own: the team's timers look in ~/.claude.json for the folders that are trusted
 process.env.HOME = process.env.USERPROFILE = path.join(ALL, 'home')
@@ -26,7 +29,7 @@ fs.mkdirSync(bin)
 fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh'), '', { mode: 0o755 })
 process.env.PATH = bin + path.delimiter + process.env.PATH
 
-const { endUpload, gitEnv, uploadLfs } = await import('../../src/main/run')
+const { endUpload, gitEnv, run, uploadLfs } = await import('../../src/main/run')
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -139,7 +142,7 @@ async function solo(id: string, head = lfs) {
   declareProject(r.d)
   const w = await createSolo(r.d, id, 'Maya')
   g(w.cwd, 'reset', '-q', '--hard', head)
-  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, w.branch, head, 'main', 'title', 'body').then(() => '', (e: Error) => e.message)
+  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, w.branch, head, 'main', g(r.d, 'rev-parse', 'HEAD'), 'title', 'body').then(() => '', (e: Error) => e.message)
   return { ...r, head, cwd: w.cwd, branch: w.branch, push }
 }
 async function team(id: string) {
@@ -162,9 +165,7 @@ const teams = skip ? [] : await Promise.all(['one', 'twice', 'again', 'discard',
 const teamOf = (id: string) => teams.find((x) => x.id === id)!
 // the team server register() starts must not hold this process open
 const createServer = http.createServer
-let server: http.Server | undefined
 http.createServer = ((...a: Parameters<typeof createServer>) => (server = createServer(...a).unref())) as never
-after(() => server?.closeAllConnections())
 syncBuiltinESMExports()
 await fleet.register({ ipc: ipcMain, emit, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: async () => {}, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)
@@ -396,6 +397,16 @@ test('nor where git cannot say what settings the commit has', { skip }, async (t
     assert.match(await uploadLfs(made, lfs, say), /^Nothing was pushed: .* could not be checked \(git timed out\)\.$/, silent)
     assert.deepEqual(whats(/lfs|info/), [], silent)
   }
+})
+
+test('a program that is ended after some output still gives a reason, before what it said itself', async () => {
+  const says = async (js: string, limits: object) => (await run(process.execPath, ['-e', js], { cwd: ALL, env: process.env as Record<string, string>, ...limits })).stderr
+  const node = path.basename(process.execPath)
+  assert.equal(await says("console.log('x'.repeat(5000))", { maxBuffer: 1000 }), `${node} gave more output than is read here`)
+  assert.equal(await says("console.log('x'); setTimeout(() => {}, 60000)", { timeout: 3000 }), `${node} timed out`)
+  assert.equal(await says("console.log('x'); console.error('warning: old'); setTimeout(() => {}, 60000)", { timeout: 3000 }), `${node} timed out\nwarning: old\n`)
+  // one that ends by itself with something on stdout has said why there
+  assert.equal(await says("console.log('CONFLICT'); process.exitCode = 1", {}), '')
 })
 
 // with a git before 2.45, which does not know GIT_NO_LAZY_FETCH, and one from 2.55 on, whose grep in a commit fetches what is

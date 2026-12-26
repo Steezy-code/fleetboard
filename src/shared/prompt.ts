@@ -33,7 +33,8 @@ export interface Prompt {
  */
 export type PromptAnswer = ({ option: string } | { yes: boolean } | { enter: true }) & { seen?: string }
 
-export type AnswerResult = { ok: true } | { ok: false; reason: 'gone' | 'changed' | 'not-live' | 'redefined' }
+/** `silent`: the question last answered there is still on its screen, so another answer could be for what it asks next */
+export type AnswerResult = { ok: true } | { ok: false; reason: 'gone' | 'changed' | 'not-live' | 'redefined' | 'silent' }
 
 /** What an answer was, in a few words — for the Inbox, a toast, and the journal. */
 export const describeAnswer = (a: PromptAnswer): string =>

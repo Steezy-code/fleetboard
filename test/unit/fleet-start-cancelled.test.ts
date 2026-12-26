@@ -107,6 +107,15 @@ test('one dismissed while the board makes its tile is not started at all, and th
   free()
 })
 
+test('a worker that is to own more files than are compared is not started, and its Lead is told what to do', async () => {
+  const m = await lead()
+  const owning = (n: number) => call(m.id, 'fleet_spawn_worker', { task: 'write it', owns: [...Array.from({ length: n }, (_, i) => `src/${i}.ts`), ' '], done_when: 'done' })
+  const r = await owning(51)
+  assert.deepEqual([r.isError, r.text], [true, 'No worker was started: owns names 51 files or folders, and 50 is the most for one worker. Name the folders they are in, or split the task.'])
+  assert.deepEqual(spawned, [m.id])
+  assert.match((await owning(50)).text, /^Ada started/)
+})
+
 test('the task of a worker that could not start is free again too', async () => {
   const m = await lead()
   await call(m.id, 'fleet_plan', { tasks: ['write it'] })

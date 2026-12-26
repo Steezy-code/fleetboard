@@ -363,9 +363,9 @@ test('each gate resolves the branch to a commit once, and checks and merges that
 test('what a merge would touch is read once, and read the way the exclusions are matched', () => {
   const body = bodyOf(fleetSrc(), 'async function wouldTouch(')
   assert.match(body, /'--name-only', '-z', '--no-renames'/, 'a quoted name matches no exclusion, and a move touches the file it left')
-  assert.match(body, /HEAD\.\.\.\$\{commit\}/, 'the diff is what the merge would bring in')
-  // --no-renames belongs to this read alone; the other --name-only calls answer different questions
-  const readers = fleetSrc().match(/'--no-renames'/g) ?? []
+  assert.match(body, /'merge-base', '--all', 'HEAD', commit\]/, 'the diff is what the merge would bring in, whichever commit the two are measured from')
+  // --no-renames belongs to this read alone, but for a status; the other --name-only calls answer different questions
+  const readers = fleetSrc().match(/(?<!'status', '--porcelain', '-z', )'--no-renames'/g) ?? []
   assert.equal(readers.length, 1, 'one reader, so a flag fixed at one gate cannot be missing at the other')
 })
 
@@ -391,6 +391,10 @@ test('fleet_merge checks the exclusions before it attempts the merge', () => {
 
 test('the Lead is asked how long each task should take, in the plan it already makes', () => {
   assert.match(leadPrompt(LEAD_MEMBER), /fleet_plan \(.*estimates.*minutes/)
+})
+
+test('the Lead is asked which files each task will own, in the plan', () => {
+  assert.match(leadPrompt(LEAD_MEMBER), /fleet_plan \(.*in owns the files or folders/)
 })
 
 test('a worker is asked for one line per real choice, and to leave the list out when there were none', async () => {

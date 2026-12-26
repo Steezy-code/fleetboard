@@ -44,6 +44,12 @@ test('the Mission map and the orchestrator’s rows say it too', () => {
   Object.assign(useApp.getInitialState(), board)
   const map = renderToStaticMarkup(createElement(MissionMapPanel, {}))
   assert.deepEqual([...map.matchAll(/mm-row-status">([^<]*)</g)].map((m) => m[1]), ['pausing…', 'paused', 'paused', 'exited'])
+  // and counts them apart from the idle ones, which wait for a word
+  const said = (html: string, what: RegExp) => [...html.matchAll(what)].map((m) => `${m[1]} ${m[2]}`)
+  assert.deepEqual(said(map, /class="grow">([^<]*)<\/span><span class="mm-stat-n">(\d+)/g).slice(0, 5), ['Working 0', 'Needs you 0', 'Idle 0', 'Paused 3', 'Done 1'])
+  assert.deepEqual(said(map, /<\/span>([^<]*)<span class="mm-chip-n">(\d+)/g), ['Working 0', 'Needs you 0', 'Idle 0', 'Paused 3', 'Done 1'])
+  const only = renderToStaticMarkup(createElement(MissionMapPanel, { filter: 'paused' }))
+  assert.deepEqual([...only.matchAll(/mm-row-status">([^<]*)</g)].map((m) => m[1]), ['pausing…', 'paused', 'paused'])
   const rows = renderToStaticMarkup(createElement(OrchestratorView, { scope: 'all' }))
   assert.deepEqual([...rows.matchAll(/class="status-dot"><\/span>([^<]*)</g)].map((m) => m[1]), ['pausing…', 'paused', 'paused', 'exited'])
   for (const html of [map, rows]) assert.doesNotMatch(html, /aria-live|role="status"/)

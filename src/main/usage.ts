@@ -122,7 +122,14 @@ const zoneNow = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const ZONE = zoneNow()
 
 let cache = new Map<string, FileEntry>()
-/** the logs of a cache file that was thrown away, in its order; nothing else of that file is used */
+/**
+ * The places of logs that are not in the cache, or were not for a while: those of a cache file that was thrown away
+ * (nothing else of it is used), and those that a scan did not find, as where a folder could not be listed or its drive was
+ * away. All come back at once, in folder order, and a fork would have its original's history from then on.
+ *
+ * ponytail: not in the cache file. If one is written while such a folder is away, and the app is started again after that,
+ * the places are lost.
+ */
 let order: string[] = []
 let cacheLoaded = false
 let cacheDirty = false
@@ -573,9 +580,9 @@ async function scan(force = false) {
       for (const f of out) files.push({ agent: r.agent, file: f })
     }
     const live = new Set(files.map((f) => f.file))
-    // eslint-disable-next-line unicorn/no-useless-spread -- a copy, because the loop deletes as it goes
-    for (const k of [...cache.keys()]) if (!live.has(k)) (cache.delete(k), touched())
-    order = order.filter((k) => live.has(k))
+    const before = [...cache.keys()]
+    if (before.some((k) => !live.has(k))) order = [...new Set([...order, ...before])]
+    for (const k of before) if (!live.has(k)) (cache.delete(k), touched())
 
     const todo: { agent: UsageAgent; file: string; mtime: number; size: number }[] = []
     for (const f of files) {
@@ -610,7 +617,7 @@ async function scan(force = false) {
     }
     if (todo.length) {
       if (order.length) {
-        // the logs of the old file first, then the others as they were found
+        // those that have a place first, then the others as they were found
         const found = cache
         cache = new Map([...order, ...found.keys()].flatMap((k) => (found.has(k) ? [[k, found.get(k)!]] : [])))
         generation++
@@ -979,8 +986,11 @@ export const projectSlug = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-')
  * Claude Code only: it files its logs per cwd, so the attribution is exact. Codex and Gemini
  * partition by date with no cwd in the path, so there is nothing here to key on and those members
  * get null rather than a number built from somebody else's session.
+ *
+ * With `since` or `until` (ms, both included), only what was logged between them: a folder with a log
+ * and nothing in that time spent zero, which is not the null of a folder with no log.
  */
-export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null>> {
+export async function spentIn(cwds: string[], { since = -Infinity, until = Infinity }: { since?: number; until?: number } = {}): Promise<Record<string, Tot | null>> {
   await scan(false)
   // The folder Claude Code filed each log under: the first one below its projects root. Not the log's
   // own folder, which for a subagent's log is <session>/subagents, a third of what a member spends.
@@ -995,6 +1005,9 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
     const folder = file.slice(root.length).split(path.sep)[0]!
     byFolder.set(folder, [...(byFolder.get(folder) ?? []), f])
   }
+  // ponytail: of a message over 35 days old only the day is known (see fold), so the days that the window begins and ends
+  // in count whole. It takes a Ready card that waited that long for its merge. Finer needs the time kept with each sum.
+  const dayIn = (day: string) => (since === -Infinity || day >= dayKey(since)) && (until === Infinity || day <= dayKey(until))
   const out: Record<string, Tot | null> = {}
   for (const cwd of cwds) {
     const files = byFolder.get(folderFor(cwd, [...byFolder.keys()]) ?? '') ?? []
@@ -1002,8 +1015,15 @@ export async function spentIn(cwds: string[]): Promise<Record<string, Tot | null
     const first = firstOf(files)
     let tot: Tot | null = null
     for (const f of files) {
-      for (const models of Object.values(f.daily ?? {})) for (const n of Object.values(models)) addCounts((tot ??= zero()), n)
-      for (const e of f.events) if (first('claude', e)) add((tot ??= zero()), e)
+      for (const [day, models] of Object.entries(f.daily ?? {})) {
+        tot ??= zero()
+        if (dayIn(day)) for (const n of Object.values(models)) addCounts(tot, n)
+      }
+      for (const e of f.events) {
+        if (!first('claude', e)) continue
+        tot ??= zero()
+        if (e[0] >= since && e[0] <= until) add(tot, e)
+      }
     }
     out[cwd] = tot
   }

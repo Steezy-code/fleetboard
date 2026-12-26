@@ -2,9 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
+import { numstat } from '@shared/live'
+import { RISKS_PARTIAL } from '@shared/mergeReview'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, comesIn, containedIn, createWorktree, foretold, ignoredInTheWay, inConflict, intoBranch, linkInTheWay, notMerged, openDraft, readyRisks, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldOverwrite, wouldTouch } from './fleet'
+import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
 import { allowedPath, outsideMessage, realPath, within } from './roots'
@@ -142,52 +145,79 @@ async function seen(dir: string, branch: string, head: string) {
 export async function previewSolo(projectPath: string, projectId: string, cwd: string): Promise<SoloPreview> {
   const { dir, branch } = await soloOf(projectId, cwd)
   const [head = '', ...parents] = (await git(dir, ['log', '-1', '--format=%H %P', `refs/heads/${branch}`])).stdout.trim().split(' ')
-  const mine = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
-  const [into, log, diff, push] = await Promise.all([
+  const at = await git(projectPath, ['rev-parse', 'HEAD'])
+  const mine = at.stdout.trim()
+  const brings = comesIn(projectPath, mine, head)
+  /** what is worth a look in the diff below. Where the two have no commit in common, there is nothing to merge */
+  const look = async () => {
+    const range = await brings
+    if (!(await git(projectPath, ['merge-base', mine, head])).ok) return { risks: [], risksUnread: [RISKS_PARTIAL] }
+    const lines = await git(projectPath, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', range])
+    const [from, to] = range.split('..') as [string, string]
+    return readyRisks(projectPath, from, head, numstat(lines.stdout), to)
+  }
+  const [into, log, diff, found, push] = await Promise.all([
     git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD']),
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
-    shownDiff(projectPath, `${mine}...${head}`),
+    brings.then((range) => shownDiff(projectPath, range)),
+    look(),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
     beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])
-  return { branch, head, parents, into: into.stdout.trim(), commits: log.stdout.split('\n').filter(Boolean), diff, ...push }
+  return { branch, head, parents, into: into.stdout.trim(), onto: at.ok ? mine : '', commits: log.stdout.split('\n').filter(Boolean), diff, ...found, ...push }
 }
 
-/** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). */
-export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string): Promise<{ into: string }> {
+/** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). `board`: the project's folder as the board names it. */
+export async function mergeSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, onto: string, board = projectPath): Promise<{ into: string }> {
   const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
   const stray = await strayFolder(projectPath)
   if (stray) throw new Error(`Not merged: ${stray}`)
-  const into = await intoBranch(projectPath, shown)
+  const into = await intoBranch(projectPath, shown, onto)
   const busy = await unfinishedOperation(projectPath)
   if (busy) throw new Error(`Your checkout is in the middle of ${busy}. Finish or abort it, then merge again.`)
   const d = await wouldTouch(projectPath, head)
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
-  const link = await linkInTheWay(projectPath, d.files)
+  const link = await linkInTheWay(projectPath, d.files, d.tree || head)
   if (link) throw new Error(`Not merged: ${link}`)
-  const local = await ignoredInTheWay(projectPath, d.files)
-  if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
+  const sub = await submoduleInTheWay(projectPath, d.files, d.tree || head)
+  if (sub) throw new Error(`Not merged: ${sub}`)
+  const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
+  if (local.length) throw new Error(`Not merged: ${wouldOverwrite(local)} merge again.`)
+  const ends = await foretold(projectPath, head, d)
+  if (ends.error) throw new Error(`The changes could not be checked before merging: ${ends.error.slice(0, 300)}`)
+  if (ends.conflicts) throw new Error(`Not merged: ${inConflict(ends.conflicts)} Have the agent merge ${into} into its branch and settle that there, then look again.`)
+  const here = ends.here ?? (await uncommitted(projectPath, { ...d, tree: ends.tree }))
+  if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
+  // again: the merge drivers can have taken their time, and all of this was looked at for that commit
+  await intoBranch(projectPath, shown, onto)
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
-  if (!r.ok) throw new Error(await notMerged(projectPath, r.err))
+  if (!r.ok) throw new Error(await notMerged(projectPath, r.err, ends.tree))
+  await logMerge(projectPath, branch, into, head, onto, board)
   return { into }
 }
 
-/** Undo a merge that failed, and what to tell the user. */
-export async function notMerged(projectPath: string, err: string): Promise<string> {
-  // undo only a merge this started (a conflict); one git refused to start left nothing to undo
-  if (await unfinishedOperation(projectPath)) {
-    const undo = await git(projectPath, ['merge', '--abort'])
-    if (!undo.ok) return `Not merged, and your checkout is still in the middle of the merge, which could not be undone (${undo.err}). Run "git merge --abort" there yourself. The merge failed with: ${err}`
-  }
-  return `Not merged, and your checkout is as it was: ${err}`
+/** The merge's line in the Night log, of the same kind as a team's (fleet.ts mergeReady). None when the work was in already: that makes no commit. */
+async function logMerge(projectPath: string, branch: string, into: string, head: string, before: string, board: string) {
+  const commit = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
+  if (!commit || commit === before) return
+  const title = (await git(projectPath, ['log', '-1', '--format=%s', head])).stdout.trim().slice(0, 200)
+  const d = await git(projectPath, ['diff', '--numstat', '--ignore-submodules=none', before, commit])
+  const files = d.ok ? numstat(d.stdout) : null
+  journal({
+    kind: 'fleet.merge',
+    text: `the branch ${branch} was merged into ${into}`,
+    // what reads the log compares this with the board's own path, which can have other slashes than ours
+    project: board,
+    detail: { branch, into, commit, title, files: files?.length, added: files?.reduce((n, f) => n + f.add, 0), removed: files?.reduce((n, f) => n + f.del, 0) }
+  })
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */
-export async function prSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, title: string, body: string, say: (message: string) => void): Promise<{ url: string }> {
+export async function prSolo(projectPath: string, projectId: string, cwd: string, on: string, head: string, shown: string, onto: string, title: string, body: string, say: (message: string) => void): Promise<{ url: string }> {
   const { dir, branch } = await soloOf(projectId, cwd, on)
   await seen(dir, branch, head)
-  const into = await intoBranch(projectPath, shown)
+  const into = await intoBranch(projectPath, shown, onto)
   const held = await uploadLfs(dir, head, say)
   if (held) throw new Error(held)
   const r = await openDraft(dir, head, branch, into, title, body)
@@ -205,8 +235,8 @@ export function register({ ipc, ptys, emit }: MainContext) {
   ipc.handle('solo:create', (_e, projectPath: string, projectId: string, name: string) => createSolo(folder(projectPath, 'solo:create'), projectId, name))
   ipc.handle('solo:sweep', (_e, projectPath: string, projectId: string, inUse: string[]) => sweepSolo(folder(projectPath, 'solo:sweep'), projectId, () => [...inUse, ...ptys.folders()]))
   ipc.handle('solo:preview', (_e, projectPath: string, projectId: string, cwd: string) => previewSolo(folder(projectPath, 'solo:preview'), projectId, folder(cwd, 'solo:preview')))
-  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), branch, head, into))
-  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), branch, head, into, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
+  ipc.handle('solo:merge', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string) => mergeSolo(folder(projectPath, 'solo:merge'), projectId, folder(cwd, 'solo:merge'), branch, head, into, onto, projectPath))
+  ipc.handle('solo:pr', (_e, projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string, title: string, body: string) => prSolo(folder(projectPath, 'solo:pr'), projectId, folder(cwd, 'solo:pr'), branch, head, into, onto, title, body, (message) => emit('fleet:trouble', { projectId, message, tone: 'info' })))
   ipc.handle('solo:remove', async (_e, projectPath: string, projectId: string, cwd: string) => {
     const project = folder(projectPath, 'solo:remove')
     const { dir } = await soloOf(projectId, folder(cwd, 'solo:remove'))

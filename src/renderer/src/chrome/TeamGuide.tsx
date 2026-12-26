@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { useApp } from '../state/store'
+import { useApp, useWs } from '../state/store'
 import { useInbox } from '../fleet/inboxModel'
 import { useFleet } from '../engine/fleet'
 import { draftInBar, useToTeam } from '../voice/bar'
+import { isEmpty } from './EmptyBoard'
 
 /** An optional, persistent guide follows the actual team, rather than a tour of every feature. */
 export function TeamGuide() {
@@ -11,7 +12,9 @@ export function TeamGuide() {
   const focused = useApp((s) => s.focusedNode)
   const [expanded, setExpanded] = useState(true)
   const team = useToTeam()
-  if (dismissed || focused) return null
+  const empty = useWs(isEmpty)
+  // an empty board offers first goals itself, and a notice of Oracle's beside the guide would cover them
+  if (dismissed || focused || empty) return null
   const active = Object.values(fleet?.members ?? {}).some((m) => m.role === 'lead' && m.status !== 'closed')
   const ready = !!fleet?.ready
   // one agent on its own needs no guide to teams

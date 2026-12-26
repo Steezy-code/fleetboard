@@ -46,6 +46,8 @@ test('answering a permission prompt from the phone page', async () => {
   await app.waitStatus(id, 'idle')
   await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'please deploy'), id)
   await app.waitStatus(id, 'needs-you')
+  // (the hook that sets it comes before the dialog is drawn)
+  await app.waitFor(() => app.invoke('pty:prompt', id), { label: 'the dialog on screen' })
 
   const st = await app.invoke('remote:enable', 'local')
   assert.equal(st.running, true, st.error)
@@ -62,6 +64,8 @@ test('answering a permission prompt from the phone page', async () => {
   const label = await app.waitFor(() => page.eval<string>(`[...document.querySelectorAll('.card button')].map(b => b.textContent).join('|')`), { label: 'phone page cards' })
   assert.match(label, /Allow once/)
   assert.match(await page.eval<string>(`document.querySelector('.card pre')?.textContent ?? ''`), /npm run deploy/)
+  // in its first moment a card takes no tap
+  await new Promise((r) => setTimeout(r, 700))
   await page.eval(`[...document.querySelectorAll('.card button')].find(b => b.textContent === 'Allow once').click()`)
   await app.waitFor(() => app.fakeLog((e) => e.event === 'dialog-answer').length > 0, { label: 'answered from the phone' })
   assert.equal(app.fakeLog((e) => e.event === 'dialog-answer')[0].choice, 0)

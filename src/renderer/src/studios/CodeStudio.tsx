@@ -23,7 +23,7 @@ interface Doc {
 const toast = (t: string, tone?: 'info' | 'warn' | 'error' | 'ok') => useApp.getState().toast(t, tone)
 
 /** Code studio: project file tree, highlighted editor with Save, Insert (pin the file on the board). */
-export default function CodeStudio(props: { path?: string }) {
+export default function CodeStudio(props: { path?: string; line?: number }) {
   const project = useApp((s) => s.project)
   const root = project?.path ?? ''
   const [tree, setTree] = useState<TreeEntry[] | null>(null)
@@ -379,7 +379,7 @@ export default function CodeStudio(props: { path?: string }) {
                 </div>
               )
             ) : (
-              <CodeEditor key={doc.path} value={doc.text ?? ''} language={lang} onChange={(v) => setDoc((d) => (d ? { ...d, text: v } : d))} onSave={save} />
+              <CodeEditor key={doc.path} line={doc.path === props.path ? props.line : undefined} value={doc.text ?? ''} language={lang} onChange={(v) => setDoc((d) => (d ? { ...d, text: v } : d))} onSave={save} />
             )}
           </div>
         </section>

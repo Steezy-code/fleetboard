@@ -3,6 +3,7 @@ import * as pty from 'node-pty'
 import type { WebContents } from 'electron'
 import type { ConsoleStatus, PtyInfo, PtySpawnRequest, Settings } from '@shared/types'
 import type { Doubt, Freeze } from '@shared/stop'
+import { pasteText } from '@shared/ansi'
 import { agentById, tuneArgs } from '@shared/agents'
 import { loginEnv, shellPath, which } from './env'
 import { findCodexSession, newSessionId, sessionState, validSessionId } from './sessions'
@@ -10,7 +11,7 @@ import { claudeHookArgs, hookEnv } from './hooks'
 import { profileEnv } from './profiles'
 import { fleetLaunch, isTeamConsole } from './fleet'
 import { TermScreen, type ScreenView } from './screen'
-import { StatusTracker, TERMINAL_REPLY, answerKeys, detectPrompt, antigravityInputReady, freebuffInputReady, type Prompt } from './status'
+import { ANSWERED_MS, StatusTracker, TERMINAL_REPLY, answerKeys, detectPrompt, antigravityInputReady, freebuffInputReady, type Prompt } from './status'
 import { activityOf } from './activity'
 import type { AnswerResult, PromptAnswer } from '@shared/prompt'
 import { approvalFor, commandOf, seenOf } from '@shared/approvals'
@@ -61,6 +62,8 @@ interface Session {
   doubt?: Doubt
   /** asked to end (kill), and perhaps waiting for its turn; false once that is known to have failed, until a tile shows it again (buffer) */
   ending?: boolean
+  /** it had ended before it was asked to, and node-pty had yet to tell (Windows, programEnded) */
+  endedFirst?: boolean
   /** its processes, and which of them are frozen */
   tree: Tree
 }
@@ -149,13 +152,11 @@ const END_APART_MS = 500
 /** Windows: how long after its turn to be ended a console must still be there for the user to hear of it (notEnded, outlived). */
 const STILL_RUNS_MS = 2000
 
-type ExitListener = (id: string, code: number | undefined, appClosing: boolean) => void
+/** `closed`: it was ended from here (kill), by the user or by the app, so its exit code says nothing about how it went */
+type ExitListener = (id: string, code: number | undefined, appClosing: boolean, closed: boolean) => void
 type SpawnListener = (req: PtySpawnRequest) => void
 /** One start in flight. `cancelled`: closed before it had a process, so it is not to get one (PtyManager.kill). */
 type Starting = { cwd: string; cancelled: boolean; done: Promise<PtyInfo | null> }
-
-/** Text the board types, and only text: a carriage return, Ctrl-C or an escape inside it would act as a key. */
-export const pasteText = (text: string) => text.replace(/\r?\n|\t/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
 
 export class PtyManager {
   private sessions = new Map<string, Session>()
@@ -297,7 +298,7 @@ export class PtyManager {
     // node-pty would escape the quotes of a cmd.exe line in a way cmd does not read; a string goes in as it is
     // ponytail: on Windows a start that fails here still keeps its reader thread (releaseReader): node-pty throws
     // and hands back nothing to release it by. A folder that is gone was caught above; what is left is rare: a
-    // file that is no program, a command line that is too long, a share that does not answer
+    // file that is no program, a share that does not answer
     const proc = pty.spawn(start.file, start.line ?? start.args, {
       name: 'xterm-256color',
       cols: Math.max(20, req.cols | 0),
@@ -376,7 +377,7 @@ export class PtyManager {
       this.emit('pty:status', req.id, 'exited')
       for (const l of this.exitListeners) {
         try {
-          l(req.id, exitCode, this.disposing)
+          l(req.id, exitCode, this.disposing, !!s.ending && !s.endedFirst)
         } catch (e) {
           console.error('exit listener failed', e)
         }
@@ -388,7 +389,7 @@ export class PtyManager {
   }
 
   private info(s: Session): PtyInfo {
-    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, doubt: s.doubt, ending: s.ending }
+    return { id: s.id, pid: s.proc.pid, agentId: s.agentId, status: s.tracker.status, startedAt: s.startedAt, sessionId: s.sessionId, autoApproves: s.autoApproves, typed: s.tracker.lastInput > 0, doubt: s.doubt, ending: s.ending }
   }
 
   write(id: string, data: string) {
@@ -411,6 +412,7 @@ export class PtyManager {
     // Told the size it has, a CLI draws itself anew all the same. The screen has the last one the process was
     // given; node-pty's own is behind while a process starts on Windows.
     if (c === s.screen.cols && r === s.screen.rows) return
+    s.tracker.resized(detectPrompt(s.screen.view()), Date.now())
     try {
       s.proc.resize(c, r)
       s.screen.resize(c, r)
@@ -444,6 +446,7 @@ export class PtyManager {
     // asked once is enough: its number may be free by now, and then another's
     if (s.ending) return
     s.ending = true
+    s.endedFirst = programEnded(s.proc)
     if (IS_WIN) {
       // no hangup to send: end the console's process tree. taskkill /F ends a frozen tree as well, so
       // a paused console needs no thaw first
@@ -641,7 +644,7 @@ export class PtyManager {
     const s = this.sessions.get(id)
     if (!s) return
     await s.screen.flush()
-    if ((detectPrompt(s.screen.view()) || s.tracker.status === 'needs-you') && !(await this.whenNoQuestion(id))) return
+    if (this.asking(s) && !(await this.whenNoQuestion(id))) return
     if (s.agentId === 'freebuff') {
       // Its native keyboard handler ignores Enter after a terminal focus-out report.
       // This reports terminal input focus; it never focuses an OS window.
@@ -649,7 +652,7 @@ export class PtyManager {
       await new Promise((r) => setTimeout(r, 100))
       if (this.sessions.get(id) !== s) return
       await s.screen.flush()
-      if (detectPrompt(s.screen.view()) || s.tracker.status === 'needs-you') return
+      if (this.asking(s)) return
     }
     if (this.sessions.has(id)) this.write(id, '\r')
   }
@@ -657,15 +660,18 @@ export class PtyManager {
   /**
    * A message from the board (a command, the Orchestrator, a loop, a handoff). When the console is
    * asking a question, typing would answer it (Enter picks the highlighted option, often "Yes"), so the
-   * message is held until the question is answered and the console is ready.
+   * message is held until the question is answered and the console is ready. One that cannot be read (cut off
+   * by a small size, not drawn yet) takes a digit just as well: there it waits until that is over.
    */
   send(id: string, text: string, submit = true) {
     const s = this.sessions.get(id)
     if (!s) return
-    if (!detectPrompt(s.screen.view())) return this.paste(id, text, submit)
-    this.emit('pty:held', id)
-    if (submit) void this.deliver(id, text)
-    else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, false) })
+    if (!this.asking(s)) return this.paste(id, text, submit)
+    const drawn = !!detectPrompt(s.screen.view())
+    // (right after an answer there may be none, and nothing for the user to answer)
+    if (drawn || s.tracker.status === 'needs-you') this.emit('pty:held', id)
+    if (drawn && submit) void this.deliver(id, text)
+    else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, submit) })
   }
 
   /**
@@ -675,19 +681,27 @@ export class PtyManager {
    */
   async say(id: string, text: string): Promise<boolean> {
     const s = this.sessions.get(id)
-    if (!s || s.tracker.paused || detectPrompt(s.screen.view())) return false
+    if (!s || s.tracker.paused || this.asking(s)) return false
     if (s.tracker.status === 'starting') return this.deliver(id, text, 20_000)
     if (s.tracker.status !== 'idle' && s.tracker.status !== 'working') return false
     this.typeAndSubmit(id, text)
     return true
   }
 
+  /** It asks something, or may be about to: right after an answer the next question can take the text that is typed. */
+  private asking(s: Session): boolean {
+    return !!detectPrompt(s.screen.view()) || s.tracker.status === 'needs-you' || s.tracker.justAnswered(Date.now())
+  }
+
   private async whenNoQuestion(id: string, timeoutMs = 30 * 60_000): Promise<boolean> {
     const until = Date.now() + timeoutMs
+    let paused = -Infinity
     while (Date.now() < until) {
       const s = this.sessions.get(id)
       if (!s) return false
-      if (!detectPrompt(s.screen.view()) && s.tracker.status !== 'needs-you') return true
+      // (when it goes on it may have an answer to read first, and the next question to draw)
+      if (s.tracker.paused) paused = Date.now()
+      else if (Date.now() - paused > ANSWERED_MS && !this.asking(s)) return true
       await new Promise((r) => setTimeout(r, 300))
     }
     return false
@@ -797,7 +811,12 @@ export class PtyManager {
     const s = this.sessions.get(id)
     if (!s) return { ok: false, reason: 'not-live' }
     await s.screen.flush()
-    const prompt = detectPrompt(s.screen.view())
+    const drawn = detectPrompt(s.screen.view())
+    // answered a moment ago, on the phone perhaps: a second answer would be for the question that comes next
+    const prompt = drawn && s.tracker.wasAnswered(drawn, Date.now()) ? null : drawn
+    s.tracker.look(drawn, Date.now())
+    // (a team rule's yes waits until the question has been seen to go, however long that is and whatever its CLI reports)
+    if (prompt && s.tracker.silent(command === undefined ? Date.now() : undefined)) return { ok: false, reason: 'silent' }
     if (command !== undefined && commandOf(prompt) !== command) return { ok: false, reason: prompt ? 'changed' : 'gone' }
     if (answer.seen !== undefined) {
       // given on a card: the screen must still make that card, and the option must be one it offered
@@ -812,9 +831,20 @@ export class PtyManager {
     for (const [i, k] of keys.entries()) {
       if (i) await new Promise((r) => setTimeout(r, KEY_GAP_MS))
       if (!this.sessions.has(id)) return { ok: false, reason: 'not-live' }
+      // from the last key on: a selection that moves is no reaction to the Enter behind it
+      s.tracker.answered(prompt!, Date.now())
       this.write(id, k)
     }
+    // said here and not by the window: another question right behind this one is a change of status then
+    this.evaluate(s)
     return { ok: true }
+  }
+
+  /** Whether a team rule's yes would be refused there, since no reaction to the last answer has been seen. */
+  silent(id: string): boolean {
+    const s = this.sessions.get(id)
+    s?.tracker.look(detectPrompt(s.screen.view()), Date.now())
+    return !!s?.tracker.silent()
   }
 
   /** The visible screen and the prompt on it, if the CLI is asking something. */

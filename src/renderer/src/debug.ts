@@ -9,6 +9,7 @@ import { spawnConsoles, sendToConsole, consoleTail, resolveTargets, killConsoles
 import { synthesize, ttsReady, warmUpTts } from './voice/tts'
 import { useVoice } from './voice/thread'
 import { transcribe, warmUpStt, sttReady } from './voice/stt'
+import { noteListening, runCommand } from './voice/planner'
 import { markdownToHtmlDocument } from './workbench/pdf'
 import { renderMarkdown, sanitizeHtml } from './workbench/markdown'
 import { renderMarkdown as renderDocMarkdown } from './studios/docs/render'
@@ -22,6 +23,7 @@ import { useCi, applyCiStatus, ciItems, fixCi } from './workbench/ciStore'
 import { useFeedback, applyFeedback, routeFeedback } from './workbench/prFeedback'
 import { boardContext } from './voice/helm/context'
 import { askHelm, coerceResult } from './voice/helm/helm'
+import { look } from './voice/helm/notice'
 import { figureItems, figureToExcalidraw, figureToPngBase64, figureToSvg } from './studios/diagrams/export'
 import { NODE_DEFS } from './nodes/registry'
 import { PANELS, DRAWERS } from './panels/registry'
@@ -36,7 +38,8 @@ if ((window as any).fb?.devtools === true) {
     sendToConsole,
     consoleTail,
     resolveTargets,
-    voice: { synthesize, ttsReady, warmUpTts, transcribe, warmUpStt, sttReady, useVoice },
+    // say: as if these words had just been spoken
+    voice: { synthesize, ttsReady, warmUpTts, transcribe, warmUpStt, sttReady, useVoice, say: (text: string) => (noteListening(), runCommand(text, 'voice')) },
     markdown: { renderMarkdown, sanitizeHtml, renderDocMarkdown },
     handoff,
     sendGoal,
@@ -56,7 +59,8 @@ if ((window as any).fb?.devtools === true) {
     PANELS,
     DRAWERS,
     ci: { useCi, applyCiStatus, ciItems, fixCi, useFeedback, applyFeedback, routeFeedback },
-    helm: { boardContext, askHelm, coerceResult },
+    // look: what Oracle does every half minute to see whether there is something to point out
+    helm: { boardContext, askHelm, coerceResult, look },
     exportHelpers: { markdownToHtmlDocument, figureItems, figureToSvg, figureToPngBase64, figureToExcalidraw }
   }
 }

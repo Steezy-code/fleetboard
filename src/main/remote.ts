@@ -1,11 +1,10 @@
-import { verificationOf } from '@shared/mergeReview'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import type { MainContext } from './context'
 import { describeAnswer, type AnswerResult, type PromptAnswer } from '@shared/prompt'
 import { approvalFor, ASK_COPY } from '@shared/approvals'
-import { closeOnly } from '@shared/mergeReview'
+import { closeOnly, notLookedAt, shownName, verificationOf } from '@shared/mergeReview'
 import { qrSvg } from '@shared/qr'
 import { pauseNotes } from '@shared/stop'
 import { dirs, readJson, writeJsonAtomic } from './paths'
@@ -224,7 +223,7 @@ export function remoteState() {
     .filter((c) => c.status === 'needs-you')
     .map((c) => {
       const a = approvalFor(ctx.ptys.screen(c.id)?.prompt ?? null)
-      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id)) : null
+      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id), ctx.ptys.silent(c.id)) : null
       return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, why: why ? ASK_COPY[why] : undefined, options: a?.options ?? [] }
     })
   const fleet = p ? fleetState(p.id) : undefined
@@ -235,7 +234,7 @@ export function remoteState() {
     consoles,
     approvals,
     asks: (fleet?.asks ?? []).filter((a) => !a.answer).map((a) => ({ id: a.id, from: memberName(a.from), question: a.question, options: a.options })),
-    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
+    ready: ready ? { lead: memberName(ready.leadId), goal: fleet?.members[ready.leadId]?.task ?? '', summary: ready.summary, verification: verificationOf(ready), verified: ready.verified, evidence: ready.evidence, risks: (ready.risks ?? []).map((r) => ({ ...r, file: shownName(r.file), why: shownName(r.why) })), risksUnread: notLookedAt(ready).map(shownName), branch: ready.branch, commits: ready.commits, files: ready.files.length, closeOnly: closeOnly(ready), prUrl: ready.prUrl, head: ready.head } : null
   }
 }
 

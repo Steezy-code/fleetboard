@@ -127,7 +127,7 @@ function useReadiness(): [AgentDef, Readiness][] {
   }, [agents, signIns])
 }
 
-const STATE_ICON = { ready: Check, signin: CircleAlert, missing: CircleAlert, scanning: RefreshCw } as const
+const STATE_ICON = { ready: Check, signin: CircleAlert, missing: CircleAlert, broken: CircleAlert, scanning: RefreshCw } as const
 
 function AgentReadiness() {
   const rows = useReadiness()
@@ -170,7 +170,8 @@ function AgentReadiness() {
   )
 }
 
-function Hint({ text, command }: { text: string; command: string }) {
+/** A line to run in a terminal, to be copied. */
+export function Hint({ text, command }: { text: string; command: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="ar-hint">

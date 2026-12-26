@@ -2,7 +2,7 @@ import type { FleetMember, FleetReady, FleetState, StartLeadRequest } from './fl
 import type { GitBranch, GitCommit, GitPr, GitRemote, GitResult, GitStatus } from './git'
 import type { Freeze, PauseResult, StopState } from './stop'
 import type { AskReason, RuleBinding } from './approvals'
-import type { SessionContext, SessionSummary, SoloPreview, PushPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, TreeEntry, WriteResult } from './types'
+import type { SessionContext, SessionSummary, SoloPreview, PushPreview, Project, Settings, PtySpawnRequest, PtyInfo, CliRunRequest, AgentAvailability, FileStat, JournalEntry, JournalQuery, TreeEntry, WriteResult } from './types'
 import type { PromptAnswer, AnswerResult, Prompt } from './prompt'
 import type { BoardPreview, SnapshotInfo } from './recovery'
 
@@ -71,7 +71,8 @@ export interface IpcContract {
   'fleet:answer': { args: [askId: string, answer: string]; result: boolean }
   'fleet:checkOff': { args: [projectId: string, off: boolean]; result: boolean }
   'fleet:runCheck': { args: [projectId: string]; result: boolean }
-  'fleet:diff': { args: [projectId: string]; result: string }
+  /** the Ready card's diff: all of it, or one file's */
+  'fleet:diff': { args: [projectId: string, file?: string, commit?: string]; result: string }
   'fleet:mergeReady': { args: [projectId: string, head?: string]; result: { ok: boolean; into?: string; error?: string; commit?: string } }
   'fleet:revertMerge': { args: [projectId: string, commit: string]; result: { ok: boolean; error?: string } }
   /** what the question before fleet:openPr says; `into` is the branch the pull request is for */
@@ -86,14 +87,15 @@ export interface IpcContract {
   'pty:teamRules': { args: [rules: RuleBinding[]]; result: void }
   'pty:say': { args: [id: string, text: string]; result: boolean }
   'pty:askReason': { args: [id: string, command: string]; result: AskReason | null }
+  'journal:read': { args: [query?: JournalQuery]; result: JournalEntry[] }
   /** the Night log's folder, in the file manager; '' or why not */
   'journal:open': { args: []; result: string }
   'solo:create': { args: [projectPath: string, projectId: string, name: string]; result: { cwd: string; branch: string } }
   'solo:sweep': { args: [projectPath: string, projectId: string, inUse: string[]]; result: number }
   'solo:preview': { args: [projectPath: string, projectId: string, cwd: string]; result: SoloPreview }
   /** `branch`, `head` and `into` as the preview had them */
-  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string]; result: { into: string } }
-  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string]; result: { url: string } }
+  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string]; result: { into: string } }
+  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string, title: string, body: string]; result: { url: string } }
   'solo:remove': { args: [projectPath: string, projectId: string, cwd: string]; result: { removed: boolean; left: string } }
   'usage:sessions': { args: [sessionIds: string[]]; result: Record<string, number> }
   'sessions:list': { args: []; result: SessionSummary[] }
@@ -119,7 +121,6 @@ export const UNTYPED_CHANNELS: readonly string[] = [
   'dialog:openFolder',
   'dialog:saveFile',
   'journal:append',
-  'journal:read',
   'knowledge:read',
   'profiles:create',
   'profiles:default',

@@ -2,7 +2,7 @@
 // renderings a charter gets, and the two things the Inbox itself does to a team — a reply typed on a
 // Ready card, and the Merge the charter's exclusions refuse.
 import { ipc } from '../support/renderer-env'
-import { test, beforeEach, describe } from 'node:test'
+import { test, beforeEach, describe, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -41,10 +41,31 @@ beforeEach(() => {
   useFleet.setState({ state: null })
   // the real confirm waits on a dialog nobody is here to answer, and Discard asks for one
   useApp.setState({ project: project as any, statuses: {}, live: {}, toast: () => {}, confirm: async () => false } as any)
-  useInbox.setState({ items: [], front: null, open: false, folded: false, shownAt: 0 })
+  useInbox.setState({ items: [], front: null, open: false, folded: false })
   ipc.handle('usage:spentIn', () => ({}))
   ipc.handle('fleet:userMessage', () => true)
   ipc.handle('fleet:mergeReady', () => ({ ok: true }))
+})
+
+// ---------------------------------------------------------------- how long it waits
+
+test('a question waits since it was asked, not since the first one that its console asked', async () => {
+  const at = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: at })
+  try {
+    const is = async (status: string, minutes: number) => {
+      mock.timers.setTime(at + minutes * 60_000)
+      useApp.setState({ statuses: { a: status }, live: { a: true } } as any)
+      return ((await list())[0]?.since ?? at) - at
+    }
+    assert.equal(await is('needs-you', 0), 0)
+    assert.equal(await is('needs-you', 8), 0, 'the same one goes on waiting')
+    await is('working', 9)
+    assert.equal(await is('needs-you', 10), 10 * 60_000)
+    // (one right behind the other, with nothing in between: bare-answers.test.ts)
+  } finally {
+    mock.timers.reset()
+  }
 })
 
 // ---------------------------------------------------------------- the item
@@ -251,13 +272,18 @@ describe('the Ready card', () => {
 
   test('a character in a file name that is not seen, or turns the text around, is written out on the card', async () => {
     const { Body } = await import('@/fleet/InboxTray')
+    const { FleetDiffPanel } = await import('@/fleet/Inbox')
     const path = '.github/\u202egnp.\u200bяй\u2028.yml'
-    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }] } })
+    const risks = [{ flag: 'ci-config-changed', file: '.github/workflows/ci.yml', why: `moves a workflow to ${path}, where CI does not run it` }, { flag: 'large-deletion', file: path, why: 'removes 201 lines and adds 0' }]
+    fleet({ members: { [lead.id]: lead }, ready: { ...ready, files: [path], stat: [{ path, add: 1, del: 0 }], risks } })
     const item = await readyItem()
     assert.equal(item.kind === 'ready' && item.review?.flags[0]?.path, path, 'only the card writes it in another way')
     const html = renderToStaticMarkup(createElement(Body, { item }))
-    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 2, 'among what is worth a look, and among the changes')
+    assert.equal(html.split('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml').length - 1, 5, 'among what is worth a look, where a file went, on its own row and in what that says when pointed at, and among the changes')
     assert.doesNotMatch(html, /[\u202e\u200b\u2028]/)
+    const opened = renderToStaticMarkup(createElement(FleetDiffPanel, { file: path }))
+    assert.ok(opened.includes('.github/\\u{202e}gnp.\\u{200b}яй\\u{2028}.yml'), 'and over the changes that its row opens')
+    assert.doesNotMatch(opened, /[\u202e\u200b\u2028]/)
   })
 
   test('a blocked card with nothing to merge still has exactly one primary answer', async () => {

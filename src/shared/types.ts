@@ -1,3 +1,4 @@
+import type { Risk } from './mergeReview'
 import { DEFAULT_THEME } from './themes'
 
 // Data model shared by the main process and the renderer.
@@ -215,6 +216,8 @@ export interface AgentAvailability {
   path: string | null
   /** what its --version printed; null when it did not say. Absent for a CLI that is not installed */
   version?: string | null
+  /** why its --version failed, in a few words. Absent as well for one that was only too slow to answer: that one may run */
+  problem?: string
 }
 
 export interface PtySpawnRequest {
@@ -258,9 +261,14 @@ export interface SoloPreview extends PushPreview {
   parents: string[]
   /** the branch the user's checkout is on; '' when it is on none */
   into: string
+  /** and the commit it is at: what is shown is what the merge makes of that one. '' where the branch has none yet */
+  onto: string
   /** subjects, newest first */
   commits: string[]
   diff: string
+  /** what in it deserves a second look, and what of it nobody looked at (mergeReview.riskFlags, notRead) */
+  risks: Risk[]
+  risksUnread: string[]
   /** why git could not say what a push would take along: it can be merged then, but not pushed */
   unread?: string
 }
@@ -296,6 +304,8 @@ export interface PtyInfo {
   sessionId?: string
   /** started with its auto-approval flag, which it keeps whatever the setting says later */
   autoApproves: boolean
+  /** something was typed, pasted or dropped in it, by the user or by the app */
+  typed: boolean
   /** paused, but still on its way, only in part or not for sure */
   doubt?: import('./stop').Doubt
   /** closed, and still running until its turn to be ended comes; false: it could not be ended. No tile shows it any more */
@@ -326,6 +336,8 @@ export interface Settings {
   showMinimap: boolean
   /** Helm: the command bar reads the whole board and suggests the best route (playbook, team, message, actions) */
   helm: boolean
+  /** Oracle points things out without being asked (voice/helm/notice.ts) */
+  oracleSpeaksFirst: boolean
   names: string[]
   customAgents: AgentDef[]
   /** app theme id (src/shared/themes.ts) */
@@ -349,6 +361,7 @@ export const DEFAULT_SETTINGS: Settings = {
   navigation: 'cad',
   showMinimap: true,
   helm: true,
+  oracleSpeaksFirst: true,
   names: [
     'Maya', 'Rafa', 'Iris', 'Zoe', 'Leo', 'Nova', 'Kai', 'Otto', 'Ada', 'Bex', 'Cy', 'Pip', 'Dax', 'Ren', 'Juno',
     'Milo', 'Ivy', 'Eli', 'Sol', 'Tess', 'Finn', 'Lux', 'Wren', 'Ash'
@@ -413,6 +426,33 @@ export interface TreeEntry {
   path: string
   dir: boolean
   children?: TreeEntry[]
+}
+
+/** The most of a project's path that a Night log entry keeps: what looks for a project cuts its path the same way. */
+// ponytail: two projects whose paths share their first 200 characters count as one
+export const MAX_PROJECT = 200
+
+/** The kind of the entry that stands in what was read, not in the log, where part of a day is missing: from its time back. */
+export const LOG_CUT = 'journal.cut'
+
+/** One line of the Night log (main/journal.ts). */
+export interface JournalEntry {
+  at: number
+  /** area.event, e.g. loop.fire, prompt.answer, guard.ceiling */
+  kind: string
+  /** one line, for a person reading the night back */
+  text: string
+  project?: string
+  detail?: Record<string, unknown>
+}
+
+/** journal:read: how far back, how many at most, and only entries of one kind, or of several with that many of each */
+export interface JournalQuery {
+  days?: number
+  limit?: number
+  kind?: string | readonly string[]
+  /** fail when a day is there and cannot be read, rather than leave it out */
+  strict?: boolean
 }
 
 /** fs:stat */

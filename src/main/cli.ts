@@ -15,7 +15,7 @@ import { allowedPath, outsideMessage } from './roots'
 // handoff summaries and loop goal checks, on the subscription the CLI is already logged into.
 
 const runs = new Map<string, ChildProcess>()
-/** Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN); stay well under it. */
+/** Linux refuses a single argument over 128 KiB (MAX_ARG_STRLEN); stay well under it. Windows takes less: see launch(). */
 export const MAX_ARG_PROMPT = 100_000
 /**
  * The most of one run's output to hold. A reply is a plan, a document or a verdict — kilobytes. A
@@ -50,6 +50,11 @@ export function register(ctx: MainContext) {
     if (!bin) throw new Error(`${agent.name} (${agent.bin}) is not on your PATH`)
 
     let args: string[]
+    const tooLong = () => {
+      const msg = `[This prompt is ${Math.round(req.prompt.length / 1000)} KB, too long to pass to ${agent.name} on its command line. Use Claude Code for it, or include less.]`
+      ctx.emit('cli:chunk', req.runId, msg)
+      return { code: 1, text: msg }
+    }
     const isClaude = agent.id === 'claude'
     const isAntigravity = agent.id === 'antigravity'
     const profileId = isAntigravity ? 'plan-' + crypto.randomUUID() : undefined
@@ -67,11 +72,7 @@ export function register(ctx: MainContext) {
       args = [...agent.headless('').slice(0, -2), '--input-format', 'stream-json']
       if (req.model) args.push('--model', req.model)
     } else {
-      if (req.prompt.length > MAX_ARG_PROMPT) {
-        const msg = `[This prompt is ${Math.round(req.prompt.length / 1000)} KB, too long to pass to ${agent.name} on its command line. Use Claude Code for it, or include less.]`
-        ctx.emit('cli:chunk', req.runId, msg)
-        return { code: 1, text: msg }
-      }
+      if (req.prompt.length > MAX_ARG_PROMPT) return tooLong()
       args = agent.headless(req.prompt)
     }
 
@@ -84,7 +85,7 @@ export function register(ctx: MainContext) {
         child = spawn(l.file, l.args, { cwd, env, stdio: [isClaude || isAntigravity ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...launchOptions(l) })
       } catch (e) {
         cleanup()
-        return resolve({ code: 1, text: String(e) })
+        return resolve((e as NodeJS.ErrnoException).code === 'E2BIG' ? tooLong() : { code: 1, text: String(e) })
       }
       runs.set(req.runId, child)
       // A headless run ends: a stuck one (a CLI waiting on a login prompt, a model call that never

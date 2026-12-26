@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
-import { invoke, request } from '../lib/api'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FileText, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, Sparkles, SquareTerminal, Users } from 'lucide-react'
+import { writeDigest } from '../fleet/digest'
+import { request } from '../lib/api'
+import { useApp } from '../state/store'
+import { dayName } from '@shared/time'
+import { LOG_CUT, type JournalEntry } from '@shared/types'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
@@ -9,20 +13,15 @@ import { Drawer } from '../ui/Modal'
 // answered on your behalf used to leave nothing behind. The thing you want at 7am is to read down the
 // list once: so one line each, the time on the left, and "what did it decide" separable from the rest.
 
-interface Entry {
-  at: number
-  kind: string
-  text: string
-  project?: string
-  detail?: Record<string, unknown>
-}
-
 const ICONS: Record<string, typeof Repeat> = {
   loop: Repeat,
   check: ClipboardCheck,
   prompt: ShieldAlert,
   fleet: GitMerge,
+  team: Users,
   guard: AlertTriangle,
+  notice: Sparkles,
+  journal: AlertTriangle,
   console: SquareTerminal
 }
 const area = (kind: string) => kind.split('.')[0] ?? ''
@@ -36,26 +35,20 @@ const GROUPS = {
 const LABELS: Record<keyof typeof GROUPS, string> = { all: 'Everything', decided: 'Decisions', loops: 'Loops', limits: 'Limits' }
 
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-const day = (at: number) => {
-  const d = new Date(at).toDateString()
-  if (d === new Date().toDateString()) return 'Today'
-  if (d === new Date(Date.now() - 86_400_000).toDateString()) return 'Yesterday'
-  return new Date(at).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })
-}
 
 export default function JournalPanel() {
-  const [entries, setEntries] = useState<Entry[] | null>(null)
+  const [entries, setEntries] = useState<JournalEntry[] | null>(null)
   const [group, setGroup] = useState<keyof typeof GROUPS>('all')
   const alive = useRef(true)
   useEffect(() => () => void (alive.current = false), [])
 
   const load = useCallback(async () => {
-    const list = await invoke<Entry[]>('journal:read', { days: 7, limit: 800 }).catch(() => [])
+    const list = await request('journal:read', { days: 7, limit: 800 }).catch(() => [])
     if (alive.current) setEntries(list)
   }, [])
   useEffect(() => void load(), [load])
 
-  const shown = (entries ?? []).filter((e) => GROUPS[group](e.kind))
+  const shown = (entries ?? []).filter((e) => e.kind === LOG_CUT || GROUPS[group](e.kind))
   let last = ''
 
   return (
@@ -65,6 +58,9 @@ export default function JournalPanel() {
       width={420}
       headerRight={
         <>
+          <button className="icon-btn sm" title="Write today’s digest" onClick={() => void writeDigest().then((ok) => ok && useApp.getState().closeDrawer())}>
+            <FileText size={13} />
+          </button>
           <button className="icon-btn sm" title="Open the folder" onClick={() => void request('journal:open')}>
             <FolderOpen size={13} />
           </button>
@@ -93,7 +89,7 @@ export default function JournalPanel() {
         <div className="journal-list">
           {shown.map((e, i) => {
             const Icon = ICONS[area(e.kind)] ?? CheckCheck
-            const header = day(e.at) !== last ? ((last = day(e.at)), last) : null
+            const header = dayName(e.at) !== last ? ((last = dayName(e.at)), last) : null
             return (
               <div key={`${e.at}-${i}`}>
                 {header && <div className="label journal-day">{header}</div>}

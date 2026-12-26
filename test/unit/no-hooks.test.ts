@@ -31,7 +31,8 @@ const inFolder = (dir: string, says: string, ...events: string[]) => events.forE
 inFolder(path.join(HOME, 'no-hooks'), 'left', ...EVENTS)
 
 const { git } = await import('../../src/main/run')
-const { createSolo, mergeSolo, notMerged, previewSolo, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, mergeSolo, previewSolo, sweepSolo } = await import('../../src/main/solo')
+const { notMerged } = await import('../../src/main/fleet')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (f: string, text: string) => (fs.mkdirSync(path.dirname(f), { recursive: true }), fs.appendFileSync(f, text))
 const plain = () => fs.mkdtempSync(path.join(ALL, 'd-'))
@@ -70,7 +71,7 @@ test('from a console’s own worktree to its work merged and the worktree gone, 
   assert.equal((await git(w.cwd, ['commit', '-m', 'work'])).code, 0)
   assert.deepEqual(ran(), [], 'committing in it')
   const p = await previewSolo(d, 'proj', w.cwd)
-  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into)
+  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into, p.onto)
   assert.deepEqual([fs.existsSync(path.join(d, 'b')), ran()], [true, []], 'merging it')
   assert.equal(await sweepSolo(d, 'proj', () => []), 1)
   assert.deepEqual(ran(), [], 'clearing it away')
@@ -207,7 +208,7 @@ test('nor does git when it cleans up after a merge, in a process of its own that
   }
   loose()
   const p = await previewSolo(d, 'proj', w.cwd)
-  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into)
+  await mergeSolo(d, 'proj', w.cwd, w.branch, p.head, p.into, p.onto)
   assert.deepEqual([fs.existsSync(path.join(d, '.gitshared')), ran()], [true, []])
   // the same merge, made by the user
   g(d, 'reset', '-q', '--hard', 'HEAD~1')

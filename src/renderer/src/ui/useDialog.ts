@@ -3,6 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 const dialogs: HTMLElement[] = []
 const candidates = 'button, a[href], input, textarea, select, [tabindex]:not([tabindex="-1"])'
 
+/** What puts the keys where the board has gone to while a dialog was open: not back into the terminal that they came from. */
+let elsewhere: (() => void) | null = null
+export const goneTo = (there: () => void) => {
+  if (dialogs.length) elsewhere = there
+}
+
 /** The top dialog owns focus and Escape; closing it returns focus to its invoker. */
 export function useDialog(close: () => void) {
   const ref = useRef<HTMLDivElement>(null)
@@ -42,7 +48,10 @@ export function useDialog(close: () => void) {
       dialogs.splice(dialogs.indexOf(el), 1)
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('focusin', contain)
-      if (previous?.isConnected) previous.focus()
+      const there = previous?.closest('.console-body') && elsewhere
+      if (!dialogs.length) elsewhere = null
+      if (there) there()
+      else if (previous?.isConnected) previous.focus()
     }
   }, [invoker])
   return ref

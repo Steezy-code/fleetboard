@@ -48,6 +48,8 @@ src/main/                Electron main process
   fleet.ts               Teams: the fleet MCP server (Lead/worker/reviewer tools), worktrees, merges, Ready;
                          every tool call is checked against the caller's role (toolDenial), and a worktree or
                          branch is only removed once nothing uncommitted or unmerged would go with it
+  teamrecord.ts          what each merged team took (tasks, time, tokens), a Night-log line; the plan card's
+                         estimate is made from them (shared/estimate.ts)
   plan.ts                links workers to the Lead's plan tasks (by id, number, title, or a clear match)
   gemini-home.ts         a Gemini CLI home per team console (GEMINI_CLI_HOME): the user's ~/.gemini linked in,
                          settings with the fleet MCP server added (Gemini reads MCP servers only from settings)
@@ -90,7 +92,8 @@ src/shared/approvals.ts  Prompt → Inbox card (title, detail, buttons), for the
 src/shared/qr.ts, ansi.ts  QR encoder (phone link), stripAnsi for matching words in output streams
 src/shared/fleet.ts      team shapes (FleetMember, FleetState, FleetReady); charter.ts the agreed job;
                          mergeReview.ts the Ready card's checks; live.ts and drift.ts work against the charter;
-                         knowledge.ts repo knowledge; spend.ts what a worktree cost
+                         knowledge.ts repo knowledge; spend.ts what a worktree cost; estimate.ts what a
+                         plan is likely to cost, from past teams
 src/shared/ci.ts, time.ts, seq.ts, themes.ts  failing CI conclusions, the local day key, walking a list by
                          neighbours, the app themes
 src/preload/index.ts     window.fb = { invoke, send, on, pathForFile }
@@ -100,6 +103,8 @@ src/renderer/src/
   lib/quit.ts            the window is being closed: what the user is asked, once, and the last save
   lib/journal.ts         journal(kind, text, detail): a Night-log line for anything done unattended
                          (main/journal.ts writes it)
+  lib/onScreen.ts        since when the Inbox's card, Oracle's and a plan are as they are: settled(), which every key,
+                         click (ui/AnswerButton.tsx) and word that answers one of them asks first
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()

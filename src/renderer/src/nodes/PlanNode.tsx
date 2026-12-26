@@ -1,11 +1,14 @@
+import { useEffect, useMemo, useState } from 'react'
 import { Circle, CircleCheck, CircleDashed, CircleDot, Pause, Play, RotateCw, TerminalSquare, TriangleAlert } from 'lucide-react'
 import type { NodeProps } from './types'
 import { useFleet } from '../engine/fleet'
 import { useApp } from '../state/store'
-import { request } from '../lib/api'
+import { fb, request } from '../lib/api'
 import { useNow } from '../lib/useNow'
 import { checkTrend, commandLike, diffLabel, elapsedLabel, overEstimate, withheldLine, type Timed } from '@shared/live'
-import type { FleetState } from '@shared/fleet'
+import { estimate, estimateLabel, estimateNote, pastTeams, type PastTeam } from '@shared/estimate'
+import { overlapLines, overlaps, planClaims, type FleetState } from '@shared/fleet'
+import { LOG_CUT } from '@shared/types'
 
 const ICON = {
   todo: <Circle size={13} className="pl-todo" />,
@@ -71,6 +74,36 @@ function DoneWhen({ fleet }: { fleet: FleetState }) {
   )
 }
 
+/**
+ * What a plan this size is likely to take, from the teams merged in the days the Night log keeps
+ * (main/teamrecord.ts). Only words: nothing waits on it, and until there are enough teams to go on it
+ * is not there. When part of the log could not be read, that is said beside it.
+ */
+function Likely({ tasks }: { tasks: number }) {
+  const [past, setPast] = useState<{ teams: PastTeam[]; cut?: string }>({ teams: [] })
+  useEffect(() => {
+    let alive = true
+    // ponytail: main reads up to 30 days of journal files synchronously, at most once a minute and 16 MB
+    // for each day; keep the team records in a file of their own if that is ever felt
+    request('journal:read', { days: 30, limit: 5000, kind: 'team' }).then(
+      (entries) => alive && setPast({ teams: pastTeams(entries), cut: entries.find((e) => e.kind === LOG_CUT)?.text }),
+      () => undefined
+    )
+    return () => void (alive = false)
+  }, [])
+  const e = estimate(past.teams, tasks)
+  if (!e) return null
+  return (
+    <>
+      <div className="plan-meta" title={estimateNote(e)}>
+        <span className="plan-est">Estimate</span>
+        <span>{estimateLabel(e)}</span>
+      </div>
+      {past.cut && <div className="plan-meta">{past.cut}</div>}
+    </>
+  )
+}
+
 /** The lead's live plan: goal, tasks with owners and how long each has taken, the charter's check, and who is on the team. */
 export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const fleet = useFleet((s) => s.state)
@@ -82,6 +115,9 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
   const now = useNow()
   // the job's own clock runs from the Lead's start to the Ready card, against the charter's estimate
   const job: Timed | null = lead ? { startedAt: lead.createdAt, endedAt: fleet?.ready?.leadId === lead.id ? fleet.ready.at : undefined, estimate: fleet?.charter?.estimate } : null
+  // every fleet update brings a whole new copy of the state, so what is claimed is compared by its content
+  const claims = JSON.stringify(planClaims(tasks, fleet?.members ?? {}))
+  const shared = useMemo(() => overlapLines(overlaps(JSON.parse(claims), fb.platform)), [claims])
   const ranWithout = withheldLine(fleet?.check?.runs.at(-1))
   return (
     <div className="plan-body scrollable">
@@ -91,11 +127,22 @@ export default function PlanNode({ node }: NodeProps<{ leadId: string }>) {
           <Elapsed t={job} now={now} />
         </div>
       )}
+      {tasks.length > 0 && <Likely tasks={tasks.length} />}
       {fleet && <DoneWhen fleet={fleet} />}
       {ranWithout && <div className="plan-meta">{ranWithout}</div>}
       {tasks.length > 0 && (
         <div className="plan-progress">
           <div style={{ width: `${(done / tasks.length) * 100}%` }} />
+        </div>
+      )}
+      {shared.length > 0 && (
+        <div className="plan-overlap" title="Work on the same file can conflict when it is merged">
+          <TriangleAlert size={12} />
+          <div>
+            {shared.map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+          </div>
         </div>
       )}
       <div className="plan-list">

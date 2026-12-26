@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { agentById } from '@shared/agents'
 import type { Project, ProjectMeta, Recovery, Settings, Workspace } from '@shared/types'
 import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '@shared/types'
 import type { MainContext } from './context'
@@ -123,7 +124,15 @@ let app: AppFile = (() => {
     }
   }
 })() ?? { schema: SCHEMA_VERSION, settings: DEFAULT_SETTINGS, projects: [], global: {} }
-app.settings = { ...DEFAULT_SETTINGS, ...app.settings }
+/**
+ * The default agent is given goals, which a shell would run. A shell could be the default once, and pty.ts starts one
+ * for a custom agent that was removed: Claude Code instead of either.
+ */
+function withAgent(s: Settings): Settings {
+  const custom = Array.isArray(s.customAgents) ? s.customAgents.filter(isObj) : []
+  return s.defaultAgent !== 'shell' && agentById(s.defaultAgent, custom) ? s : { ...s, defaultAgent: DEFAULT_SETTINGS.defaultAgent }
+}
+app.settings = withAgent({ ...DEFAULT_SETTINGS, ...app.settings })
 app.projects = (app.projects ?? []).filter((m) => isObj(m) && typeof m.id === 'string' && typeof m.path === 'string')
 app.global = isObj(app.global) ? app.global : {}
 
@@ -382,7 +391,7 @@ export function register(ctx: MainContext) {
   ipc.handle('store:recoveries', () => recoveries)
   ipc.handle('store:settings', () => app.settings)
   ipc.handle('store:setSettings', (_e, patch: Partial<Settings>) => {
-    app.settings = { ...app.settings, ...patch }
+    app.settings = withAgent({ ...app.settings, ...patch })
     saveApp()
     return app.settings
   })

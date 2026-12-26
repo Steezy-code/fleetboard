@@ -167,6 +167,16 @@
   margin-top: 4px;
   font-size: 12px;
 }
+.ar-row.eb-trouble {
+  align-items: center;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.eb-trouble > .ar-icon,
+.eb-trouble > .btn {
+  flex: none;
+}
 
 /* ---------- nodes ---------- */
 .node {
@@ -1015,7 +1025,8 @@
 .ar-row.ready .ar-icon {
   color: var(--ok);
 }
-.ar-row.signin .ar-icon {
+.ar-row.signin .ar-icon,
+.ar-row.broken .ar-icon {
   color: var(--warn-text);
 }
 .ar-row.missing .ar-icon,
@@ -1032,6 +1043,11 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* why it does not run is the whole point: not cut off */
+.ar-row.broken .ar-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ar-hint {
   display: flex;

@@ -18,6 +18,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow-y: auto;
   font-family: var(--font);
 }
 
@@ -72,6 +73,38 @@
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--text);
+}
+
+/* What a stuck console tried (tried.ts) stays up beside a notice about another one: in a narrow window it
+   keeps left of that corner (.notice-card: 64 + 320 px, and a gap). */
+.helm-card.tried {
+  --w: min(560px, 100vw - 464px);
+  width: var(--w);
+  max-width: none;
+  left: min(50%, calc(100vw - 396px - var(--w) / 2));
+}
+/* the name of each part beside it */
+.helm-tried {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.helm-tried > div {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 10px;
+}
+.helm-tried dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.helm-tried dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .helm-options {
@@ -160,9 +193,7 @@
   font-size: 11.5px;
   color: var(--muted);
   line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .helm-ran {
   font-size: 9.5px;
@@ -198,13 +229,20 @@
   opacity: 1;
 }
 
+/* what Enter runs is in view however long the routes are; it covers them to the edges of the card (its padding: 12, 9 and 14 px) */
 .helm-foot {
+  position: sticky;
+  bottom: -9px;
+  z-index: 1;
+  margin: -4px -12px -9px -14px;
+  background: var(--panel);
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   font-size: 11px;
   color: var(--dim);
-  padding: 0 2px;
+  padding: 4px 14px 9px 16px;
 }
 .helm-foot .grow {
   flex: 1;
@@ -234,6 +272,37 @@
   border-radius: 4px;
   padding: 0 4px;
   margin-right: 4px;
+}
+
+/* What Oracle noticed by itself (NoticeCard.tsx). Left of the right rail, under where toasts are, above the map. */
+.notice-card {
+  position: absolute;
+  top: 124px;
+  right: 64px;
+  z-index: 456;
+  width: 320px;
+  padding: 11px 12px 9px 14px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+  animation: rise 0.16s ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font);
+}
+/* the guide to a first team has that corner */
+.app:has(.team-guide) .notice-card {
+  right: 376px;
+}
+/* what others wrote, which is not Oracle's to say */
+.notice-said {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* the Helm toggle in the command bar */

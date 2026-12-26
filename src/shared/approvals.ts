@@ -210,12 +210,13 @@ export function teamRuleAllowed(cmd: string): boolean {
 }
 
 /** Why a command came to the user instead of being answered by a team rule. */
-export type AskReason = 'no-rule' | 'not-allowlisted' | 'definition-changed' | 'outside-team' | 'auto-approve-off'
+export type AskReason = 'no-rule' | 'not-allowlisted' | 'definition-changed' | 'no-reaction' | 'outside-team' | 'auto-approve-off'
 
 export const ASK_COPY: Record<AskReason, string> = {
   'no-rule': 'No team rule covers this command.',
   'not-allowlisted': 'Team rules only cover tests, checks, builds and reads.',
   'definition-changed': 'The files that define this command differ from the ones you allowed it with.',
+  'no-reaction': 'Your rule for the team would allow this, but no reaction to the last answer has been seen.',
   'outside-team': 'This console is not in a team.',
   'auto-approve-off': 'Auto-approval is off for this console.'
 }
@@ -230,19 +231,20 @@ export interface RuleBinding {
 /**
  * Which of the checks a team rule has to pass kept one from answering this command: the first that
  * failed, outermost first. It names a decision and makes none (pty:answerByRule in main/index.ts does).
- * Null when no reason is known to be true: a rule covers the command, or the folder's files could not
- * be read, which is not the same as differing. 'definition-changed' compares the asking console's folder
+ * Null when no reason is known to be true: a rule is about to answer the command, or the folder's files could
+ * not be read, which is not the same as differing. 'definition-changed' compares the asking console's folder
  * with the one the user said yes in, so two worktrees may differ though nobody edited anything since.
  *
  * Never 'auto-approve-off': main knows whether a console was started with auto-approval, not whether
  * somebody switched it off for one that would have had it.
  */
-export function askReason(command: string, ctx: { rule?: { fingerprint: string }; fingerprintNow: string | null; inTeam: boolean }): AskReason | null {
+export function askReason(command: string, ctx: { rule?: { fingerprint: string }; fingerprintNow: string | null; inTeam: boolean; silent?: boolean }): AskReason | null {
   if (!ctx.inTeam) return 'outside-team'
   if (!teamRuleAllowed(command)) return 'not-allowlisted'
   if (!ctx.rule) return 'no-rule'
-  if (ctx.fingerprintNow !== null && ctx.rule.fingerprint !== ctx.fingerprintNow) return 'definition-changed'
-  return null
+  if (ctx.fingerprintNow === null) return null
+  if (ctx.rule.fingerprint !== ctx.fingerprintNow) return 'definition-changed'
+  return ctx.silent ? 'no-reaction' : null
 }
 
 /** What a card showed, as one string: an answer given on it carries this (PromptAnswer.seen). */

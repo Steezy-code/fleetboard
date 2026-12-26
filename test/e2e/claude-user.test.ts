@@ -27,21 +27,28 @@ const bar = async (text: string, enter = true) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, text)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }, { sel: BAR, text })
-  if (enter) await press(BAR, 'Enter')
+  if (!enter) return
+  // the key of its last letter: without one between them, a second Enter would be the first one once more (Overlays.tsx)
+  await press(BAR, text.slice(-1))
+  await press(BAR, 'Enter')
 }
 const starts = () => app.fakeLog((e) => e.event === 'start')
 const prompts = () => app.fakeLog((e) => e.event === 'prompt').map((e) => e.prompt as string)
 const to = async () => (await app.texts('.cb-to'))[0]?.trim()
 
-test('an empty board starts the way a terminal does: new, continue or resume', async () => {
+test('an empty board starts the way a terminal does: a new conversation, or the last one here', async () => {
   app = await App.launch({ sandbox: sb })
   await app.openProject(repo)
-  await app.waitFor(async () => (await app.texts('.empty-board .btn')).some((t) => t.includes('Continue “Why is the parser slow?”')), { label: 'the last conversation' })
-  const offers = (await app.texts('.empty-board .btn')).join(' | ')
-  assert.match(offers, /Start Claude Code/)
-  assert.match(offers, /Resume…/)
+  const last = 'Continue “Why is the parser slow?”'
+  await app.waitFor(async () => (await app.texts('.eb-idea-text'))[0] === last, { label: 'the last conversation, before any goal' })
+  assert.deepEqual(await app.texts('.empty-board .btn.primary'), ['Start Claude Code'])
+  assert.equal(await app.eval(() => document.querySelector<HTMLElement>('.eb-idea')!.title), 'Open Sessions to resume “Why is the parser slow?”')
+  assert.deepEqual(await app.texts('.eb-note'), ['Pick a goal to put it in the bar below, or type your own there, then press Enter.'], 'said of the goals: the first row is not one')
   assert.equal(await to(), 'New Claude Code')
   await shot('empty')
+  await app.click('.eb-idea', last)
+  await app.waitFor(async () => (await app.texts(`[data-session="${OLD}"] .btn`)).includes('Resume'), { label: 'it can be resumed' })
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
 })
 
 test('what is typed in the bar is done by one Claude, and the next message goes to it too', async () => {
@@ -150,7 +157,7 @@ test('with nothing selected, Claude Code’s own command says what it needs; Shi
   await app.waitFor(async () => (await to()) === 'New Claude Code', { label: 'nothing selected' })
   const n = prompts().length
   await bar('/compact')
-  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('Select the console to run /compact in')), { label: 'the toast' })
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('Select the agent to run /compact in')), { label: 'the toast' })
   assert.equal(prompts().length, n)
   await press(BAR, 'Tab', { shiftKey: true })
   await app.waitFor(async () => (await to()) === 'Team', { label: 'Team' })

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ipcMain } from '../support/electron-stub'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-housekeeping-'))
 process.env.FLEETBOARD_HOME = home
@@ -24,7 +25,20 @@ const board = (id: string, name: string) => ({
 })
 
 before(async () => {
+  // as an older Fleetboard could leave it
+  fs.writeFileSync(path.join(home, 'app.json'), JSON.stringify({ schema: SCHEMA_VERSION, settings: { defaultAgent: 'shell', confirmKill: false }, projects: [], global: {} }))
   store = await import('../../src/main/store')
+})
+
+test('a default agent that is a shell, or is gone and so starts one, is Claude Code: a shell would run the goals it is given', async () => {
+  const { defaultAgent, confirmKill } = store.getSettings()
+  assert.deepEqual([defaultAgent, confirmKill], ['claude', false], 'and the other settings are as they were')
+
+  store.register({ ipc: ipcMain as any, win: () => null, ptys: null as any, settings: store.getSettings, emit: () => {} } as any)
+  const set = async (patch: object) => (await ipcMain.invoke('store:setSettings', patch)).defaultAgent
+  assert.equal(await set({ defaultAgent: 'codex' }), 'codex')
+  assert.equal(await set({ customAgents: [{ id: 'mine', name: 'Mine', vendor: 'me', bin: 'mine', color: '#fff' }], defaultAgent: 'mine' }), 'mine')
+  assert.equal(await set({ customAgents: [] }), 'claude', 'removed in the settings')
 })
 
 test('history keeps the newest snapshots and one a day for two weeks besides', () => {

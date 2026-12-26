@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { completionMotion } from '../ui/completionMotion'
 import { useMotion } from '../ui/motion'
+import { AnswerButton } from '../ui/AnswerButton'
 import { arrivedKeys, eventDuration } from '@shared/motion'
 import { request, errorText } from '../lib/api'
 import { useApp } from '../state/store'
 import { ASK_COPY } from '@shared/approvals'
 import { commandLike } from '@shared/live'
 import { useFleet } from '../engine/fleet'
-import { verificationOf } from '@shared/mergeReview'
+import { notLookedAt, shownName, verificationOf } from '@shared/mergeReview'
 import { ArrowUpRight, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CircleX, ClipboardCheck, Maximize2, MessageCircleQuestion, MessageSquareText, Minus, OctagonAlert, ShieldAlert, ShieldQuestion, TerminalSquare, TriangleAlert, X } from 'lucide-react'
 import { Fragment } from 'react'
 import { removeRule } from './teamRules'
@@ -19,15 +20,15 @@ import { allConsoles } from '../state/store'
 import { Tip } from '../chrome/Tip'
 import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
-import { ago, charterHead, cycleFront, frontItem, openConsole, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
+import { MAX_FLAGS, WorthALook } from './WorthALook'
+import { takesAnswer, useHelm } from '../voice/helm/helm'
+import { useVoice } from '../voice/thread'
+import { ago, cycleFront, frontItem, headOf, openConsole, readyBlocked, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
 // The Inbox, docked on top of the command bar: the front item in full, the rest a click (or Ctrl+I)
 // away. Number keys, Tab and Enter in the bar answer it (CommandBar.tsx); voice too (planner.ts).
 
 const KIND_ICON = { charter: ClipboardCheck, approval: ShieldQuestion, ask: MessageCircleQuestion, ready: CircleCheck, stopped: OctagonAlert, notice: CircleX } as const
-
-/** Finished work that cannot be merged is not a finished job: the whole card says so, not only its body. */
-const readyBlocked = (i: InboxItem) => i.kind === 'ready' && !!i.review?.blocked
 
 function iconOf(i: InboxItem) {
   if (i.kind === 'notice' && i.tone === 'info') return MessageSquareText
@@ -36,14 +37,6 @@ function iconOf(i: InboxItem) {
 }
 const toneOf = (i: InboxItem) =>
   readyBlocked(i) || i.kind === 'approval' || i.kind === 'stopped' ? 'warn' : i.kind === 'ask' || i.kind === 'charter' ? 'accent' : i.kind === 'ready' ? 'ok' : i.tone === 'danger' ? 'danger' : 'info'
-function headOf(i: InboxItem): string {
-  if (i.kind === 'charter') return charterHead(i.charter)
-  if (i.kind === 'approval') return i.approval ? 'asks' : 'is waiting for you'
-  if (i.kind === 'ask') return 'asks'
-  if (i.kind === 'ready') return readyBlocked(i) ? 'finished, but touched what you ruled out' : 'finished the goal'
-  if (i.kind === 'stopped') return 'stopped before finishing'
-  return i.head
-}
 const blocks = (i: InboxItem) => i.kind === 'charter' || i.kind === 'approval' || i.kind === 'ask' || i.kind === 'stopped'
 
 export function InboxTray({ floating }: { floating?: boolean }) {
@@ -52,6 +45,9 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const open = useInbox((s) => s.open) && !floating && !folded
   useInbox((s) => s.front)
   const item = frontItem()
+  // beside a plan or a card of Oracle's a number answers nothing (held in planner.ts), so none is shown
+  const plan = useVoice((s) => !!s.pending)
+  const numbers = !useHelm(takesAnswer) && !plan
   const motion = useMotion()
   const card = useRef<HTMLDivElement>(null)
   const tray = useRef<HTMLDivElement>(null)
@@ -114,7 +110,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
   const dot = item.consoleId ? agentColor(agentId) : undefined
 
   return (
-    <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
+    <div ref={tray} className={`inbox-tray ${floating ? 'floating' : ''} ${numbers ? '' : 'no-numbers'}`} onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
       <div className="it-top">
         <span className="it-count">
           {need > 0 && <b>{need} need{need === 1 ? 's' : ''} you</b>}
@@ -164,7 +160,7 @@ export function InboxTray({ floating }: { floating?: boolean }) {
 
       {!folded && (item.kind === 'approval' || item.kind === 'ask') && (
         <Tip id="inbox">
-          Agents stop and ask here. Number keys pick a button, <span className="kbd">Tab</span> moves to the next card, <span className="kbd">Ctrl</span>+<span className="kbd">I</span> lists them all.
+          Agents stop and ask here. {numbers && 'Number keys pick a button, '}<span className="kbd">Tab</span> moves to the next card, <span className="kbd">Ctrl</span>+<span className="kbd">I</span> lists them all.
         </Tip>
       )}
       {!folded && item.kind === 'ready' && (
@@ -204,9 +200,9 @@ export function InboxTray({ floating }: { floating?: boolean }) {
           {item.kind !== 'ask' && (
             <div className="it-actions">
               {item.actions.map((a, i) => (
-                <button key={a.label} className={`btn sm ${a.primary ? 'primary' : a.tone === 'deny' ? 'ghost' : ''}`} data-key={i < 9 ? i + 1 : undefined} onClick={() => runAction(item, i)}>
+                <AnswerButton key={a.label} className={`btn sm ${a.primary ? 'primary' : a.tone === 'deny' ? 'ghost' : ''}`} data-key={i < 9 ? i + 1 : undefined} onClick={() => runAction(item, i)}>
                   {a.label}
-                </button>
+                </AnswerButton>
               ))}
             </div>
           )}
@@ -230,12 +226,6 @@ function readyMeta(i: Extract<InboxItem, { kind: 'ready' }>) {
 // the card drops Merge (inboxModel) and mergeReady refuses it whoever pressed it.
 /** 1.2M, 48k, 900 — a size, not an exact count; the point is which member was expensive. */
 const tokens = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`)
-
-/** enough to see the shape of it; the rest is a count, and the diff is a click away */
-const MAX_FLAGS = 4
-
-/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
-const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
 
 function Review({ review, spend }: { review: MergeReview | null; spend: Record<string, Spent | null> }) {
   if (!review) return null
@@ -342,13 +332,13 @@ export function Body({ item }: { item: InboxItem }) {
           <div className="it-q">{a.question}</div>
           <div className="it-opts">
             {a.options.map((o, i) => (
-              <button key={o} className={`it-opt ${a.recommended === i ? 'rec' : ''}`} onClick={() => runAction(item, i)}>
+              <AnswerButton key={o} className={`it-opt ${a.recommended === i ? 'rec' : ''}`} onClick={() => runAction(item, i)}>
                 <span className="it-opt-top" data-key={i + 1}>
                   {o}
                   {a.recommended === i && <span className="it-rec">{item.who} suggests</span>}
                 </span>
                 {a.notes?.[i] && <span className="it-opt-note">{a.notes[i]}</span>}
-              </button>
+              </AnswerButton>
             ))}
           </div>
         </>
@@ -375,6 +365,7 @@ export function Body({ item }: { item: InboxItem }) {
           ) : (
             <div className="it-summary">{lines.join(' ')}</div>
           )}
+          <WorthALook risks={r.risks ?? []} unread={notLookedAt(r)} open={(x) => () => useApp.getState().openPanel('fleetDiff', { file: x.file, commit: x.commit })} />
           {shown.length > 0 && (
             <div className="it-ctx it-files">
               {shown.map((f) => (

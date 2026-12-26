@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { useApp } from '../state/store'
 import { useFleet } from '../engine/fleet'
-import { awaySummary, spanMs, type JournalLine } from './awaySummary'
+import { MAX_PROJECT } from '@shared/types'
+import { AWAY_KINDS, awaySummary, spanMs } from './awaySummary'
+import { writeDigest } from './digest'
 import type { InboxItem } from './inboxModel'
 
 // Noticing that you left and came back, so the Inbox can open with what happened meanwhile
@@ -33,15 +35,19 @@ function leave(at: number) {
   if (since === null || at < since) useAway.setState({ since: at })
 }
 
-async function back() {
+/** You are here again: say what happened meanwhile, after ten minutes or more. (exported for tests) */
+export async function back() {
   const { since } = useAway.getState()
   if (since === null) return
   useAway.setState({ since: null })
   const now = Date.now()
   if (now - since < AWAY_MS) return
-  const project = useApp.getState().project?.path
-  const days = Math.ceil((now - since) / 86_400_000) + 1
-  const entries = await invoke<JournalLine[]>('journal:read', { days, limit: 2000 }).catch((): JournalLine[] => [])
+  const project = useApp.getState().project?.path.slice(0, MAX_PROJECT)
+  // from the day you left, by the calendar; rounded, because a day on which the clocks change has 23 or 25 hours
+  const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0)
+  const days = Math.round((midnight(now) - midnight(since)) / 86_400_000) + 1
+  // ponytail: the last 5000 of each kind at most, so more answers or loops than that count as 5000
+  const entries = await request('journal:read', { days, limit: 5000, kind: AWAY_KINDS }).catch(() => [])
   // the journal is app-wide: another project's loops and merges are not news about this board
   const here = entries.filter((e) => !e.project || e.project === project)
   const lines = awaySummary({ since, entries: here, fleet: useFleet.getState().state })
@@ -64,7 +70,8 @@ export function awayItem(): InboxItem | null {
     since: s.back,
     actions: [
       { label: 'Got it', primary: true, run: () => useAway.setState({ summary: null }) },
-      { label: 'Night log', keeps: true, run: () => useApp.getState().openDrawer('journal', {}) }
+      { label: 'Night log', keeps: true, run: () => useApp.getState().openDrawer('journal', {}) },
+      { label: 'Write digest', keeps: true, run: writeDigest }
     ]
   }
 }

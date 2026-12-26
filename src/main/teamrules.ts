@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { askReason, type AskReason, type RuleBinding } from '@shared/approvals'
+import { DEFINES, RUNNER_CONFIG } from '@shared/checkFiles'
 import { readRegularFile } from './paths'
 
 // What a team rule (renderer fleet/teamRules.ts) is bound to besides its command.
@@ -15,40 +16,6 @@ import { readRegularFile } from './paths'
 // Honest about the residue: `npm test` also runs the tests, which workers write too. That is what
 // allowing a team to run its tests means, and the card says which command it is. What this stops is
 // the command itself turning into something else under a yes that was given to it.
-
-/** Files at a project's top level that decide what a test, check or build command runs. */
-const DEFINES = [
-  'package.json',
-  '.npmrc',
-  '.yarnrc',
-  '.yarnrc.yml',
-  'bunfig.toml',
-  'deno.json',
-  'deno.jsonc',
-  'Makefile',
-  'makefile',
-  'GNUmakefile',
-  'justfile',
-  'Justfile',
-  'Taskfile.yml',
-  'Taskfile.yaml',
-  'pyproject.toml',
-  'setup.cfg',
-  'setup.py',
-  'tox.ini',
-  'noxfile.py',
-  'pytest.ini',
-  'conftest.py',
-  'Cargo.toml',
-  '.cargo/config.toml',
-  'go.mod',
-  'build.gradle',
-  'build.gradle.kts',
-  'pom.xml',
-  'tsconfig.json'
-]
-/** and the runners' own config files, whatever their extension */
-const RUNNER_CONFIG = /^(vitest|vite|jest|playwright|webpack|rollup|babel|karma|mocha|ava|cypress|eslint|tsup|turbo|nx)\.config\.[cm]?[jt]s$|^\.mocharc(\.[a-z]+)?$|^\.babelrc(\.[a-z]+)?$|^\.eslintrc(\.[a-z]+)?$|^vitest\.workspace\.([cm]?[jt]s|json)$|^(turbo|nx|lerna)\.json$/
 
 /** The most that is read of a folder's definition files together, since the app waits while it is: a folder with more matches nothing. */
 const MAX_TOTAL = 64 * 1024 * 1024
@@ -100,10 +67,10 @@ export function setTeamRules(rules: RuleBinding[]) {
   known = rules
 }
 
-/** Why this command needs the user (approvals.ts askReason), in the folder of the console asking. */
-export function whyAsked(command: string, leadId: string | null, cwd: string | null): AskReason | null {
+/** Why this command needs the user (approvals.ts askReason), in the folder of the console asking. `silent`: as pty.ts has it. */
+export function whyAsked(command: string, leadId: string | null, cwd: string | null, silent = false): AskReason | null {
   const rule = known?.find((r) => r.leadId === leadId && r.command === command)
-  const reason = askReason(command, { inTeam: !!leadId, rule, fingerprintNow: rule && cwd ? definitionFingerprint(cwd) : null })
+  const reason = askReason(command, { inTeam: !!leadId, rule, fingerprintNow: rule && cwd ? definitionFingerprint(cwd) : null, silent })
   // the board has not said which rules there are, so "no rule" would be a guess
   return reason === 'no-rule' && !known ? null : reason
 }

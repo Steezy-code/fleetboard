@@ -17,6 +17,7 @@ import {
   failingCount,
   farOver,
   liveDiff,
+  sameDiff,
   AGENTS_CODE,
   mayRun,
   numstat,
@@ -95,10 +96,18 @@ test('the charter keeps a sane estimate and drops a silly one', () => {
 
 test('the live diff counts each file once, tracked or new, and binaries as no lines', () => {
   const d = liveDiff('10\t2\tsrc/a.ts\n-\t-\tlogo.png\n3\t0\tsrc/b.ts', [{ path: 'src/new.ts', lines: 40 }, { path: 'src/a.ts', lines: 99 }], 5)
-  assert.deepEqual(d, { files: 4, add: 53, del: 2, at: 5 })
+  assert.deepEqual(d, { files: 4, add: 53, del: 2, at: 5, paths: ['src/a.ts', 'logo.png', 'src/b.ts', 'src/new.ts'] })
   assert.equal(diffLabel(d), '4 files +53 −2')
   assert.equal(diffLabel(liveDiff('', [], 0)), '', 'nothing changed yet says nothing')
   assert.equal(diffLabel(liveDiff('1\t1\ta', [], 0)), '1 file +1 −1')
+})
+
+test('another file with as many lines is another diff, and one saved without its files is', () => {
+  const a = liveDiff('1\t1\ta', [], 0)
+  assert.equal(sameDiff(a, liveDiff('1\t1\ta', [], 9)), true)
+  assert.equal(sameDiff(a, liveDiff('1\t1\tb', [], 9)), false)
+  assert.equal(sameDiff({ files: 1, add: 1, del: 1, at: 0 }, a), false)
+  assert.equal(liveDiff('', Array.from({ length: 500 }, (_, i) => ({ path: `f${i}`, lines: 1 })), 0).paths?.length, 200, 'the fleet file does not grow without end')
 })
 
 test('numstat keeps a path with a tab in it whole, and counts a binary file as no lines', () => {
@@ -350,6 +359,22 @@ test('the charter’s check, run for a team, leaves one receipt too', async () =
   }
   assert.equal(s.check?.runs.length, 1)
   assert.deepEqual((await receipts(team.projectId)).map((e) => [e.detail?.verdict, e.detail?.head]), [['passed', head]])
+})
+
+test('a worker’s changed file is known by its name, also one with an umlaut that git has already', async (t) => {
+  const { startLive, stopLive } = await import('../../src/main/live')
+  const { emptyFleet } = await import('../../src/shared/fleet')
+  const { cwd } = checkedRepo('names')
+  fs.writeFileSync(path.join(cwd, 'über.js'), 'one\n')
+  execFileSync('git', ['add', '-N', '.'], { cwd })
+  const s = emptyFleet('names', cwd)
+  s.members = { ada: { id: 'ada', name: 'Ada', role: 'worker', leadId: 'l', agentId: 'claude', projectId: 'names', cwd, branch: 'fleet/ada', status: 'working', createdAt: 0 } }
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const seen = new Promise<void>((changed) => startLive({ ctx: { ptys: { status: () => 'working', lastOutput: () => null } } as any, teams: () => [s], changed: () => void (s.members.ada!.diff && changed()), trees: path.join(sandbox, 'trees') }))
+  t.after(stopLive)
+  t.mock.timers.tick(15_000)
+  await seen
+  assert.deepEqual(s.members.ada!.diff!.paths, ['über.js'])
 })
 
 test('how long a check took reads in seconds, then minutes', () => {

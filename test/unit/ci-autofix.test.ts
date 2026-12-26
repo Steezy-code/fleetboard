@@ -222,3 +222,15 @@ test('an agent sent on its own is written in the night log', async () => {
   await new Promise((r) => setTimeout(r, 30))
   assert.ok(appended.some((e) => e.kind === 'ci.fix'))
 })
+
+test('a CI log is not typed into a shell that was put on the branch: a new agent gets it', async () => {
+  const p = useApp.getState().project!
+  const shell = { id: 'sh', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'CI fixer', agentId: 'shell' } }
+  useApp.setState({ live: { sh: true }, project: { ...p, extras: { ...p.extras, prAgents: { feature: 'sh' } }, workspaces: [{ ...p.workspaces[0]!, nodes: [shell] }] } as never })
+  applyCiStatus(prStatus([pr(13, 'failing', false)]) as never)
+  const id = await fixCi({ key: 'pr:13', label: 'PR #13', branch: 'feature', url: 'u', runIds: [130], pr: pr(13, 'failing', false) } as never)
+  assert.deepEqual(ipc.sent.filter((c) => c.channel === 'pty:paste'), [])
+  assert.ok(id && id !== 'sh')
+  assert.equal(spawned(), 2)
+  useApp.setState({ live: {} })
+})

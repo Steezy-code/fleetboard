@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach } from 'node:test'
 import { findExecutable, pathExts, removeTree } from '../../src/main/platform'
 import { AGENTS } from '../../src/shared/agents'
+import { SCHEMA_VERSION, type Settings } from '../../src/shared/types'
 
 const require = createRequire(import.meta.url)
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -51,6 +52,8 @@ export interface LaunchOptions {
   extraArgs?: string[]
   /** open the main process's inspector, for evalMain() */
   mainInspector?: boolean
+  /** the app asks this computer how long nobody has touched it; without this it always hears: just now */
+  realIdleTime?: boolean
 }
 
 export interface Sandbox {
@@ -66,11 +69,23 @@ export interface Sandbox {
  * A Windows PATH without the folders that hold an agent's program: the app looks for all of them at its start
  * and runs `--version` of each it finds, and Freebuff, in a home that is new to it, downloads itself first.
  * A folder that holds `keep` stays. What the app and its tests need besides must not go with them.
+ *
+ * Without those with GitHub's `gh` as well, which has the sign-in of whoever is at this computer, unless what is needed is
+ * there too, as with Scoop. makeSandbox puts one in front that is signed out, which is all that the app asks at its start.
+ * ponytail: to open a pull request the app takes a gh.exe before any .cmd (programFile), so a test of that looks for one first.
  */
 export function pathWithoutAgents(from: string, keep?: string): string {
+  const agents = AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL')
+  try {
+    return pathWithout([...agents, 'gh'], from, keep)
+  } catch {
+    return pathWithout(agents, from, keep)
+  }
+}
+
+function pathWithout(bins: string[], from: string, keep?: string): string {
   const ends = [...new Set(['.exe', '.cmd', '.bat', '.com', '.ps1', '', ...pathExts()])]
   const filesOf = (bin: string) => ends.map((e) => bin + e)
-  const bins = AGENTS.map((a) => a.bin).filter((b) => b !== '$SHELL')
   const agents = new Set(bins.flatMap(filesOf))
   const kept: string[] = []
   const left = new Map<string, string>()
@@ -176,10 +191,17 @@ export function makeSandbox(opts: { fake?: boolean } = {}): Sandbox {
       fs.writeFileSync(path.join(sb.bin, 'claude.cmd'), `@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\node_modules\\fake-claude\\cli.mjs" %*\r\n`)
     } else fs.writeFileSync(path.join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`, { mode: 0o755 })
   }
+  // the machine's own gh may be in a folder that cannot be left out: one in front of it that is signed out, unless the
+  // test puts its own there
+  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'gh.cmd'), '@echo To get started with GitHub CLI, please run:  gh auth login>&2\r\n@exit /b 4\r\n')
+  else fs.writeFileSync(path.join(sb.bin, 'gh'), '#!/bin/sh\necho "To get started with GitHub CLI, please run:  gh auth login" >&2\nexit 4\n', { mode: 0o755 })
   // the app reads PATH from a login shell, and /etc/profile may reset it: set it where a user would
   fs.writeFileSync(path.join(sb.home, '.bash_profile'), `export PATH="${sb.bin}:${path.dirname(process.execPath)}:$PATH"\n`)
   fs.writeFileSync(path.join(sb.home, '.gitconfig'), '[user]\n\tname = Fleetboard Test\n\temail = test@fleetboard.invalid\n[init]\n\tdefaultBranch = main\n')
   fs.writeFileSync(sb.scenarioFile, '{}')
+  // Oracle says its answers aloud, for which it loads a voice from the network, and whoever is at this computer
+  // hears it. Space alone would load the speech model. A test that is about either switches it on.
+  fs.writeFileSync(path.join(sb.fbHome, 'app.json'), JSON.stringify({ schema: SCHEMA_VERSION, settings: { speakReplies: false, pushToTalkKey: 'AltSpace' } satisfies Partial<Settings> }))
   return sb
 }
 
@@ -345,7 +367,12 @@ export class App {
     const inspect = opts.mainInspector ? ['--inspect=0'] : []
     // FB_E2E_HEADLESS=1: no window on screen (Chromium's headless platform), for running without a virtual display
     const headless = process.env.FB_E2E_HEADLESS ? ['--ozone-platform=headless'] : []
-    const args = ['--no-sandbox', '--remote-debugging-port=0', ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
+    // what the app loads comes from no computer but this one (git and gh, which it starts, are not held back by this),
+    // and there is no microphone but Chromium's made-up one
+    const alone = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.*', '--use-fake-device-for-media-stream']
+    // at night, with nobody here for ten minutes, "While you were away" came up in front of what a test had asked for
+    const here = opts.realIdleTime ? [] : ['-r', path.join(ROOT, 'test/support/never-idle.cjs')]
+    const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...here, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
     let startedAt = 0
     const proc = await App.launchRetrying(() => (startedAt = Date.now(), spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })))
     let output = ''
@@ -480,6 +507,8 @@ export class App {
 
   /** Click the first element matching `selector` whose text contains `text`. */
   async click(selector: string, text?: string) {
+    // a button that answers something takes no click in its first moment
+    await this.waitFor(() => this.eval(({ selector, text }) => [...document.querySelectorAll(selector)].find((e) => !text || e.textContent?.includes(text))?.getAttribute('aria-disabled') !== 'true', { selector, text }), { label: 'the button takes an answer' })
     const ok = await this.eval(
       ({ selector, text }) => {
         const el = [...document.querySelectorAll<HTMLElement>(selector)].find((e) => !text || e.textContent?.includes(text))
@@ -509,6 +538,11 @@ export class App {
 
   texts(selector: string) {
     return this.eval((selector) => [...document.querySelectorAll<HTMLElement>(selector)].map((e) => e.innerText), selector)
+  }
+
+  /** Lay the page out as in a window of this size, whatever the screen is. */
+  resize(width: number, height: number) {
+    return this.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   }
 
   async screenshot(file: string) {

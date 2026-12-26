@@ -1,5 +1,6 @@
 // Command routing for the bar and push-to-talk:
-//   1. a pending confirmation consumes "confirm" / "cancel"
+//   1. short answers to what is in front: a plan that waits for "confirm", Oracle's card, the Inbox's. One that could be
+//      for two of them is for neither (held)
 //   2. dictation: "@maya …", "Maya, …", "to Maya, …" → typed into those consoles (voice: no Enter; typed: Enter)
 //   3. a fast local rule parser for common board commands (offline, instant)
 //   4. Helm (settings.helm): reads the whole board, answers and/or suggests 1-3 one-click routes
@@ -8,10 +9,12 @@
 import { activeLead, looksLikeBoardCommand, sendGoal } from '../engine/fleet'
 import { AGENTS, readOnlyAgent } from '@shared/agents'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive } from '../engine/consoles'
+import { agentLabel, isLive, isShell, leftOut } from '../engine/consoles'
+import { mentioned } from '../engine/orchestrator'
 import { extractJson, runCli, uid } from '../lib/api'
 import {
   type Action,
+  type ActionResult,
   agentFromWord,
   coerceAction,
   confirmPrompt,
@@ -19,20 +22,23 @@ import {
   currentConsole,
   describe,
   findAgentIn,
+  describeAll,
   freezeTargets,
   isPronoun,
   beginPlanRun,
   namesOf,
   norm,
   panelFor,
+  recipients,
   resolveRef,
   resolveRefs,
   resolveTeam,
   runAction
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
-import { askHelm, dismissHelm, pickHelmOption, runHelmOption, showHelm, useHelm } from './helm/helm'
-import { cycleFront, frontItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, takesAnswer, useHelm, wordsOf } from './helm/helm'
+import { cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { covers, settled } from '../lib/onScreen'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -105,18 +111,18 @@ export function parseDictation(raw: string): Dictation | null {
   const mentions: string[] = []
   let rest = text
   for (;;) {
-    const m = /^@([\w.-]+)[\s,:]*/.exec(rest)
-    const name = m?.[1]
-    if (!m || !name) break
+    const word = /^@([\p{L}\p{M}\p{N}_.-]+)/u.exec(rest)?.[1]
+    if (!word) break
+    const name = mentioned(word) ?? word
     mentions.push(name)
-    rest = rest.slice(m[0].length)
+    rest = rest.slice(1 + name.length).replace(/^[.-]*[\s,:]*/, '')
   }
   if (mentions.length) {
     if (!rest.trim()) return null
     return { targets: mentions, text: rest.trim() }
   }
   // spoken: "at Maya, …" / "to Maya, …" / "Maya, …" / "Maya 2: …" / "hey Maya, …"
-  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\w][\w .'-]{0,40}?)\s*[,:]\s*(.+)$/is.exec(text)
+  const m = /^(?:(?:hey|ok|okay)\s+)?(?:at|to|@)?\s*([\p{L}\p{N}_][\p{L}\p{M}\p{N}_ .'-]{0,40}?)\s*[,:]\s*(.+)$/isu.exec(text)
   if (!m) return null
   const [, addressed = '', body = ''] = m
   const who = addressed.replace(/\s+(\d+|one|two|three|four|five|six|seven|eight|nine)$/i, (_x, n) => ` ${NUMBER_WORDS[n.toLowerCase()] ?? n}`)
@@ -197,6 +203,12 @@ function rulePanel(t: string): LocalPlan | null {
   const p = panelFor(asked)
   if (!p) return null
   return { actions: [{ type: 'openPanel', name: asked.replace(/^(the|my)\s+/, '') }], say: `Opening ${asked}.` }
+}
+
+/** Only today's: another day's is not something there is. */
+function ruleDigest(t: string): LocalPlan | null {
+  if (!/^((write|make|create|show|give|get|open) )?((me|the|a|my|today['’]?s|daily|end of day|end-of-day) )*digest( (of|for) (today|the day))?$/.test(t)) return null
+  return { actions: [{ type: 'digest' }], say: '' }
 }
 
 function ruleZoom(t: string): LocalPlan | null {
@@ -371,9 +383,11 @@ function splitAddress(rest: string, verb: string): { who: string; body: string }
     if (before !== undefined) return before
     const ids = String(resolveRef(n))
     const words = strip(n).split(' ')
+    // beside a name a sign is no part of it, as names are compared without
+    const sign = (w: string) => words.length > 1 && !/[\p{L}\p{M}\p{N}]/u.test(w)
     // a word that is in no name: "maya a", "maya -". One wrong letter in a name is not one: dictation gets names wrong
-    const stray = words.some((w, i) => !norm(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
-    const exact = known.includes(n) || known.includes(`the ${n}`) || (n.split(' ').every(norm) && known.some((k) => norm(k) === norm(n)))
+    const stray = words.some((w, i) => sign(w) || (norm(w).length < 2 && String(resolveRef(words.toSpliced(i, 1).join(' '))) === ids))
+    const exact = known.includes(n) || known.includes(`the ${n}`) || (!n.split(' ').some(sign) && known.some((k) => norm(k) === norm(n)))
     const how = exact ? 'exact' : ids && !stray ? 'near' : ''
     seen.set(n, how)
     return how
@@ -442,6 +456,8 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!got?.body) return null
   const targets = targetsOf(got.who)
   if (!refsOrNull(targets)) return null
+  // "get build to work on Windows", "make build, lint and test pass": a goal, and a shell of that name would run the rest
+  if (/^(have|get|make|let)$/.test(verb) && recipients({ type: 'send', targets, text: got.body, submit: true }).ids.some(isShell)) return null
   return { actions: [{ type: 'send', targets, text: ownWords(original, got.body), submit: true }], say: '' }
 }
 
@@ -466,6 +482,7 @@ function ownWords(original: string, body: string): string {
 const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleStopAll,
   ruleWorkspace,
+  ruleDigest,
   ruleZoom,
   rulePanel,
   ruleHandoff,
@@ -550,8 +567,8 @@ function snapshot() {
 
 /** The board-action schema, shared by the planner and Helm prompts. */
 export const ACTION_SCHEMA = `Action schema (use console ids or exact console names, team ids or names):
-- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console>?"}
-- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true}
+- {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console; none for a shell>?"}
+- {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true} (a console of agent "shell" gets it only by its own id or name)
 - {"type":"pause","targets":[...]} / {"type":"resume","targets":[...]} / {"type":"kill","targets":[...]}
 - {"type":"pauseAll"} (pauses every console in every workspace; only for "stop everything")
 - {"type":"group","targets":[...consoles],"name":"<team name>","role":"<role>"}
@@ -560,6 +577,7 @@ export const ACTION_SCHEMA = `Action schema (use console ids or exact console na
 - {"type":"handoff","from":["<console>"],"toAgent":"<agent id>","note":"<extra instruction>?"}
 - {"type":"openPanel","name":"missionMap|loops|memory|documents|diagrams|code|markdown|usage|settings|presets|composer|orchestrator|git|ci|accounts|skills|chat|journal|sweep"}
 - {"type":"focus","target":"<console or team>"} / {"type":"zoom","mode":"in|out|fit"} / {"type":"newWorkspace","name":"<name>?"}
+- {"type":"digest"} (puts today's digest on the board: what was merged, what waits for the user, checks, tokens)
 - {"type":"say","text":"<answer>"} (for questions about the board; answer from the snapshot)`
 
 function plannerPrompt(text: string): string {
@@ -632,22 +650,40 @@ const QUIET: Action['type'][] = ['zoom', 'focus', 'openPanel']
 
 async function execute(actions: Action[], sayText: string) {
   beginPlanRun()
-  const results: { ok: boolean; line: string }[] = []
+  const made = new Map<string, string>()
+  const results: ActionResult[] = []
+  const sayActions: string[] = []
+  // Work that did not reach the next agent is still with the one before. So a handoff that fails ends the plan, and
+  // after a start or a message that failed nobody is closed: they may have been the replacement, and the word to it.
+  // ponytail: after those two that goes for whoever would be closed, also one that has nothing to do with it
+  let failed: 'handoff' | 'other' | undefined
+  const left: Action[] = []
   for (const a of actions) {
-    if (a.type === 'say') continue
-    try {
-      results.push(await runAction(a))
-    } catch (e: any) {
-      results.push({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` })
+    if (failed === 'handoff' || (failed && (a.type === 'kill' || a.type === 'deleteTeam'))) {
+      left.push(a)
+      continue
     }
+    if (a.type === 'say') {
+      sayActions.push(a.text)
+      continue
+    }
+    const r = await runAction(a, made).catch((e): ActionResult => ({ ok: false, line: `${describe(a)} failed: ${e?.message ?? e}` }))
+    results.push(r)
+    if (!r.ok && a.type === 'handoff') failed = 'handoff'
+    else if (!r.ok && (a.type === 'spawn' || a.type === 'send')) failed = 'other'
   }
+  // in short: it is read aloud too, and the plan has shown all of it
+  const steps = describeAll(left, 'short').join(', ')
+  const rest = steps && `Not done after that: ${steps}`
+  if (rest) results.push({ ok: false, line: rest })
   for (const r of results) if (r.line) thread().add(r.ok ? 'system' : 'error', r.line)
-  const sayActions = actions.flatMap((a) => (a.type === 'say' ? [a.text] : []))
   sayActions.forEach((x) => thread().add('system', x))
   const failures = results.filter((r) => !r.ok)
-  const said = [sayText, ...sayActions].filter(Boolean).join(' ')
+  const words = [sayText, ...sayActions].filter(Boolean)
+  const said = words.length ? [...words, ...results.map((r) => r.note)].filter(Boolean).join(' ') : ''
   const quiet = actions.every((a) => QUIET.includes(a.type))
-  const spoken = failures[0]?.line ?? (said || (quiet ? '' : results[results.length - 1]?.line || 'Done.'))
+  const wrong = failures[0]?.line
+  const spoken = wrong ? (rest ? `${wrong.replace(/\.$/, '')}. ${rest}` : wrong) : said || (quiet ? '' : results[results.length - 1]?.line || 'Done.')
   const caption = failures.length ? failures.map((r) => r.line).join(' · ') : said || results.map((r) => r.line).filter(Boolean).join(' · ')
   if (caption) showReply(caption)
   if (spoken) speak(spoken)
@@ -658,26 +694,24 @@ async function execute(actions: Action[], sayText: string) {
 // is for the project it was asked in, for a minute: not for whatever board is open when someone
 // finally says "confirm".
 const CONFIRM_RE = /^(confirm|confirmed|yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|proceed|affirmative|correct|confirm it)( please)?$/
-const CANCEL_RE = /\b(cancel|no|nope|stop|never ?mind|abort|don'?t|wait|forget it|scratch that|not now)\b/
+const CANCELS = "cancel|no|nope|stop|never ?mind|abort|don'?t|wait|forget it|scratch that|not now"
+const CANCEL_RE = new RegExp(`\\b(${CANCELS})\\b`)
+/** The words that a plan asks for, which are for nothing else. All of a longer name is a button's. */
+const FOR_PLAN = /^(confirm(ed| it)?|cancel( it| that| the plan)?)( please)?$/
+/** Nothing but a no: "no, use the other one" is an answer to somebody's question. */
+const ONLY_CANCEL = new RegExp(`^((ok|okay|no) )?(${CANCELS})( it| that| the plan)?( please)?$`)
 const PENDING_MS = 60_000
 
-/** The parked plan, while it still applies: same project, asked recently. */
-function livePending() {
-  const p = useVoice.getState().pending
-  if (!p) return null
-  if (p.projectId === useApp.getState().project?.id && Date.now() - p.at < PENDING_MS) return p
-  setVoice({ pending: null })
-  return null
-}
-
 export async function confirmPending() {
-  const p = livePending()
+  const p = useVoice.getState().pending
   if (!p) return
   setVoice({ pending: null })
-  // its steps name what was in front of the user then (freezeTargets): another workspace now is
+  // its steps name what was in front of the user then (freezeTargets): another project or workspace now is
   // another board, and a confirm said to it is not about the plan that was described
-  if (p.workspaceId !== undefined && p.workspaceId !== useApp.getState().project?.activeWorkspaceId) {
-    reply('The board changed since I asked, so I did nothing. Say it again.')
+  const { project } = useApp.getState()
+  const moved = p.projectId !== project?.id || (p.workspaceId !== undefined && p.workspaceId !== project?.activeWorkspaceId)
+  if (moved || Date.now() - p.at >= PENDING_MS) {
+    reply(`${moved ? 'The board changed since I asked' : 'I asked more than a minute ago'}, so I did nothing. Say it again.`)
     return
   }
   thread().add('system', 'Confirmed.')
@@ -691,18 +725,22 @@ export function cancelPending() {
 }
 
 /** Run board actions, or park them behind a spoken / clicked confirm when they need one. */
-export async function plan(actions: Action[], sayText: string, userText: string, fromPlanner: boolean) {
-  if (!actions.length) {
+export async function plan(said: Action[], sayText: string, userText: string, fromPlanner: boolean) {
+  if (!said.length) {
     reply(sayText || "I'm not sure what to do with that.")
     return
   }
-  const steps = actions.filter((a) => a.type !== 'say').map(describe)
+  // what is asked about is what runs, whatever comes to the board or leaves it meanwhile
+  const actions = freezeTargets(said).map((a) => (fromPlanner && a.type === 'handoff' ? { ...a, byModel: true } : a))
+  const steps = describeAll(actions)
   if (steps.length) thread().add('plan', `Plan · ${steps.join(' → ')}`)
+  // a model's words, which nobody has read yet
+  if (fromPlanner && !(await mayRunIn(actions))) return reply('Cancelled.')
   const reasons = confirmReasons(actions, userText, fromPlanner)
   if (reasons.length) {
     const prompt = confirmPrompt(actions)
     const project = useApp.getState().project
-    setVoice({ pending: { id: uid('plan'), actions: freezeTargets(actions), steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
+    setVoice({ pending: { id: uid('plan'), actions, steps, prompt, say: sayText, projectId: project?.id ?? '', workspaceId: project?.activeWorkspaceId, at: Date.now() }, captionUntil: 0 })
     thread().add('system', prompt)
     speak(prompt)
     return
@@ -713,15 +751,17 @@ export async function plan(actions: Action[], sayText: string, userText: string,
 const SPOKEN_INDEX: Record<string, number> = { one: 0, first: 0, '1': 0, two: 1, second: 1, '2': 1, three: 2, third: 2, '3': 2, four: 3, fourth: 3, '4': 3 }
 
 /** Which of the Inbox front card's buttons a short spoken answer means, if any. */
-export function inboxPick(light: string): number | 'next' | null {
-  const f = frontItem()
+export function inboxPick(said: string): number | 'next' | null {
+  const f = openItem()
   if (!f) return null
-  const t = light.replace(/\b(please|the|it|that)\b/g, ' ').replace(/\s+/g, ' ').trim()
+  const short = (s: string) => wordsOf(wordsOf(s).replace(/\b(please|the|it|that)\b/g, ' '))
+  const t = short(said)
+  if (!t) return null
   if (/^(next|skip|next one)$/.test(t)) return 'next'
   const m = /^(?:option|number|choice|answer)? ?(one|two|three|four|first|second|third|fourth|[1-4])(?: one)?$/.exec(t)
   const spokenAt = m ? SPOKEN_INDEX[m[1] ?? ''] : undefined
   if (spokenAt !== undefined && spokenAt < f.actions.length) return spokenAt
-  const byLabel = f.actions.findIndex((a) => a.label.toLowerCase().replace(/[^a-z ]/g, '').trim() === t)
+  const byLabel = f.actions.findIndex((a) => short(a.label) === t)
   if (byLabel >= 0) return byLabel
   // a plain yes allows a prompt, but never merges: that takes saying "merge" (the button's label, above)
   if (f.kind === 'approval') {
@@ -737,9 +777,74 @@ export function inboxPick(light: string): number | 'next' | null {
   return null
 }
 
-/** Push-to-talk began: remember which Inbox card the user is looking at as they speak. */
+/** Whether they all have a place in common. */
+const meet = (...boxes: DOMRect[]) =>
+  Math.max(...boxes.map((b) => b.left)) < Math.min(...boxes.map((b) => b.right)) && Math.max(...boxes.map((b) => b.top)) < Math.min(...boxes.map((b) => b.bottom))
+
+/**
+ * Whether the Inbox's card or Oracle's is behind something, where nobody can read what an answer would be for. A drawer
+ * and the panel for diagrams stand beside them, but reach over them in a small window, and where a console fills the
+ * screen: then it goes by the command, of which nothing that shows may be hidden, and without one by the middle of the
+ * card and what is worth a look on it.
+ */
+function covered(): boolean {
+  if (covers(useApp.getState().panel?.name)) return true
+  const box = (e: Element) => e.getBoundingClientRect()
+  const beside = [...document.querySelectorAll('.drawer, .dg-panel')].map(box)
+  return ['.inbox-tray', '.helm-card'].some((what) => {
+    // (of two Inboxes the last one is over the console that fills the screen)
+    const card = [...document.querySelectorAll(what)].at(-1)
+    if (!card) return false
+    const { left, top, width, height } = box(card)
+    // (what shows of it: the command scrolls in its box, and all of it in the card)
+    const read = [...card.querySelectorAll('.it-cmd span, .it-review')].map((e) => [box(e), box(e.parentElement!), box(card)])
+    if (!card.querySelector('.it-cmd')) read.push([new DOMRect(left + width / 2, top + height / 2, 1, 1)])
+    return beside.some((b) => read.some((r) => meet(b, ...r)))
+  })
+}
+
+/** Said in the caption, unless that is behind a dialog or a panel, or has the plan and no room for a reply. */
+function tell(line: string) {
+  const app = useApp.getState()
+  if (!app.confirms.length && !covered() && !useVoice.getState().pending) showReply(line)
+  else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
+}
+
+/** Tells the user what to do where a bare answer went to nobody. */
+function unanswered() {
+  tell(`Nothing was answered. ${
+    useApp.getState().confirms.length ? 'Click a button in the open question first.'
+    : useVoice.getState().pending ? `Say “confirm” or “cancel” for the plan${covered() ? '' : ', or click a button'}.`
+    : covered() ? 'Close the open panel first.'
+    : `Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`}`)
+}
+
+/**
+ * An empty Enter, a number, a yes or a button's name that comes with two things in front it could be for: a plan that
+ * waits, a card of Oracle's with a button, the Inbox's card. It answers neither, and the user is told what to do.
+ * A plan takes no key and no number at all, and a yes only where nothing else is in front. What counts is what
+ * is on the screen, so a plan that is too old to run holds them as well. A dialog comes before all of them, and a card
+ * that is covered takes none.
+ */
+export function held(yes = false): boolean {
+  const others = [takesAnswer(useHelm.getState()), openItem()].filter(Boolean).length
+  if (!useApp.getState().confirms.length && (useVoice.getState().pending ? yes && !others : others < (covered() ? 1 : 2))) return false
+  unanswered()
+  return true
+}
+
+/**
+ * Whether what is typed is for a plan that waits or for Oracle's summary, also where an agent in front of the Inbox, or
+ * the one that is selected, would get it: the words that the plan asks for, and those that close the summary.
+ */
+export function forOracle(text: string): boolean {
+  const words = wordsOf(text)
+  return (!!useVoice.getState().pending && (CONFIRM_RE.test(words) || ONLY_CANCEL.test(words))) || (!!useHelm.getState().tried && CLOSE.test(words))
+}
+
+/** Push-to-talk began: what the user says is about what is on screen now. */
 export function noteListening() {
-  setVoice({ heardFront: frontItem()?.key ?? null })
+  setVoice({ heardAt: performance.now() })
 }
 
 /** Entry point for the command bar, the chat drawer and push-to-talk. */
@@ -750,7 +855,7 @@ export async function runCommand(raw: string, source: Source) {
   if (!app.project) return
   thread().add('user', text, source)
   setVoice({ transcript: text, reply: '', captionUntil: Date.now() + 8000 })
-  const light = text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
+  const light = text.toLowerCase().replace(/’/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
 
   // 0. "stop everything" comes before whatever else its "stop" could mean: a no to a waiting plan, or
   // quiet, please
@@ -762,10 +867,56 @@ export async function runCommand(raw: string, source: Source) {
     return plan(stop.actions, stop.say, text, false)
   }
 
-  // 1. confirmation
-  if (livePending()) {
+  // what it is to Oracle's card and to the Inbox's, if they are up. It can be a number, or have a name in any script
+  const words = wordsOf(text)
+  const pick = pickHelmOption(words)
+  const inbox = inboxPick(words)
+  const { pending } = useVoice.getState()
+  // Transcribing takes a moment, and what is in front can change meanwhile (a new charter takes the front, the
+  // prompt is answered elsewhere): a "yes" said to one approval must not approve the next, nor run what is left
+  const began = source === 'voice' ? useVoice.getState().heardAt : performance.now()
+  const moved = !settled(began)
+  const sayMoved = () => tell('What was in front has just changed, so nothing was answered.')
+  const answer = (i: number) => {
+    const f = openItem()
+    if (!f || moved) return sayMoved()
+    showReply(`${f.actions[i]!.label}.`, 1500)
+    return runInboxAction(f, i)
+  }
+  const closeCard = () => {
+    dismissHelm()
+    stopSpeaking()
+    // Oracle may be at a question or a charter beside it: these two words are for that as well, "close it" is not
+    if (/^(cancel|never ?mind)$/.test(light)) useVoice.getState().cancelThinking?.()
+    showReply('Okay.', 1500)
+  }
+
+  const yes = YES.test(light) || CONFIRM_RE.test(light)
+  const bare = yes || NUMBER.test(words) || pick === 'step' || typeof inbox === 'number'
+  if (app.confirms.length && (bare || pick === 'dismiss' || CLOSE.test(words) || (pending && ONLY_CANCEL.test(light)))) return unanswered()
+
+  // what is covered takes no answer, by whatever name. The plan does all the same, by the words that it asks for
+  if (covered() && (pick !== null || inbox !== null || (CLOSE.test(words) && openItem())) && !(pending && (CONFIRM_RE.test(light) || CANCEL_RE.test(light)))) return unanswered()
+
+  // 1. words that close are for Oracle's card, then for the Inbox's, and never for a plan that waits
+  if (pick === 'dismiss' && !CANCEL_RE.test(light)) return closeCard()
+  if (CLOSE.test(words)) {
+    const i = source === 'voice' ? (openItem()?.actions.findIndex((a) => a.label === 'Dismiss') ?? -1) : -1
+    if (i >= 0) return answer(i)
+    if (pending) return unanswered()
+  }
+
+  // 2. a bare answer, where it could be for two, or was for something that is gone. The words that a plan asks for are for the plan
+  if (bare && !(pending && FOR_PLAN.test(light))) {
+    if (held(yes)) return
+    if (moved) return sayMoved()
+  }
+  if (source === 'voice' && inbox === 'next') return cycleFront(1)
+
+  // 3. a plan that waits
+  if (pending) {
     if (CANCEL_RE.test(light)) return cancelPending()
-    if (CONFIRM_RE.test(light)) return confirmPending()
+    if (CONFIRM_RE.test(light)) return settled(began, ['plan']) ? confirmPending() : sayMoved()
     setVoice({ pending: null })
     thread().add('system', 'Previous plan dropped.')
   }
@@ -777,35 +928,14 @@ export async function runCommand(raw: string, source: Source) {
     reply(`Brainstorming ${topic} with a panel of three. Ideas land on the board.`)
     return
   }
-  // spoken answers to the Inbox's front card: "allow", "deny", "merge", "option two", "next"
-  if (source === 'voice' && !useHelm.getState().card) {
-    const i = inboxPick(light)
-    if (i === 'next') return cycleFront(1)
-    const f = frontItem()
-    const action = f && i != null ? f.actions[i] : undefined
-    if (f && i != null && action) {
-      // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the
-      // front, the prompt is answered elsewhere): a "yes" said to one approval must not approve the next
-      if (f.key !== useVoice.getState().heardFront) {
-        showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
-        return
-      }
-      showReply(`${action.label}.`, 1500)
-      return runInboxAction(f, i)
-    }
-  }
-  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it
-  if (useHelm.getState().card) {
-    const pick = pickHelmOption(light)
-    if (pick === 'dismiss') {
-      dismissHelm()
-      stopSpeaking()
-      showReply('Okay.', 1500)
-      return
-    }
-    if (pick != null) return runHelmOption(pick)
-    dismissHelm()
-  }
+  // 4. spoken answers to the Inbox's front card: "allow", "deny", "merge", "option two"
+  if (source === 'voice' && typeof inbox === 'number') return answer(inbox)
+  // a Helm card is up: "yes" / "the second one" picks, "no" dismisses, anything else replaces it. A summary is
+  // dismissed as well, but no word clicks its button
+  if (pick === 'dismiss') return closeCard()
+  if (pick === 'step' && useHelm.getState().tried?.to) return unanswered()
+  if (typeof pick === 'number') return runHelmOption(pick)
+  if (useHelm.getState().card) dismissHelm()
   if (/^(stop|stop talking|shut up|be quiet|quiet|silence|cancel|never ?mind)$/.test(light)) {
     stopSpeaking()
     useVoice.getState().cancelThinking?.()
@@ -813,17 +943,17 @@ export async function runCommand(raw: string, source: Source) {
     return
   }
 
-  // 2. dictation / direct orders: voice only types ("the Enter is yours"), typed @mentions submit
+  // 5. dictation / direct orders: voice only types ("the Enter is yours"), typed @mentions submit
   const d = parseDictation(text)
   if (d) {
     const submit = source === 'typed'
-    const { ids, missing } = resolveRefs(d.targets)
-    if (ids.length) {
-      const action: Action = { type: 'send', targets: d.targets, text: d.text, submit }
+    const action = { type: 'send' as const, targets: d.targets, text: d.text, submit }
+    const { ids, left, missing } = recipients(action)
+    if (ids.length || left.length) {
       if (ids.length > 6) return plan([action], '', text, false)
       const r = await runAction(action)
       thread().add(r.ok ? 'system' : 'error', r.line)
-      showReply(submit ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours`)
+      showReply(submit || !r.ok ? r.line : `Typed into ${namesOf(ids, 4)} · the Enter is yours${left.length ? `. ${leftOut(left)}` : ''}`)
       if (missing.length) app.toast(`No console matches ${missing.map((m) => '@' + m).join(', ')}`, 'warn')
       return
     }
@@ -833,11 +963,11 @@ export async function runCommand(raw: string, source: Source) {
     }
   }
 
-  // 3. local rules
+  // 6. local rules
   const local = parseLocal(text)
-  if (local) return plan(local.actions, local.say, text, false)
+  if (local) return plan(source === 'voice' ? local.actions.map((a) => (a.type === 'send' ? { ...a, spoken: true } : a)) : local.actions, local.say, text, false)
 
-  // 4. Helm reads the whole board and suggests the best route
+  // 7. Helm reads the whole board and suggests the best route
   let helmFailed = false
   if (app.settings.helm !== false) {
     try {
@@ -857,7 +987,7 @@ export async function runCommand(raw: string, source: Source) {
   const board = looksLikeBoardCommand(text)
   if (helmFailed) app.toast(`Oracle couldn't plan that. ${board ? 'The planner is asked instead.' : 'It goes to the Lead when you confirm the card that opens.'}`, 'warn')
 
-  // 5a. work for the team: anything that isn't about the board itself goes to the Lead
+  // 8a. work for the team: anything that isn't about the board itself goes to the Lead
   if (!board) {
     try {
       const lead = await sendGoal(text)
@@ -873,7 +1003,7 @@ export async function runCommand(raw: string, source: Source) {
     return
   }
 
-  // 5b. CLI planner for board commands the local rules didn't catch
+  // 8b. CLI planner for board commands the local rules didn't catch
   try {
     const asked = useApp.getState().project?.id
     const res = await askPlanner(text)

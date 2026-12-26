@@ -9,9 +9,10 @@ test('every main handler has an explicit preload allowlist entry', () => {
   for (const m of source.matchAll(/\bipc(?:Main)?\.(handle|on)\(\s*'([^']+)'/g)) assert.ok((m[1] === 'handle' ? INVOKE_CHANNELS : SEND_CHANNELS).includes(m[2] as never), m[2])
 })
 test('dangerous malformed requests are refused before dispatch', () => {
-  for (const [channel, args] of [['unknown:command', []], ['goal:check', ['/tmp', {}]], ['pty:resize', ['id', Infinity, 20]], ['cli:run', [{ prompt: 'hello' }]], ['store:setGlobal', ['__proto__', {}]], ['remote:enable', ['all']], ['recovery:apply', [null]]] as [string, unknown[]][]) assert.throws(() => validateIpc(channel, args))
+  for (const [channel, args] of [['unknown:command', []], ['goal:check', ['/tmp', {}]], ['pty:resize', ['id', Infinity, 20]], ['cli:run', [{ prompt: 'hello' }]], ['store:setGlobal', ['__proto__', {}]], ['remote:enable', ['all']], ['recovery:apply', [null]], ['fleet:diff', ['p', {}]], ['fleet:diff', ['p', 'a.ts', {}]], ['journal:read', ['team']], ['journal:read', [null]], ['journal:read', [{ days: '7' }]], ['journal:read', [{ limit: NaN }]], ['journal:read', [{ kind: ['team', 7] }]], ['journal:read', [{ strict: 'yes' }]]] as [string, unknown[]][]) assert.throws(() => validateIpc(channel, args))
   validateIpc('goal:check', ['/tmp', 'npm test'])
   validateIpc('pty:resize', ['id', 80, 24])
+  for (const args of [[], [undefined], [{ days: 7, limit: 200 }], [{ kind: 'team', days: undefined }], [{ kind: 'check', strict: true }], [{ kind: ['check', 'team'] }]]) validateIpc('journal:read', args)
 })
 test('web tiles and child frames cannot call privileged IPC', () => {
   const mainFrame = {}
@@ -33,7 +34,7 @@ test('every invoke channel is typed, or one of the frozen legacy ones: a new cha
   // the channels that touch files, repositories and teams are all typed, and stay so
   assert.deepEqual(UNTYPED_CHANNELS.filter((c) => /^(fs|git|fleet):/.test(c)), [])
   // the list only shrinks
-  assert.ok(UNTYPED_CHANNELS.length <= 51, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
+  assert.ok(UNTYPED_CHANNELS.length <= 50, `UNTYPED_CHANNELS grew to ${UNTYPED_CHANNELS.length}`)
 })
 
 test('a typed channel is called through request(), not invoke()', () => {
