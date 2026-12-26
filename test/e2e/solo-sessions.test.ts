@@ -100,7 +100,7 @@ const nodes = () => state<any[]>('s.project.workspaces.flatMap((w) => w.nodes).f
 /** as a person's keys arrive, wherever the focus is */
 const press = (key: string, init: object = {}) => app.eval(({ key, init }) => void (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })), { key, init })
 
-test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async () => {
+test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async (t) => {
   const cwd = starts()[0].cwd
   const save = (files: Record<string, string>, message: string) => {
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text)
@@ -115,6 +115,11 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   // git cannot say what a push would take along: that is no reason not to merge
   const broken = path.join(repo, '.git', 'refs', 'remotes', 'origin', 'broken')
   git(sb, repo, 'remote', 'add', 'origin', path.join(sb.dir, 'nowhere.git'))
+  // also where this test fails: the one of the pull request has an origin of its own
+  t.after(() => {
+    fs.rmSync(broken, { force: true })
+    git(sb, repo, 'remote', 'remove', 'origin')
+  })
   fs.mkdirSync(path.dirname(broken), { recursive: true })
   fs.writeFileSync(broken, `${'1'.repeat(40)}\n`)
   await app.click('[title^="Finish its worktree"]')
@@ -149,24 +154,23 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   assert.deepEqual(await app.eval(() => [...document.querySelectorAll<HTMLButtonElement>('.btn')].filter((b) => b.textContent!.trim().startsWith('Commit and ')).map((b) => b.disabled)), [true, false])
   // the file that is committed first brings nothing new: one click does all of it
   await app.click('.btn.primary', 'Commit and merge')
-  await app.waitFor(() => fs.readFileSync(path.join(repo, 'a.ts'), 'utf8').includes('two = 3'), { label: 'the merge' })
-  assert.match(git(sb, repo, 'log', '--format=%s', '-3'), /Two is three/)
+  // not by the file: git writes the files of a merge before it makes the commit
+  await app.waitFor(() => /Two is three/.test(git(sb, repo, 'log', '--format=%s', '-3')), { label: 'the merge' })
+  assert.match(fs.readFileSync(path.join(repo, 'a.ts'), 'utf8'), /two = 3/)
   assert.ok(!fs.existsSync(ran), 'the commit ran a hook')
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
-  assert.ok(!(await nodes()).some((n) => n.data.cwd === cwd), 'its console closed')
+  assert.ok(!(await nodes()).some((n) => n.data.soloBranch), 'its console closed')
   await app.waitFor(() => git(sb, repo, 'branch', '--list', 'solo/*') === '', { label: 'its branch gone' })
-  fs.rmSync(broken)
-  git(sb, repo, 'remote', 'remove', 'origin')
 })
 
 test('that merge is in the Night log, under the folder the board knows it by', async () => {
-  const [e] = await app.invoke('journal:read', { days: 1, kind: 'fleet.merge' })
-  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 5, 85, 1])
+  const e = await app.waitFor(async () => (await app.invoke('journal:read', { days: 1, kind: 'fleet.merge' }))[0], { label: 'the entry' })
+  assert.deepEqual([e.detail?.title, e.detail?.files, e.detail?.added, e.detail?.removed], ['Two is three', 5, 85, 1])
   assert.equal(e.project, await state('s.project.path'))
 })
 
 test('the quick switcher opens over a terminal, and goes to a file, a session and a console', async () => {
-  const [fork] = await nodes()
+  const fork = (await nodes()).find((n) => !n.data.soloBranch)
   await app.eval(() => (document.querySelector('.xterm-helper-textarea') as HTMLElement).focus())
   await press('K', { ctrlKey: true, shiftKey: true })
   const box = '[aria-label^="Go to a console"]'
@@ -198,7 +202,7 @@ test('the quick switcher opens over a terminal, and goes to a file, a session an
 })
 
 test('a console moves to a window of its own and back, with its keys and screen', async () => {
-  const [fork] = await nodes()
+  const fork = (await nodes()).find((n) => !n.data.soloBranch)
   await app.click('[title="Open in its own window"]')
   const win = await app.target((url) => url === 'about:blank')
   try {
@@ -317,7 +321,7 @@ test('a file that is committed on the way to the merge is looked through, and th
   assert.equal(git(sb, cwd, 'status', '--porcelain', '--', 'mail.ts'), '')
 
   await app.click('.btn.primary', 'Merge')
-  await app.waitFor(() => fs.existsSync(path.join(repo, 'mail.ts')), { label: 'the merge' })
+  await app.waitFor(() => git(sb, repo, 'rev-parse', 'HEAD') !== was, { label: 'the merge' })
   assert.equal(git(sb, repo, 'rev-parse', 'HEAD^2').trim(), committed, 'what was on screen, and no second commit')
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
 })
