@@ -376,7 +376,7 @@ export const ACTIVE_WINDOW_MS = 3000
 export const QUIET_MS = 2000
 /** This long after an answer the console counts as going on with its turn, and the question as answered though it is still drawn. */
 export const ANSWERED_MS = 2000
-/** This long at most a console that has printed nothing since an answer takes no other one. */
+/** This long at most a console that has printed nothing since an answer takes no other one from the user. */
 export const SILENT_MS = 15_000
 /** Chunks in the activity window that mean a hooked CLI started a turn by itself after stopping. */
 export const SUSTAINED_CHUNKS = 12
@@ -450,9 +450,12 @@ export class StatusTracker {
     return !!this.given && within(now, this.given.printed ?? this.given.at, ANSWERED_MS) && !(this.hook && this.hook.at > this.given.at)
   }
 
-  /** Answered, and nothing printed since: it hangs, or the key got lost. Another answer could be for the question that comes next. */
-  silent(now: number): boolean {
-    return !!this.given && !this.given.printed && within(now, this.given.at, SILENT_MS)
+  /**
+   * Answered, and nothing printed since: it hangs, or the key got lost. Another answer could be for the question that
+   * comes next. With `now` only for SILENT_MS: the user can look and decide, a team rule cannot.
+   */
+  silent(now?: number): boolean {
+    return !!this.given && !this.given.printed && (now === undefined || within(now, this.given.at, SILENT_MS))
   }
 
   /**

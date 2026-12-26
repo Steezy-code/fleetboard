@@ -292,7 +292,7 @@ test('a message for a console that hangs after an answer waits, also between its
   await new Promise((r) => setTimeout(r, 350))
 })
 
-test('a team rule does not press again in a console that hangs after its first answer: the card is there, and stays', async () => {
+test('a team rule never presses again in a console that has printed nothing since its answer: the card is there, and stays for the user', async () => {
   const member = { id: 'a', name: 'Maya', role: 'worker', leadId: 'lead', agentId: 'claude', projectId: 'p', cwd: home, status: 'working', createdAt: Date.now() }
   useFleet.setState({ state: { projectId: 'p', projectPath: home, members: { a: member }, tasks: [], messages: [], asks: [], ready: null } } as never)
   useTeamRules.setState({ rules: [{ leadId: 'lead', command: 'ls -la', fingerprint: 'f' }] } as never)
@@ -307,10 +307,22 @@ test('a team rule does not press again in a console that hangs after its first a
   assert.equal(card(), 'ls -la')
   const cards: (string | null)[] = []
   const stop = useInbox.subscribe(() => cards.push(card()))
-  for (let i = 0; i < 4; i++) await look(1500)
+  for (const ms of [1500, 1500, 1500, 1500, 14_000, 3_600_000, -7_200_000, 1500]) await look(ms)
   stop()
-  assert.deepEqual(typed, ['\r'])
+  assert.deepEqual(typed, ['\r'], 'not after the 15 seconds either, nor with the clock set back')
   assert.deepEqual([...new Set(cards)], ['ls -la'], 'no blinking each time it is read')
+  // the user can answer it there, and that is an answer that the rule waits for as well
+  await look(3_700_000 + 3_600_000)
+  press(frontItem()!, 0)
+  await settle()
+  for (const ms of [2500, 20_000]) await look(ms)
+  assert.deepEqual(typed, ['\r', '\r'])
+  // once it prints, the rule answers as before
+  await draw(WORKING)
+  await look(100)
+  await draw(dialog('ls -la'))
+  await look(2500)
+  assert.deepEqual(typed, ['\r', '\r', '\r'])
 })
 
 test('the same question again in the same turn, which a CLI reports before it draws it, is there at once and stays', async () => {

@@ -803,7 +803,8 @@ export class PtyManager {
     const drawn = detectPrompt(s.screen.view())
     // answered a moment ago, on the phone perhaps: a second answer would be for the question that comes next
     const prompt = drawn && s.tracker.wasAnswered(drawn, Date.now()) ? null : drawn
-    if (prompt && s.tracker.silent(Date.now())) return { ok: false, reason: 'silent' }
+    // (a team rule's yes waits until it prints again, however long that is)
+    if (prompt && s.tracker.silent(command === undefined ? Date.now() : undefined)) return { ok: false, reason: 'silent' }
     if (command !== undefined && commandOf(prompt) !== command) return { ok: false, reason: prompt ? 'changed' : 'gone' }
     if (answer.seen !== undefined) {
       // given on a card: the screen must still make that card, and the option must be one it offered
