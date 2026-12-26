@@ -85,6 +85,13 @@ test('a merge finds the ignored files of the user’s it would overwrite (a real
   assert.deepEqual(await finds(['local']), ['local/notes.txt'])
   assert.deepEqual(await finds(['.env/a/b.ts', 'cache/new.ts', 'src/a.ts/b.ts']), ['.env'])
   assert.deepEqual(await finds(['cache', 'local', '.env'], [], '160000'), ['.env'], 'a submodule takes a folder as it is')
+  // more than fit on one command line
+  const many = Array.from({ length: 1200 }, (_, i) => `many/a folder with a name of some length ${i}`)
+  for (const f of many) {
+    fs.mkdirSync(path.join(repo, f), { recursive: true })
+    fs.writeFileSync(path.join(repo, f, '.env'), 'KEY=1\n')
+  }
+  assert.deepEqual(await finds(many), many.map((f) => `${f}/.env`).sort())
   await assert.rejects(ignoredInTheWay(path.join(repo, '.git'), incoming, 'HEAD'), /^Error: Not merged: whether .* could not be checked \(fatal: /, 'nor is it none where git does not say which folder it is')
   await assert.rejects(ignoredInTheWay(repo, ['.env'], '1'.repeat(40), 'Not undone'), /^Error: Not undone: whether .* could not be checked \(fatal: /, 'or what comes')
 })

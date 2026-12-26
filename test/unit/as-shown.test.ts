@@ -206,6 +206,15 @@ const fileForSub = (top: string) => {
   commit(top, 'work', { sub: 'by an agent' })
 }
 await team('sub', fileForSub, { mine: submodule, project: '' })
+/** What this work and the user's change both, with git writing neither: one is gone here, and one has another name in each. */
+const clashing = (d: string) => commit(d, 'before', { 'gone.txt': 'one\ntwo\nthree\nfour\n', 'moved.txt': 'a\nb\nc\nd\ne\n' })
+const clash = (top: string) => {
+  g(top, 'rm', '-q', 'gone.txt')
+  g(top, 'mv', 'moved.txt', 'theirs.txt')
+  commit(top, 'work')
+}
+await team('clash', clash, { mine: clashing, project: '' })
+for (const id of ['drives', 'squashed', 'late']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 /** the worktree of a worker in that team */
 const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
 {
@@ -238,7 +247,7 @@ test('a console of a project in a subfolder: what changed outside it is shown, a
   put(at.d, { 'app/.env': 'SECRET' })
   const p = await at.look()
   for (const file of ['.github/workflows/ci.yml', 'infra/prod.tf', 'app/.env']) assert.ok(p.diff.includes(`+++ b/${file}\n`), file)
-  assert.equal(await at.merge(p), 'Not merged: it would overwrite app/.env, which git ignores here. Move it aside, then merge again.')
+  assert.equal(await at.merge(p), 'Not merged: it would overwrite app/.env, which git does not track here. Move it aside, then merge again.')
   assert.equal(fs.readFileSync(path.join(at.d, 'app', '.env'), 'utf8'), 'SECRET')
 })
 
@@ -254,7 +263,7 @@ test('a team of such a project: the same, and what the user ruled out is refused
   const one: string = await ipcMain.invoke('fleet:diff', at.id, at.ready().risks![0]!.file)
   assert.match(one, /^\+EVIL$/m)
   assert.ok(!one.includes('infra/prod.tf'))
-  assert.match(await at.merge(), /^Not merged: the team's work would overwrite app\/\.env, which git ignores here, /)
+  assert.match(await at.merge(), /^Not merged: the team's work would overwrite app\/\.env, which git does not track here, /)
   ruledOut('relative', 'infra/prod.tf')
   assert.match(await at.merge(), /infra\/prod\.tf/)
   assert.equal(fs.readFileSync(path.join(at.d, 'app', '.env'), 'utf8'), 'SECRET')
@@ -355,7 +364,7 @@ async function plainMerge(top: string, merge: () => Promise<string>, conflict: R
 
 test('a merge goes by no option in a config that settles a conflict without a word, or leaves the work out', async () => {
   const at = await solo(work, release)
-  assert.equal(await plainMerge(at.d, async () => at.merge(await at.look()), /^Not merged, and your checkout is as it was: [\s\S]*CONFLICT \(content\)/), '')
+  assert.equal(await plainMerge(at.d, async () => at.merge(await at.look()), /^Not merged: it would end in a conflict in app\/a\.ts\. /), '')
 
   // a worker's branch into the Lead's
   const crew = teams.get('merges')!
@@ -366,7 +375,216 @@ test('a merge goes by no option in a config that settles a conflict without a wo
   assert.match(await plainMerge(crew.top, () => tool('merges', 'fleet_merge', { worker: 'Worker' }), /^Merge failed; conflicts in: app\/a\.ts\./), /^Merged Worker's work into fleet\/merges: /)
   // and the Lead's into the user's
   await teamOf('merges')
-  assert.equal(await plainMerge(crew.d, crew.merge, /CONFLICT \(content\)/), '')
+  assert.equal(await plainMerge(crew.d, crew.merge, /^Not merged: it would end in a conflict in app\/a\.ts\. /), '')
+})
+
+// git started it, and to take it back put each file in a conflict back as the last commit has it
+test('a merge that would end in a conflict is not started: an edit that is not committed stays, for the user and for a Lead', async () => {
+  const edits = { 'gone.txt': 'one\ntwo\nthree\nfour\nmine\nan edit\n', 'mine.txt': 'a\nb\nc\nd\ne\nan edit\n' }
+  const refused = async (d: string, merge: () => Promise<string>, says: string) => {
+    put(d, { 'gone.txt': 'one\ntwo\nthree\nfour\nmine\n' })
+    g(d, 'mv', 'moved.txt', 'mine.txt')
+    commit(d, 'mine')
+    put(d, edits)
+    const mine = head(d)
+    assert.equal(await merge(), says)
+    assert.deepEqual([head(d), g(d, 'status', '--porcelain')], [mine, 'M gone.txt\n M mine.txt'])
+    for (const [name, text] of Object.entries(edits)) assert.equal(fs.readFileSync(path.join(d, name), 'utf8'), text, name)
+    g(d, 'reset', '-q', '--hard', 'HEAD~1')
+  }
+  const names = 'gone.txt, mine.txt, moved.txt, theirs.txt'
+  const at = await solo(clash, clashing, '')
+  const p = await at.look()
+  await refused(at.d, () => at.merge(p), `Not merged: it would end in a conflict in ${names}. Nothing was changed. Have the agent merge main into its branch and settle that there, then look again.`)
+  assert.equal(await at.merge(p), '')
+
+  const crew = teams.get('clash')!
+  g(crew.top, 'branch', 'worker')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  const { members } = fleet.fleetState('clash')!
+  members.w = { ...members.clash!, id: 'w', name: 'Worker', role: 'worker', leadId: 'clash', cwd: ALL, branch: 'worker' }
+  const lead = () => tool('clash', 'fleet_merge', { worker: 'Worker' })
+  await refused(crew.top, lead, `Merge failed; conflicts in: ${names}. Ask Worker to fix it with fleet_send.`)
+  // a merge that the Lead has begun itself, and settled for its own files: git refuses another, and nobody takes this one back
+  g(crew.top, 'merge', '-q', '--no-ff', '--no-commit', '-s', 'ours', 'worker')
+  assert.equal(await lead(), 'Not merged: your worktree is in the middle of a merge. Finish or abort it, then merge again.')
+  g(crew.top, 'rev-parse', '--verify', 'MERGE_HEAD')
+  g(crew.top, 'merge', '--abort')
+  // nor does git write over a file there that it ignores
+  put(crew.d, { '.git/info/exclude': 'theirs.txt\n' })
+  put(crew.top, { 'theirs.txt': 'mine' })
+  assert.equal(await lead(), 'Not merged: it would overwrite theirs.txt, which git does not track here. Move it aside, then merge again.')
+  assert.equal(fs.readFileSync(path.join(crew.top, 'theirs.txt'), 'utf8'), 'mine')
+  fs.rmSync(path.join(crew.top, 'theirs.txt'))
+  assert.match(await lead(), /^Merged Worker's work /)
+  await teamOf('clash')
+  await refused(crew.d, crew.merge, `Not merged: it would end in a conflict in ${names}. Nothing was changed. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`)
+  assert.equal(await crew.merge(), '')
+})
+
+test('a merge that git could not finish after all is taken back, and it is said where that did not work', async (t) => {
+  t.after(() => (watching = null))
+  const crew = teams.get('late')!
+  g(crew.top, 'branch', 'lates')
+  const { members } = fleet.fleetState('late')!
+  members.w = { ...members.late!, id: 'w', name: 'Worker', role: 'worker', leadId: 'late', cwd: ALL, branch: 'lates' }
+  await teamOf('late')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  /** someone commits right before the merge, after every question, and with `held` another git is at work as it is taken back */
+  const meanwhile = async (top: string, merge: () => Promise<string>, held: boolean) => {
+    const was = head(top)
+    const lock = path.resolve(top, g(top, 'rev-parse', '--git-path', 'index.lock'))
+    watching = (args) => {
+      if (args.includes('--no-ff')) commit(top, 'meanwhile', { 'app/b.ts': 'mine\n' })
+      if (held && args.includes('--abort')) fs.writeFileSync(lock, '')
+    }
+    const said = await merge()
+    watching = null
+    fs.rmSync(lock, { force: true })
+    assert.equal(g(top, 'status', '--porcelain'), held ? 'AA app/b.ts' : '')
+    if (held) g(top, 'merge', '--abort')
+    g(top, 'reset', '-q', '--hard', was)
+    return said
+  }
+  const lead = () => tool('late', 'fleet_merge', { worker: 'Worker' })
+  assert.equal(await meanwhile(crew.top, lead, false), 'Merge failed; conflicts in: app/b.ts. Ask Worker to fix it with fleet_send.')
+  assert.match(await meanwhile(crew.top, lead, true), /^Merge failed; conflicts in: app\/b\.ts\. Ask Worker to fix it with fleet_send\. Your worktree is still in the middle of the merge, which could not be undone \([\s\S]*index\.lock[\s\S]*\)\. Run "git merge --abort" there yourself\.$/)
+  assert.match(await meanwhile(crew.d, crew.merge, false), /^Not merged, and your checkout is as it was: [\s\S]*CONFLICT \(add\/add\)/)
+  assert.match(await meanwhile(crew.d, crew.merge, true), /^Not merged, and your checkout is still in the middle of the merge, which could not be undone \([\s\S]*index\.lock[\s\S]*\)\. Run "git merge --abort" there yourself\. The merge failed with: [\s\S]*CONFLICT/)
+  // a merge or an Undo that cannot be committed: a signature is asked for, and nothing makes one
+  g(crew.d, 'config', 'gpg.program', 'no-such-program')
+  g(crew.d, 'config', 'commit.gpgsign', 'true')
+  put(crew.d, { 'app/a.ts': 'an edit\n' })
+  assert.match(await crew.merge(), /^Not merged, and your checkout is as it was: [\s\S]*sign/)
+  assert.deepEqual([g(crew.d, 'status', '--porcelain'), fs.readFileSync(path.join(crew.d, 'app', 'a.ts'), 'utf8')], ['M app/a.ts', 'an edit\n'])
+  g(crew.d, 'checkout', '-q', 'app/a.ts')
+  g(crew.d, 'config', '--unset', 'commit.gpgsign')
+  assert.equal(await crew.merge(), '')
+  const merged = head(crew.d)
+  const undo = async () => (await fleet.revertMerge('late', merged)).error ?? ''
+  g(crew.d, 'config', 'commit.gpgsign', 'true')
+  assert.match(await undo(), /^Not undone, and your checkout is as it was: /)
+  assert.deepEqual([head(crew.d), g(crew.d, 'status', '--porcelain')], [merged, ''])
+  const lock = path.join(crew.d, '.git', 'index.lock')
+  watching = (args) => void (args.includes('--merge') && fs.writeFileSync(lock, ''))
+  assert.match(await undo(), /^Not undone, and what git had begun is still staged in your checkout: it could not be taken back \([\s\S]*index\.lock[\s\S]*\)\. Run "git reset --merge" there yourself\. The Undo failed with: /)
+  watching = null
+  fs.rmSync(lock)
+  g(crew.d, 'reset', '--merge')
+  // what the user has staged is theirs, and git starts nothing over it
+  put(crew.d, { 'own.txt': 'own' })
+  g(crew.d, 'add', 'own.txt')
+  assert.match(await undo(), /^Not undone, and your checkout is as it was: error: your local changes would be overwritten by revert\./)
+  assert.equal(g(crew.d, 'status', '--porcelain'), 'A  own.txt')
+  g(crew.d, 'rm', '-q', '-f', 'own.txt')
+  g(crew.d, 'config', '--unset', 'commit.gpgsign')
+  assert.equal(await undo(), '')
+})
+
+/** The work and the user's branch have two commits in common now, and each has the file `app/a.ts` in its own way. */
+const crossed = (d: string, top: string) => {
+  fixed(d)
+  const fix = head(d)
+  g(d, 'merge', '-q', '--no-ff', '-m', 'early', head(top))
+  g(top, 'merge', '-q', '--no-ff', '-m', 'yours', fix)
+  assert.equal(g(d, 'merge-base', '--all', 'HEAD', head(top)).split('\n').length, 2)
+  commit(d, 'mine', { 'app/a.ts': 'mine\n', 'own.txt': 'newer\n' })
+  commit(top, 'theirs', { 'app/a.ts': 'theirs\n' })
+}
+
+test('looking at changes runs no program that the config names for a merge. Merging does, and goes by what it says', async () => {
+  const at = await solo(work)
+  const crew = teams.get('drives')!
+  const ran = path.join(ALL, 'ran')
+  const mark = `echo ran >> '${ran.replaceAll('\\', '/')}'`
+  const quiet = (what: string) => assert.ok(!fs.existsSync(ran), what)
+  for (const { d, top } of [at, crew]) {
+    crossed(d, top)
+    // git has the files as the filter makes them, before it merges them
+    g(d, 'config', 'merge.renormalize', 'true')
+    g(d, 'config', 'filter.f.clean', `${mark}; cat`)
+    g(d, 'config', 'merge.other=name.driver', `${mark}; cp %B %A`)
+    g(d, 'config', 'merge.fails.driver', `${mark}; exit 1`)
+    g(d, 'config', 'merge.ours.driver', `${mark}; true`)
+  }
+  const file = (d: string) => fs.readFileSync(path.join(d, 'app', 'a.ts'), 'utf8')
+  const by = (d: string, attribute: string) => put(d, { '.git/info/attributes': `app/a.ts ${attribute}\n` })
+  by(at.d, 'filter=f')
+  assert.match((await at.look()).diff, /^\+theirs$/m)
+  by(crew.d, 'filter=f')
+  await teamOf('drives')
+  quiet('a filter')
+  by(at.d, 'merge=fails')
+  by(crew.d, 'merge=fails')
+  const p = await at.look()
+  await crew.finish()
+  ruledOut('drives', 'app/b.ts')
+  assert.match(await crew.merge(), /^this work changed app\/b\.ts /)
+  ruledOut('drives')
+  quiet('a driver')
+  // a file of the user's that is newer than the card, and has nothing to do with it
+  commit(crew.d, 'newest', { 'newest.txt': 'newest\n' })
+
+  // one that fails has the merge end in a conflict, and that is seen first
+  put(at.d, { 'app/a.ts': 'an edit\n' })
+  assert.match(await at.merge(p), /^Not merged: it would end in a conflict in app\/a\.ts\. /)
+  assert.deepEqual([file(at.d), fs.existsSync(ran)], ['an edit\n', true])
+  assert.match(await crew.merge(), /^Not merged: it would end in a conflict in app\/a\.ts\. /)
+  // one that keeps the user's file leaves an edit in it alone, and one that takes the other's is as good as any merge
+  by(at.d, 'merge=ours')
+  assert.equal(await at.merge(p), '')
+  assert.deepEqual([file(at.d), g(at.d, 'show', 'HEAD:app/a.ts')], ['an edit\n', 'mine'])
+  by(crew.d, 'merge=other=name')
+  put(crew.d, { 'app/a.ts': 'an edit\n' })
+  assert.match(await crew.merge(), /^Not merged: you have work in app\/a\.ts that is not committed, /)
+  assert.equal(file(crew.d), 'an edit\n')
+  put(crew.d, { 'app/a.ts': 'mine\n' })
+  assert.equal(await crew.merge(), '')
+  assert.deepEqual([file(crew.d), fs.readFileSync(path.join(crew.d, 'own.txt'), 'utf8')], ['theirs\n', 'newer\n'])
+})
+
+test('two branches with no commit in common are said to be that', async () => {
+  const at = await solo(work)
+  g(at.top, 'reset', '-q', '--hard', g(at.top, 'commit-tree', '-m', 'of its own', 'HEAD^{tree}'))
+  assert.equal(await at.merge(await at.look()), 'The changes could not be checked before merging: the two branches have no commit in common.')
+})
+
+// git writes over them there without a word, and takes away a folder with nothing else in it
+test('in a sparse checkout a file that git does not know of stops a merge and an Undo that would write over it', async () => {
+  const at = await solo(
+    (top) => {
+      // a folder for a file that is tracked, and one whose name has another case now
+      g(top, 'rm', '-q', 'swap')
+      g(top, 'mv', '-f', 'case.txt', 'Case.txt')
+      commit(top, 'work', { 'app/new.txt': 'theirs', 'app/f/a': 'theirs', top: 'theirs', 'swap/a': 'theirs' })
+    },
+    (d) => commit(d, 'before', { swap: 'a file', 'case.txt': 'c' }),
+    ''
+  )
+  g(at.d, 'sparse-checkout', 'set', 'app')
+  const mine = { 'app/new.txt': 'mine', 'app/f': 'mine', 'top/own.txt': 'mine', 'app/other.txt': 'mine' }
+  put(at.d, mine)
+  const p = await at.look()
+  const says = await at.merge(p)
+  assert.match(says, /^Not merged: it would overwrite .+, which git does not track here\. Move them aside, then merge again\.$/)
+  assert.deepEqual(/overwrite (.+), which/.exec(says)![1]!.split(', ').sort(), ['app/f', 'app/new.txt', 'top/own.txt'])
+  for (const [name, text] of Object.entries(mine)) assert.equal(fs.readFileSync(path.join(at.d, name), 'utf8'), text)
+  for (const name of ['app/f', 'app/new.txt', 'top']) fs.rmSync(path.join(at.d, name), { recursive: true })
+  assert.equal(await at.merge(p), '')
+
+  const { d } = teams.get('back')!
+  commit(d, 'more', { 'app/old.txt': 'old' })
+  const { undo } = undoOf(() => {
+    g(d, 'rm', '-q', 'app/old.txt')
+    commit(d, 'gone')
+  })
+  g(d, 'sparse-checkout', 'set', 'app')
+  put(d, { 'app/old.txt': 'mine' })
+  assert.equal(await undo(), 'Not undone: it would overwrite app/old.txt, which git does not track here. Move it aside, then undo the merge.')
+  assert.equal(fs.readFileSync(path.join(d, 'app', 'old.txt'), 'utf8'), 'mine')
+  fs.rmSync(path.join(d, 'app', 'old.txt'))
+  assert.equal(await undo(), '')
+  g(d, 'sparse-checkout', 'disable')
 })
 
 /**
@@ -526,7 +744,7 @@ test('an undo writes over nothing that git ignores since the merge, and does not
     // one that is not in the way stops nothing
     put(d, { ...here, 'other.log': 'x' })
     const merged = head(d)
-    assert.equal(await undo(), `Not undone: it would overwrite ${name}, which git ignores here. Move it aside, then undo the merge.`)
+    assert.equal(await undo(), `Not undone: it would overwrite ${name}, which git does not track here. Move it aside, then undo the merge.`)
     assert.deepEqual([head(d), fs.readFileSync(path.join(d, name), 'utf8')], [merged, 'KEY=mine'])
     fs.rmSync(path.join(d, name.split('/')[0]!), { recursive: true })
     assert.equal(await undo(), '')
@@ -621,7 +839,21 @@ test('no merge puts a file in the place of a submodule in which the user has wor
   const says = (failed: string, more = '') => new RegExp(`^${failed}: ${subInTheWay('sub', 'n').replaceAll('.', '\\.')}${more}$`)
   await refused(at.d, () => at.merge(p), says('Not merged'), clean)
 
-  const crew = await teamOf('sub')
+  // in the Lead's own worktree, for the branch of a worker
+  const crew = teams.get('sub')!
+  g(crew.top, 'branch', 'subs')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  const { members } = fleet.fleetState('sub')!
+  members.w = { ...members.sub!, id: 'w', name: 'Worker', role: 'worker', leadId: 'sub', cwd: ALL, branch: 'subs' }
+  const lead = () => tool('sub', 'fleet_merge', { worker: 'Worker' })
+  const own = path.join(crew.top, 'sub')
+  put(own, { n: 'mine' })
+  assert.match(await lead(), says('Not merged'))
+  assert.equal(fs.readFileSync(path.join(own, 'n'), 'utf8'), 'mine')
+  clean(own)
+  assert.match(await lead(), /^Merged Worker's work /)
+
+  await teamOf('sub')
   await refused(crew.d, crew.merge, says('Not merged', ` The work stays on ${crew.branch}\\.`), (sub) => fs.renameSync(sub, `${sub}-mine`))
   assert.equal(fs.readFileSync(path.join(crew.d, 'sub-mine', 'n'), 'utf8'), 'mine')
 
@@ -987,6 +1219,21 @@ test('a team that has the user’s newer commits in its branch is merged as ever
   commit(at.d, 'newer', { 'app/a.ts': 'mine\n' })
   assert.equal(await at.merge(), '')
   assert.deepEqual(['app/a.ts', 'app/b.ts', 'infra/prod.tf'].map((f) => fs.readFileSync(path.join(at.d, f), 'utf8')), ['mine\n', 'b\n', 'fixed\n'])
+})
+
+test('a commit of the user’s that the team has merged may be another one since: what the merge does not change needs no card', async () => {
+  const at = teams.get('squashed')!
+  commit(at.d, 'yours', { 'app/yours.ts': 'y\n' })
+  g(at.top, 'merge', '-q', '--no-ff', '--no-edit', 'main')
+  await teamOf('squashed')
+  assert.deepEqual(at.ready().files, ['app/b.ts'])
+  // taken back: the merge would bring it again
+  g(at.d, 'reset', '-q', '--hard', 'HEAD~1')
+  assert.equal(await at.merge(), `Not merged: on main it would also change app/yours.ts, which the card does not show. Have the team finish again, and merge from its new card. The work stays on ${at.branch}.`)
+  // the same change, with another, as one new commit; and a newer file of the user's
+  commit(at.d, 'yours, and more', { 'app/yours.ts': 'y\n', 'app/more.ts': 'm\n' })
+  assert.equal(await at.merge(), '')
+  assert.deepEqual(['yours', 'more', 'b'].map((f) => fs.existsSync(path.join(at.d, 'app', `${f}.ts`))), [true, true, true])
 })
 
 test('a repository whose files are elsewhere than its .git, or that is reached another way, is merged into as ever', async () => {

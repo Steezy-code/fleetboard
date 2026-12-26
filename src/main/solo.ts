@@ -5,7 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { andMore, beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, inConflict, intoBranch, linkInTheWay, mergedTree, notMerged, openDraft, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldOverwrite, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -171,8 +171,11 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   const sub = await submoduleInTheWay(projectPath, d.files, d.tree || head)
   if (sub) throw new Error(`Not merged: ${sub}`)
   const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
-  if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}${andMore(local)}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
-  const here = await uncommitted(projectPath, d)
+  if (local.length) throw new Error(`Not merged: ${wouldOverwrite(local)} merge again.`)
+  const ends = await mergedTree(projectPath, 'HEAD', head, true)
+  if (ends.error) throw new Error(`The changes could not be checked before merging: ${ends.error.slice(0, 300)}`)
+  if (ends.conflicts) throw new Error(`Not merged: ${inConflict(ends.conflicts)} Have the agent merge ${into} into its branch and settle that there, then look again.`)
+  const here = await uncommitted(projectPath, { ...d, tree: ends.tree })
   if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
@@ -195,16 +198,6 @@ async function logMerge(projectPath: string, branch: string, into: string, head:
     project: board,
     detail: { branch, into, commit, title, files: files?.length, added: files?.reduce((n, f) => n + f.add, 0), removed: files?.reduce((n, f) => n + f.del, 0) }
   })
-}
-
-/** Undo a merge that failed, and what to tell the user. */
-export async function notMerged(projectPath: string, err: string): Promise<string> {
-  // undo only a merge this started (a conflict); one git refused to start left nothing to undo
-  if (await unfinishedOperation(projectPath)) {
-    const undo = await git(projectPath, ['merge', '--abort'])
-    if (!undo.ok) return `Not merged, and your checkout is still in the middle of the merge, which could not be undone (${undo.err}). Run "git merge --abort" there yourself. The merge failed with: ${err}`
-  }
-  return `Not merged, and your checkout is as it was: ${err}`
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */
