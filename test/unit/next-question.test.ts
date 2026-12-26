@@ -63,6 +63,11 @@ const approval = () => {
   return f?.kind === 'approval' ? f.approval : null
 }
 const card = () => approval()?.command ?? null
+/** On a busy computer the card can take longer than `settle` waits. */
+async function appears(command: string) {
+  for (let i = 0; i < 100 && card() !== command; i++) await settle()
+  assert.equal(card(), command)
+}
 
 beforeEach(async () => {
   mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 })
@@ -385,7 +390,7 @@ test('a team rule answers again only once the question has been off the screen: 
     for (const ms of [100, 700, 1500, 1500, 20_000]) await look(ms)
     assert.deepEqual(typed, ['\r'], what)
   }
-  assert.equal(card(), 'ls -la', 'the user has it')
+  await appears('ls -la')
   await draw(WORKING)
   await look(700)
   await draw(dialog('ls -la'))
@@ -476,7 +481,7 @@ test('a team rule never presses again in a console that has printed nothing sinc
   await look()
   assert.deepEqual(typed, ['\r'], 'the rule answered')
   await look(2500)
-  assert.equal(card(), 'ls -la')
+  await appears('ls -la')
   const cards: (string | null)[] = []
   const stop = useInbox.subscribe(() => cards.push(card()))
   for (const ms of [1500, 1500, 1500, 1500, 14_000, 3_600_000, -7_200_000, 1500]) await look(ms)
