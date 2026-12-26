@@ -5,13 +5,14 @@ import { App, makeRepo, makeSandbox } from './harness'
 
 let app: App
 let repo: string
+const LONG = 'npm run build -- --mode production --config ./config/build.production.json --out-dir ./dist/production/client'
 
 before(async () => {
   const sb = makeSandbox()
   repo = makeRepo(sb)
   app = await App.launch({
     sandbox: sb,
-    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
+    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'build it all', bash: LONG }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
   })
   await app.openProject(repo)
 })
@@ -483,6 +484,37 @@ test('Escape that is held closes one thing', async () => {
   await hold('Escape', 27)
   assert.deepEqual(await is(), ['diagrams', false, ''])
   await app.eval(() => (window as any).__fleetboard.useApp.setState({ panel: null, focusedNode: null }))
+  await app.invoke('pty:kill', id)
+})
+
+test('no word and no key answers a command of which a drawer or the diagrams hide a part', async () => {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  await send(id, 'build it all')
+  await app.waitFor(async () => (await app.texts('.it-cmd'))[0]?.includes('npm run build'), { label: 'its card' })
+  const before = given()
+  const open = (panel: string, drawer: string) => app.eval(({ panel, drawer }) => (window as any).__fleetboard.useApp.setState({ toasts: [], panel: panel ? { name: panel } : null, drawer: drawer ? { name: drawer } : null }), { panel, drawer })
+  const yes = () => app.eval(() => void (window as any).__fleetboard.voice.say('yes'))
+  for (const [width, height, panel, drawer] of [[1024, 700, '', 'accounts'], [900, 600, 'diagrams', '']] as const) {
+    await app.resize(width, height)
+    await open(panel, drawer)
+    await wait(900)
+    await yes()
+    await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), BAR)
+    await key('keyDown', 'Enter', 13)
+    await key('keyUp', 'Enter', 13)
+    await wait(500)
+    assert.deepEqual([given() - before, await app.texts('.toast')], [0, ['Nothing was answered. Close the open panel first.']], panel || drawer)
+  }
+  // one that hides none of it is in nobody's way
+  await app.resize(1600, 900)
+  await open('', 'accounts')
+  await wait(900)
+  await yes()
+  await app.waitFor(() => given() - before === 1, { label: 'the answer' })
+  await open('', '')
+  await app.resize(1280, 800)
+  await app.waitStatus(id, 'idle')
   await app.invoke('pty:kill', id)
 })
 

@@ -780,17 +780,18 @@ export function inboxPick(said: string): number | 'next' | null {
 /**
  * Whether the Inbox's card or Oracle's is behind something, where nobody can read what an answer would be for. A drawer
  * and the panel for diagrams stand beside them, but reach over them in a small window, and where a console fills the
- * screen: then it goes by the middle of the card.
+ * screen: then it goes by the command, of which nothing may be hidden, and without one by the middle of the card.
  */
 function covered(): boolean {
-  const { panel, drawer } = useApp.getState()
-  if (covers(panel?.name)) return true
-  if (!panel && !drawer) return false
+  if (covers(useApp.getState().panel?.name)) return true
+  const beside = [...document.querySelectorAll('.drawer, .dg-panel')].map((e) => e.getBoundingClientRect())
   return ['.inbox-tray', '.helm-card'].some((what) => {
     // (of two Inboxes the last one is over the console that fills the screen)
     const card = [...document.querySelectorAll(what)].at(-1)
-    const r = card?.getBoundingClientRect()
-    return !!card && !!r && !card.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    const command = card?.querySelector('.it-cmd span')
+    const r = (command ?? card)?.getBoundingClientRect()
+    const [x, y] = r && !command ? [r.width / 2, r.height / 2] : [0, 0]
+    return !!r && beside.some((b) => b.left < r.right - x && b.right > r.left + x && b.top < r.bottom - y && b.bottom > r.top + y)
   })
 }
 
