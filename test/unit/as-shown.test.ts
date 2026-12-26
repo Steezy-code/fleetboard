@@ -3,6 +3,7 @@
 import { after, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
 import { syncBuiltinESMExports } from 'node:module'
@@ -32,6 +33,7 @@ process.env.PATH = bin + path.delimiter + process.env.PATH
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const { linkInTheWay, submoduleInTheWay } = fleet
+const { systemProgram } = await import('../../src/main/platform')
 const { read } = await import('../../src/main/journal')
 const { declareProject } = await import('../../src/main/roots')
 const { git, strayFolder, workTree } = await import('../../src/main/run')
@@ -214,6 +216,10 @@ const clash = (top: string) => {
   commit(top, 'work')
 }
 await team('clash', clash, { mine: clashing, project: '' })
+await team('halves', (top) => {
+  g(top, 'rm', '-q', '-r', 'x')
+  commit(top, 'work', { 'a.txt': 'theirs\n', x: 'theirs\n' })
+}, { mine: (d) => commit(d, 'before', { 'a.txt': 'a\n', 'x/gone.txt': 'g\n', 'x/held/m.txt': 'm\n', 'x/z.txt': 'z\n' }), project: '' })
 for (const id of ['drives', 'squashed', 'late']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 /** the worktree of a worker in that team */
 const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
@@ -474,7 +480,7 @@ test('a merge that git could not finish after all is taken back, and it is said 
   // what the user has staged is theirs, and git starts nothing over it
   put(crew.d, { 'own.txt': 'own' })
   g(crew.d, 'add', 'own.txt')
-  assert.match(await undo(), /^Not undone, and your checkout is as it was: error: your local changes would be overwritten by revert\./)
+  assert.equal(await undo(), overWork('own.txt'))
   assert.equal(g(crew.d, 'status', '--porcelain'), 'A  own.txt')
   g(crew.d, 'rm', '-q', '-f', 'own.txt')
   g(crew.d, 'config', '--unset', 'commit.gpgsign')
@@ -728,6 +734,111 @@ const undoOf = (make: (d: string) => void) => {
   return { d, undo: async () => (await fleet.revertMerge('back', head(d))).error ?? '' }
 }
 
+/** What an Undo says over work in these files. Whoever commits it has no Undo any more. */
+const overWork = (what: string) => `Not undone: you have work in ${what} that is not committed, and git does not undo a merge over it. Move it aside, then try again. Do not commit it: Undo works only while the merge is the last commit.`
+
+test('an Undo over what is not committed is refused before git starts it, and nobody is told to commit it', async () => {
+  const { d, undo } = undoOf((d) => commit(d, 'work', { 'app/a.ts': 'theirs\n', 'infra/new.tf': 'n' }))
+  let started = 0
+  watching = (args) => void (args.includes('revert') && started++)
+  put(d, { 'app/a.ts': 'mine\n', 'infra/prod.tf': 'mine, and not in the way\n' })
+  assert.equal(await undo(), overWork('app/a.ts'))
+  assert.equal(fs.readFileSync(path.join(d, 'app', 'a.ts'), 'utf8'), 'mine\n')
+  g(d, 'checkout', '-q', '--', 'app')
+  // git undoes nothing over what is staged, wherever it is
+  g(d, 'add', 'infra')
+  assert.equal(await undo(), overWork('infra/prod.tf'))
+  assert.equal(started, 0)
+  g(d, 'reset', '-q')
+  assert.equal(await undo(), '')
+  watching = null
+  assert.equal(g(d, 'status', '--porcelain'), 'M infra/prod.tf')
+  g(d, 'checkout', '-q', '--', 'infra')
+  // one that has changed nothing: git would only list what is there, and how to commit it
+  assert.equal(await undoOf((d) => commit(d, 'nothing')).undo(), 'Not undone: that merge changed no file, so there is nothing to undo.')
+  g(d, 'reset', '-q', '--hard', 'HEAD~1')
+})
+
+/** Another program has the file open, so that git can read it and not put another in its place. What lets go of it. */
+async function hold(t: TestContext, file: string): Promise<() => unknown> {
+  if (process.platform !== 'win32') {
+    const may = (mode: number) => fs.chmodSync(path.dirname(file), mode)
+    may(0o555)
+    t.after(() => may(0o755))
+    return () => may(0o755)
+  }
+  const other = childProcess.spawn(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$f = [IO.File]::Open('${file}', 'Open', 'Read', 'Read'); 'open'; [void][Console]::In.ReadLine()`], { windowsHide: true, timeout: 60_000 })
+  const gone = once(other, 'exit')
+  const release = () => (other.stdin.end(), gone)
+  t.after(release)
+  await once(other.stdout, 'data')
+  return release
+}
+/** What is there, but for what git keeps. A name is the same in another case where the system says so. */
+const files = (d: string) => Object.fromEntries((fs.readdirSync(d, { recursive: true }) as string[]).filter((f) => !/^\.git([\\/]|$)/.test(f) && fs.statSync(path.join(d, f)).isFile()).map((f) => [process.platform === 'linux' ? f : f.replaceAll('\\', '/').toLowerCase(), fs.readFileSync(path.join(d, f), 'utf8')]))
+
+test('an Undo that fails while git writes is taken back, but for what someone has changed since, and then it works', async (t) => {
+  t.after(() => (watching = null))
+  const { d } = teams.get('back')!
+  commit(d, 'more', { 'held/m.txt': 'm\n', 'a.txt': 'a\n', 'z.txt': 'z\n', 'gone.txt': 'gone\n', 'later/gone.txt': 'gone too\n', swap: 'a file\n', 'fold/a': 'a\n', 'Case.txt': 'c\n' })
+  const before = files(d)
+  const { undo } = undoOf((d) => {
+    g(d, 'rm', '-q', '-r', 'gone.txt', 'later', 'swap', 'fold')
+    g(d, 'mv', '-f', 'Case.txt', 'case.txt')
+    commit(d, 'work', { 'held/m.txt': 'theirs\n', 'a.txt': 'theirs\n', 'z.txt': 'theirs\n', 'new.txt': 'new\n', 'in/new.txt': 'new\n', 'swap/a': 'theirs\n', fold: 'theirs\n' })
+  })
+  const mine = { 'infra/prod.tf': 'mine\n', 'own.txt': 'mine\n', 'app/.env': 'mine\n', 'later/own.txt': 'mine\n' }
+  put(d, mine)
+  const merged = files(d)
+  const status = g(d, 'status', '--porcelain')
+  const release = await hold(t, path.join(d, 'held', 'm.txt'))
+  const said = await undo()
+  assert.match(said, /^Not undone, and your checkout is as it was: [\s\S]*held\/m\.txt/)
+  assert.deepEqual([files(d), g(d, 'status', '--porcelain')], [merged, status])
+
+  // someone writes to these right after git has stopped
+  watching = (args) => {
+    if (args.includes('revert')) watching = () => ((watching = null), put(d, { 'z.txt': 'newer\n', 'gone.txt': 'newer\n' }))
+  }
+  const other = await undo()
+  await release()
+  assert.match(other, /^Not undone, and git stopped while it was writing\. z\.txt is not as in the last commit: look at it, and put it back with "git restore"\. gone\.txt is new: move it aside before you try again\. The Undo failed with: [\s\S]*held\/m\.txt/)
+  assert.deepEqual(files(d), { ...merged, 'z.txt': 'newer\n', 'gone.txt': 'newer\n' })
+  g(d, 'restore', 'z.txt')
+  fs.rmSync(path.join(d, 'gone.txt'))
+  assert.equal(await undo(), '')
+  assert.deepEqual(files(d), { ...before, ...mine })
+  for (const f of ['own.txt', 'later/own.txt', 'app/.env']) fs.rmSync(path.join(d, f))
+  g(d, 'checkout', '-q', '--', 'infra')
+})
+
+test('a merge that fails while git writes says which new file it has left behind', async (t) => {
+  const at = await solo((top) => commit(top, 'work', { 'held/m.txt': 'theirs\n', 'a.txt': 'theirs\n', 'new.txt': 'new\n', 'z/new.txt': 'new\n' }), (d) => commit(d, 'before', { 'held/m.txt': 'm\n', 'a.txt': 'a\n' }), '')
+  const p = await at.look()
+  put(at.d, { 'infra/prod.tf': 'mine\n', 'own.txt': 'mine\n' })
+  const before = files(at.d)
+  const release = await hold(t, path.join(at.d, 'held', 'm.txt'))
+  const said = await at.merge(p)
+  await release()
+  assert.match(said, /^Not merged, and git stopped while it was writing\. new\.txt, z\/new\.txt are new: move them aside before you try again\. The merge failed with: [\s\S]*held\/m\.txt/)
+  assert.deepEqual(files(at.d), { ...before, 'new.txt': 'new\n', 'z/new.txt': 'new\n' })
+  for (const f of ['new.txt', 'z']) fs.rmSync(path.join(at.d, f), { recursive: true })
+  assert.equal(await at.merge(p), '')
+})
+
+test('nor does one stay half done where git ends in the middle, as over a folder that a file takes the place of', async (t) => {
+  const crew = teams.get('halves')!
+  await teamOf('halves')
+  put(crew.d, { 'infra/prod.tf': 'mine\n' })
+  const [before, status] = [files(crew.d), g(crew.d, 'status', '--porcelain')]
+  const release = await hold(t, path.join(crew.d, 'x', 'held', 'm.txt'))
+  assert.match(await crew.merge(), /^Not merged, and your checkout is as it was: [\s\S]*x\/held/)
+  assert.deepEqual([files(crew.d), g(crew.d, 'status', '--porcelain')], [before, status])
+  await release()
+  assert.equal(await crew.merge(), '')
+  assert.deepEqual([fs.readFileSync(path.join(crew.d, 'x'), 'utf8'), fs.readFileSync(path.join(crew.d, 'a.txt'), 'utf8')], ['theirs\n', 'theirs\n'])
+})
+
 test('an undo writes over nothing that git ignores since the merge, and does not take such a folder away', async () => {
   const { d } = teams.get('back')!
   commit(d, 'more', { 'key.env': 'TEMPLATE', cache: 'a file', 'conf/a': 'a', 'conf/b': 'b' })
@@ -753,7 +864,8 @@ test('an undo writes over nothing that git ignores since the merge, and does not
   }
 })
 
-const subInTheWay = (sub: string, what: string) => `the folder of the submodule ${sub} is in the way, and git would delete or overwrite ${what} there. Move that folder aside, then try again.`
+const commits = 'commits that are on no branch of a remote'
+const subInTheWay = (sub: string, what: string) => `the folder of the submodule ${sub} is in the way, and git would delete or overwrite ${what} there. Move ${what.includes(commits) ? 'that folder aside' : `${what.includes(', ') ? 'them' : 'it'} out of there`}, then try again.`
 
 test('what is only in the folder of a submodule is found, and one with nothing of the kind is in nobody’s way', async () => {
   const from = repo().d
@@ -780,7 +892,6 @@ test('what is only in the folder of a submodule is found, and one with nothing o
     const config = path.join(sub, '.git', 'config')
     fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/^\s*worktree = .*$/m, ''))
   }
-  const commits = 'commits that are on no remote'
   for (const [what, make, lost] of [
     ['clean', () => {}, ''],
     ['never initialized', empty, ''],
@@ -795,6 +906,7 @@ test('what is only in the folder of a submodule is found, and one with nothing o
     ['a file in its place', (sub) => (fs.rmSync(sub, { recursive: true }), fs.writeFileSync(sub, 'mine')), 'sub'],
     ['whole and pushed', whole, ''],
     ['whole, with a commit', (sub, d) => (whole(sub, d), commit(sub, 'mine', { s: 'mine' })), commits],
+    ['whole, with a commit and a file', (sub, d) => (whole(sub, d), commit(sub, 'mine', { s: 'mine' }), put(sub, { n: 'n' })), `${commits}, n`],
     ['one in it', (sub) => {
       pointsTo(sub, 'more', head(sub))
       g(sub, 'commit', '-q', '-m', 'one in it')
@@ -814,6 +926,7 @@ test('what is only in the folder of a submodule is found, and one with nothing o
   const says = (name: string, mode?: string, incoming = [name]) => submoduleInTheWay(d, incoming, tree(d, name, mode))
   assert.equal(await says('libs'), subInTheWay('libs/x', 'notes.txt'))
   assert.equal(await says('sub/k.log'), subInTheWay('sub', 'k.log'))
+  assert.equal(await says('sub/k.log/in/a'), subInTheWay('sub', 'k.log'), 'a folder for a file')
   if (!windows.skip) assert.equal(await says('SUB'), subInTheWay('sub', 's, k.log'))
   assert.deepEqual([await says('sub', '160000'), await says('sub/new'), await says('subs'), await says('other', undefined, ['sub', 'other'])], ['', '', '', ''], 'another commit, a file beside, or none')
   fs.rmSync(path.join(d, 'sub', '.git'))

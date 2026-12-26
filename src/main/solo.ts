@@ -179,7 +179,7 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
-  if (!r.ok) throw new Error(await notMerged(projectPath, r.err))
+  if (!r.ok) throw new Error(await notMerged(projectPath, r.err, ends.tree))
   await logMerge(projectPath, branch, into, head, before, board)
   return { into }
 }

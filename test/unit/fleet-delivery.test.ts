@@ -3,9 +3,10 @@
 // is queued, so no message waits for a console that is gone.
 import { after, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import childProcess, { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import type { FleetMember } from '../../src/shared/fleet'
@@ -41,27 +42,22 @@ g('switch', '-q', 'main')
 write('being written')
 fs.writeFileSync(stateFileFor('m'), JSON.stringify(merging))
 
-// and one that brings a file in where git cannot say what the user's checkout ignores: to git it is a submodule's
+// and one that brings in a file that the user has here too
 const unsure = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-unsure-'))
 after(() => fs.rmSync(unsure, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 {
   const u = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd: unsure, encoding: 'utf8' }).trim()
   u('init', '-q', '-b', 'main')
   u('commit', '-q', '--allow-empty', '-m', 'one')
-  const one = u('rev-parse', 'HEAD')
   u('switch', '-qc', 'fleet/x')
-  fs.mkdirSync(path.join(unsure, 'sub', 'x'), { recursive: true })
-  fs.writeFileSync(path.join(unsure, 'sub', 'x', 'y'), 'theirs')
+  fs.writeFileSync(path.join(unsure, 'x'), 'theirs')
   u('add', '.')
   u('commit', '-qm', 'theirs')
   const state = emptyFleet('u', unsure)
   state.members = { lead: { ...member('lead', 'working'), projectId: 'u', cwd: unsure, branch: 'fleet/x' } }
   state.ready = { leadId: 'lead', head: u('rev-parse', 'HEAD'), files: [], commits: 1 } as any
   u('switch', '-q', 'main')
-  u('update-index', '--add', '--cacheinfo', `160000,${one},sub`)
-  u('commit', '-qm', 'a submodule')
-  fs.mkdirSync(path.join(unsure, 'sub'), { recursive: true })
-  fs.writeFileSync(path.join(unsure, 'sub', 'x'), 'mine')
+  fs.writeFileSync(path.join(unsure, 'x'), 'mine')
   fs.writeFileSync(stateFileFor('u'), JSON.stringify(state))
 }
 
@@ -149,11 +145,19 @@ test('a team’s changes that git cannot read are not shown as none', async () =
   assert.equal(fleetState('l')!.ready!.summary, 'before')
 })
 
-test('a team’s merge is refused where git cannot say which files it ignores', async () => {
+test('a team’s merge is refused where git cannot say which files it ignores', async (t) => {
+  const real = childProcess.execFile as any
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, cb: any) => {
+    if (!args.includes('check-ignore')) return real(file, args, opts, cb)
+    cb(Object.assign(new Error('Command failed'), { code: 128 }), '', 'fatal: no\n')
+    return { stdin: { write() {}, end() {} } }
+  })
+  syncBuiltinESMExports()
+  t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()))
   const r = await mergeReady('u')
   assert.equal(r.ok, false)
-  assert.match(r.error!, /^Not merged: .* could not be checked \(fatal: Pathspec 'sub\/x' is in submodule 'sub'\)\. .*fleet\/x/)
-  assert.equal(fs.readFileSync(path.join(unsure, 'sub', 'x'), 'utf8'), 'mine')
+  assert.match(r.error!, /^Not merged: .* could not be checked \(fatal: no\)\. .*fleet\/x/)
+  assert.equal(fs.readFileSync(path.join(unsure, 'x'), 'utf8'), 'mine')
   assert.ok(fleetState('u')!.ready, 'the work is still offered')
 })
 

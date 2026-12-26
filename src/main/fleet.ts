@@ -893,6 +893,8 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
 
 /** `docs\x`, `docs./x` and `docs:x` are in docs to Windows, and git writes there where core.protectNTFS is off. */
 const plain = (file: string) => (process.platform === 'win32' ? file.replaceAll('\\', '/').replace(/(:[^/]*|[. ]+)(?=\/|$)/g, '') : file)
+/** Two names that are the same here are one file on this system. */
+const same = (file: string) => (process.platform === 'linux' ? file : plain(file).toLowerCase())
 
 /**
  * Files the merge would bring in that the user already has here, untracked and ignored: a real .env
@@ -946,6 +948,8 @@ export async function ignoredInTheWay(cwd: string, incoming: string[], to: strin
   return found.filter(Boolean)
 }
 
+const UNPUSHED = 'commits that are on no branch of a remote'
+
 /**
  * What would be lost with this folder of a submodule: what is not committed there, ignored or not, and, where the
  * repository itself is in it (`whole`: a `.git` folder, as a clone has that was added as it is), commits that are on no
@@ -972,7 +976,7 @@ async function onlyThere(dir: string, whole = false): Promise<string[]> {
   const untold = index.filter((e) => /^[a-zS]/.test(e.is)).map((e) => e.name)
   const lost = [...status.map((e) => e.slice(3)), ...untold].filter((f) => fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false }))
   whole ||= fs.statSync(path.join(dir, '.git')).isDirectory()
-  if (whole && (await ask('rev-list', '-n', '1', 'HEAD', '--all', '--not', '--remotes')).length) lost.unshift('commits that are on no remote')
+  if (whole && (await ask('rev-list', '-n', '1', 'HEAD', '--all', '--not', '--remotes')).length) lost.unshift(UNPUSHED)
   for (const e of index) if (e.is.endsWith(' 160000')) lost.push(...(await onlyThere(path.join(dir, e.name), whole)).map((f) => `${e.name}/${f}`))
   return lost
 }
@@ -991,7 +995,6 @@ export async function submoduleInTheWay(cwd: string, incoming: string[], to: str
     if (r.code !== 0) throw new Error(r.stderr.trim().split('\n')[0])
     return r.stdout.split('\0').map((e) => ({ mode: e.slice(0, 6), name: e.slice(e.indexOf('\t') + 1) }))
   }
-  const same = (f: string) => (process.platform === 'linux' ? f : plain(f).toLowerCase())
   try {
     const subs = (await list('ls-files', '-s', '-z')).filter((e) => e.mode === '160000')
     if (!subs.length) return ''
@@ -999,9 +1002,17 @@ export async function submoduleInTheWay(cwd: string, incoming: string[], to: str
     const comes = incoming.filter((f) => files.has(f))
     for (const { name } of subs) {
       const over = comes.some((f) => `${same(name)}/`.startsWith(`${same(f)}/`))
-      const into = comes.filter((f) => same(f).startsWith(`${same(name)}/`) && fs.existsSync(path.join(top, plain(f)))).map((f) => f.slice(name.length + 1))
-      const lost = over ? await onlyThere(path.join(top, name)) : into
-      if (lost.length) return `the folder of the submodule ${name} is in the way, and git would delete or overwrite ${lost.slice(0, 5).join(', ')}${andMore(lost)} there. Move that folder aside, then try again.`
+      const into = new Set<string>()
+      for (const f of comes.filter((f) => same(f).startsWith(`${same(name)}/`)))
+        // what is there of that name, or else a file in the place of a folder above it
+        for (let at = f.slice(name.length + 1); at !== '.'; at = path.posix.dirname(at)) {
+          const here = path.join(top, name, plain(at))
+          if (!fs.existsSync(here)) continue
+          if (at === f.slice(name.length + 1) || !fs.statSync(here).isDirectory()) into.add(at)
+          break
+        }
+      const lost = over ? await onlyThere(path.join(top, name)) : [...into]
+      if (lost.length) return `the folder of the submodule ${name} is in the way, and git would delete or overwrite ${lost.slice(0, 5).join(', ')}${andMore(lost)} there. Move ${lost.some((f) => f.endsWith(UNPUSHED)) ? 'that folder aside' : `${lost.length === 1 ? 'it' : 'them'} out of there`}, then try again.`
     }
     return ''
   } catch (e) {
@@ -1081,7 +1092,7 @@ export async function linkInTheWay(cwd: string, incoming: string[], to: string):
  * that, each merge would have to be refused where a tracked file behind a link is not as it was committed, which it may well
  * be in a package that npm has linked. And before git 2.38 only what is staged is looked at here.
  */
-export async function uncommitted(cwd: string, { files, tree, done }: Touches): Promise<string> {
+export async function uncommitted(cwd: string, { files, tree, done }: Touches, undo = false): Promise<string> {
   if (done) return ''
   // a file that is only announced (add -N) counts to the merge, though a diff leaves it out
   const start = () => git(cwd, ['read-tree', '-m', '-u', '-n', 'HEAD', tree])
@@ -1097,9 +1108,11 @@ export async function uncommitted(cwd: string, { files, tree, done }: Touches): 
   if (!staged.ok || (!r.ok && !named)) return (staged.err || r.err).slice(0, 600)
   // git names the first alone
   const coming = new Set(files)
-  const here = named ? (await git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all'])).out.split('\0').map((e) => e.slice(3)) : []
-  const all = [...new Set([...staged.out.split('\0'), named ?? '', ...here.filter((f) => coming.has(f))])].filter(Boolean)
-  return `you have work in ${all.slice(0, 5).join(', ')}${andMore(all)} that is not committed, and git does not merge over it. Commit it or move it aside, then try again.`
+  const changed = named ? (await git(cwd, ['status', '--porcelain', '-z', '--untracked-files=all'])).out.split('\0').map((e) => e.slice(3)) : []
+  const all = [...new Set([...staged.out.split('\0'), named ?? '', ...changed.filter((f) => coming.has(f))])].filter(Boolean)
+  const here = `you have work in ${all.slice(0, 5).join(', ')}${andMore(all)} that is not committed, and git does not`
+  if (undo) return `${here} undo a merge over it. Move it aside, then try again. Do not commit it: Undo works only while the merge is the last commit.`
+  return `${here} merge over it. Commit it or move it aside, then try again.`
 }
 
 /** The files among `touched` an exclusion covers, each named with the rule it hit. */
@@ -1536,8 +1549,8 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       const r = await git(m.cwd, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${w.branch}`, at])
       if (!r.ok) {
         const conflicts = (await git(m.cwd, ['diff', '--name-only', '--diff-filter=U'])).out
-        const left = await takeBack(m.cwd)
-        return failed(conflicts.split('\n').filter(Boolean), r.err.slice(0, 400), left && ` Your worktree is ${left}`)
+        const left = await takeBack(m.cwd, ends.tree, 'your worktree')
+        return failed(conflicts.split('\n').filter(Boolean), r.err.slice(0, 400), left && ` ${left[0]!.toUpperCase()}${left.slice(1)}`)
       }
       w.status = 'merged'
       const t = s.tasks.find((x) => x.owner === w.id)
@@ -2068,20 +2081,94 @@ export async function unfinishedOperation(cwd: string): Promise<string | null> {
 }
 
 /**
+ * What a merge or an Undo that has failed was to write: each file in which `tree` differs from the last commit. `here`: there
+ * is a file now. One that the last commit does not have, `isNew`, was not there before (uncommitted, ignoredInTheWay).
+ */
+async function toWrite(cwd: string, tree: string) {
+  const top = workTree(cwd)
+  const list = async (...args: string[]) => (await git(cwd, args)).out.split('\0').filter(Boolean)
+  const had = new Set((await list('ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD')).map(same))
+  const raw = await list('diff-tree', '-r', '-z', '--ignore-submodules=none', 'HEAD', tree)
+  return raw.flatMap((e, i) => {
+    if (i % 2) return []
+    const [was, mode, , id] = e.slice(1).split(' ') as [string, string, string, string]
+    const name = raw[i + 1]!
+    let at: fs.Stats | null = null
+    try {
+      at = fs.lstatSync(path.join(top, name))
+    } catch {} // nothing there
+    const isNew = was === '000000'
+    // a folder is no file, but for a submodule. And one whose name has only another case now is the one the last commit has
+    return [{ name, isNew, id, entry: `${mode} ${id}\t${name}\0`, here: !!at && (was === '160000' || !at.isDirectory()) && !(isNew && had.has(same(name))) }]
+  })
+}
+
+/**
+ * Puts back what a merge or an Undo that has failed has written: '', or what is not as it was. Where git cannot write a file,
+ * as when another program has it open, an Undo leaves the others written. So does a merge that ends right there, over a folder
+ * that a file takes the place of. Any other puts them back itself. The next try would be refused over them.
+ *
+ * Each file was as the last commit has it (uncommitted). So one that is as `tree` has it now, or gone, git has written, and
+ * nobody else since. Those go into the index as if git had finished, and `reset --merge` takes back what is there. It does not
+ * write over a file that is not as the index has it. The same where an Undo was all written and the commit could not be
+ * made, as without a signature: git does not call that a revert in progress, and has no --abort for it.
+ *
+ * A file that an Undo has brought is taken away again. One that a merge has is named, for the user to move.
+ */
+async function putBack(cwd: string, tree: string, undo = false): Promise<string> {
+  const top = workTree(cwd)
+  const indexIs = async (at: string) => (await git(top, ['diff', '--cached', '--quiet', at])).ok
+  if (!(await indexIs(tree))) {
+    // someone else has staged something, and git did not start
+    if (!(await indexIs('HEAD'))) return ''
+    const files = await toWrite(top, tree)
+    const other = await git(top, ['diff', '--name-only', '-z', '--ignore-submodules=none', tree])
+    const differs = new Set(other.out.split('\0'))
+    const brought = files.filter((f) => f.isNew && f.here).map((f) => f.name)
+    const ids = new Map<string, string>()
+    for (let i = 0; undo && i < brought.length; i += 50) {
+      const some = brought.slice(i, i + 50)
+      const r = await git(top, ['hash-object', '--', ...some])
+      if (r.ok) r.out.split('\n').forEach((id, n) => ids.set(some[n]!, id))
+    }
+    const done = files.filter((f) => (f.isNew ? ids.get(f.name) === f.id : !f.here || (other.ok && !differs.has(f.name))))
+    if (!done.length && !brought.length) return ''
+    await git(top, ['update-index', '-z', '--index-info'], done.map((f) => f.entry).join(''))
+    // until git has looked at them, each counts as changed since
+    await git(top, ['update-index', '-q', '--refresh'])
+  }
+  const back = await git(top, ['reset', '--merge'])
+  if (!back.ok && !(await git(top, ['reset', '-q'])).ok) return `what git had begun is still staged in your checkout: it could not be taken back (${back.err}). Run "git reset --merge" there yourself.`
+  const now = await git(top, ['diff', '--name-only', '-z', 'HEAD'])
+  const changed = new Set(now.out.split('\0'))
+  const left = (await toWrite(top, tree)).filter((f) => (f.isNew ? f.here : !now.ok || changed.has(f.name)))
+  const say = (isNew: boolean, what: (them: string) => string) => {
+    const names = left.filter((f) => f.isNew === isNew).map((f) => f.name)
+    return names.length ? ` ${names.slice(0, 5).join(', ')}${andMore(names)} ${names.length === 1 ? 'is' : 'are'} ${what(names.length === 1 ? 'it' : 'them')}.` : ''
+  }
+  const all = say(false, (them) => `not as in the last commit: look at ${them}, and put ${them} back with "git restore"`) + say(true, (them) => `new: move ${them} aside before you try again`)
+  return all && `git stopped while it was writing.${all}`
+}
+
+/**
  * Takes back a merge that this app started and git did not finish: a commit that could not be signed, or a conflict that
  * nobody saw coming (mergedTree). '', or what to say where that did not work. One that git refused to start left nothing to
  * take back, and `--abort` is not a command to run on a state that is someone else's.
+ *
+ * `tree` is what it was to make: see putBack, for one that failed while git was writing.
  */
-async function takeBack(cwd: string): Promise<string> {
-  if (!(await unfinishedOperation(cwd))) return ''
-  const r = await git(cwd, ['merge', '--abort'])
-  return r.ok ? '' : `still in the middle of the merge, which could not be undone (${r.err}). Run "git merge --abort" there yourself.`
+async function takeBack(cwd: string, tree: string, where: string): Promise<string> {
+  if (await unfinishedOperation(cwd)) {
+    const r = await git(cwd, ['merge', '--abort'])
+    return r.ok ? '' : `${where} is still in the middle of the merge, which could not be undone (${r.err}). Run "git merge --abort" there yourself.`
+  }
+  return tree && putBack(cwd, tree)
 }
 
-/** Takes back a merge that failed with `err`, and says what to tell the user. */
-export async function notMerged(cwd: string, err: string): Promise<string> {
-  const left = await takeBack(cwd)
-  return left ? `Not merged, and your checkout is ${left} The merge failed with: ${err}` : `Not merged, and your checkout is as it was: ${err}`
+/** Takes back a merge that failed with `err`, and says what to tell the user. `tree`: what it was to make (mergedTree). */
+export async function notMerged(cwd: string, err: string, tree = ''): Promise<string> {
+  const left = await takeBack(cwd, tree, 'your checkout')
+  return left ? `Not merged, and ${left} The merge failed with: ${err}` : `Not merged, and your checkout is as it was: ${err}`
 }
 
 const merging = new Set<string>()
@@ -2163,7 +2250,7 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (here) return { ok: false, error: `Not merged: ${here} The work stays on ${lead.branch}.` }
       const before = (await git(s.projectPath, ['rev-parse', 'HEAD'])).out
       const r = await git(s.projectPath, ['merge', '--no-ff', '-m', `Merge ${lead.branch}: ${lead.task?.slice(0, 60) ?? ''}`, at])
-      if (!r.ok) return { ok: false, error: await notMerged(s.projectPath, r.err.slice(0, 600) || r.out.slice(0, 600)) }
+      if (!r.ok) return { ok: false, error: await notMerged(s.projectPath, r.err.slice(0, 600) || r.out.slice(0, 600), ends.tree) }
       // the merge commit, so the Ready card can offer to undo it while it is still the tip; none when
       // the work was already in ("Already up to date" makes no commit, and HEAD is then the user's
       // own, which an Undo would revert)
@@ -2214,6 +2301,7 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (head !== commit) return { ok: false, error: 'Your checkout has moved on since that merge, so undoing it here would bury the commits made since. Revert it yourself.' }
   const d = await wouldTouch(s.projectPath, commit, true)
   if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
+  if (!d.files.length) return { ok: false, error: 'Not undone: that merge changed no file, so there is nothing to undo.' }
   const link = await linkInTheWay(s.projectPath, d.files, d.tree)
   if (link) return { ok: false, error: `Not undone: ${link}` }
   const sub = await submoduleInTheWay(s.projectPath, d.files, d.tree)
@@ -2221,16 +2309,14 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   const local = await ignoredInTheWay(s.projectPath, d.files, d.tree, 'Not undone').catch((e: Error) => e)
   if (local instanceof Error) return { ok: false, error: local.message }
   if (local.length) return { ok: false, error: `Not undone: ${wouldOverwrite(local)} undo the merge.` }
-  // git does not start a revert over what is staged. So what is staged once it has failed is its own, as where the commit
-  // could not be signed. It does not call that a revert in progress, and has no --abort for it
-  const staged = async () => !(await git(s.projectPath, ['diff', '--cached', '--quiet', '--ita-visible-in-index'])).ok
-  const before = await staged()
+  // git would refuse too, but says to commit the work. Then this merge is no longer the last commit, and there is no Undo
+  const here = await uncommitted(s.projectPath, d, true)
+  if (here) return { ok: false, error: `Not undone: ${here}` }
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     const why = r.err.slice(0, 600) || r.out.slice(0, 600)
-    const back = !before && (await staged()) ? await git(s.projectPath, ['reset', '--merge']) : r
-    if (back !== r && !back.ok) return { ok: false, error: `Not undone, and what git had begun is still staged in your checkout: it could not be taken back (${back.err}). Run "git reset --merge" there yourself. The Undo failed with: ${why}` }
-    return { ok: false, error: `Not undone, and your checkout is as it was: ${why}` }
+    const left = await putBack(s.projectPath, d.tree, true)
+    return { ok: false, error: left ? `Not undone, and ${left} The Undo failed with: ${why}` : `Not undone, and your checkout is as it was: ${why}` }
   }
   // the log says that it was merged, so it has to say this too
   journal({ kind: 'fleet.undo', text: `the merge ${commit.slice(0, 7)} was undone`, project: s.projectPath, detail: { commit } })
