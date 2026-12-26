@@ -2,11 +2,23 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { App, makeRepo, makeSandbox } from './harness'
 
+/**
+ * The tests set the status of a shell tile by hand, while main sends its own for that shell: 'starting' once it runs
+ * and 'idle' four seconds on. One that came after the test's would take it away, so the app's own writes go nowhere.
+ */
+const ownStatuses = (app: App) =>
+  app.eval(() => {
+    const f = (window as any).__fleetboard
+    f.putStatus = f.useApp.getState().setStatus
+    f.useApp.setState({ setStatus: () => {} })
+  })
+
 test('motion preferences, directional traffic, activation, Tidy and focus', async () => {
   const sb = makeSandbox()
   const app = await App.launch({ sandbox: sb })
   try {
     await app.openProject(makeRepo(sb))
+    await ownStatuses(app)
     await app.eval(async () => {
       const s = (window as any).__fleetboard.useApp.getState()
       await s.setSettings({ motion: 'full' })
@@ -54,10 +66,10 @@ test('motion preferences, directional traffic, activation, Tidy and focus', asyn
       const s = (window as any).__fleetboard.useApp.getState()
       // A shell tile exercises the real console frame without running an AI agent.
       s.addNode({ id: 'motion-console', type: 'console', x: 40, y: 300, w: 500, h: 260, data: { agentId: 'shell', name: 'Motion check', cwd: s.project.path, createdAt: Date.now() } })
-      s.setStatus('motion-console', 'idle')
+      ;(window as any).__fleetboard.putStatus('motion-console', 'idle')
     })
     await app.waitFor(() => app.eval(() => !!document.querySelector('[data-node-id="motion-console"]')))
-    await app.eval(() => (window as any).__fleetboard.useApp.getState().setStatus('motion-console', 'working'))
+    await app.eval(() => (window as any).__fleetboard.putStatus('motion-console', 'working'))
     await app.waitFor(() => app.eval(() => document.querySelector('[data-node-id="motion-console"]')!.classList.contains('agent-activating')), { label: 'agent activation' })
     await new Promise((resolve) => setTimeout(resolve, 1000))
     assert.ok(await app.eval(() => {
@@ -94,6 +106,7 @@ test('terminal entrance, attention, group folding, docking, Oracle and completio
   const cdp = (app as any).cdp
   try {
     await app.openProject(makeRepo(sb))
+    await ownStatuses(app)
     await app.eval(async () => {
       const s = (window as any).__fleetboard.useApp.getState()
       await s.setSettings({ motion: 'off' })
@@ -107,7 +120,7 @@ test('terminal entrance, attention, group folding, docking, Oracle and completio
     await app.eval(() => (window as any).__fleetboard.useApp.getState().addNode({ id: 'new-terminal', type: 'console', groupId: 'dock-group', x: 640, y: 350, w: 340, h: 240, data: { agentId: 'shell', name: 'New terminal', cwd: (window as any).__fleetboard.useApp.getState().project.path, createdAt: Date.now() } }))
     await app.waitFor(() => app.eval(() => document.querySelector('[data-node-id="new-terminal"]')?.classList.contains('terminal-arriving')), { label: 'terminal materialization' })
     await app.waitFor(() => app.eval(() => (window as any).__fleetboard.useApp.getState().live['new-terminal']), { label: 'shell is running before folding' })
-    await app.eval(() => (window as any).__fleetboard.useApp.getState().setStatus('new-terminal', 'needs-you'))
+    await app.eval(() => (window as any).__fleetboard.putStatus('new-terminal', 'needs-you'))
     await app.waitFor(() => app.eval(() => !!document.querySelector('[data-node-id="new-terminal"] .attention-beacon') && !!document.querySelector('.mm-attention')), { label: 'attention on card and minimap' })
     const originalSize = await app.eval(() => {
       const el = document.querySelector('[data-node-id="new-terminal"]') as HTMLElement
@@ -154,7 +167,7 @@ test('terminal entrance, attention, group folding, docking, Oracle and completio
     await app.eval(() => {
       const f = (window as any).__fleetboard
       f.voice.useVoice.setState({ phase: 'idle', outputLevel: null })
-      f.useApp.getState().setStatus('new-terminal', 'idle')
+      f.putStatus('new-terminal', 'idle')
       const p = f.useApp.getState().project
       const common = { agentId: 'shell', projectId: p.id, cwd: p.path, createdAt: Date.now() - 1000, status: 'reported' }
       f.useFleet.setState({ state: { projectId: p.id, projectPath: p.path, members: {
@@ -183,6 +196,7 @@ test('workspace switching, wire preview, inbox arrival, sticky notes, zoom detai
     }, `[data-node-id="${id}"] .node-head`)
   try {
     await app.openProject(makeRepo(sb))
+    await ownStatuses(app)
     await app.eval(async () => {
       const s = (window as any).__fleetboard.useApp.getState()
       await s.setSettings({ motion: 'full' })
@@ -302,7 +316,7 @@ test('workspace switching, wire preview, inbox arrival, sticky notes, zoom detai
       s.addNode({ id: 'polish-console', type: 'console', x: 80, y: 1000, w: 420, h: 240, data: { agentId: 'shell', name: 'Zoom check', cwd: s.project.path, createdAt: Date.now() } })
     })
     await app.waitFor(() => app.eval(() => !!document.querySelector('[data-node-id="polish-console"]')))
-    await app.eval(() => (window as any).__fleetboard.useApp.getState().setStatus('polish-console', 'needs-you'))
+    await app.eval(() => (window as any).__fleetboard.putStatus('polish-console', 'needs-you'))
     await app.eval(() => (window as any).__fleetboard.useApp.getState().setCamera({ zoom: 0.4 }))
     await app.waitFor(() => app.eval(() => document.querySelector('.board')!.classList.contains('zoom-compact')), { label: 'cards drop to compact labels' })
     assert.ok(
@@ -319,7 +333,7 @@ test('workspace switching, wire preview, inbox arrival, sticky notes, zoom detai
     if (process.env.E2E_SHOTS) await app.screenshot(`${process.env.E2E_SHOTS}/motion-polish-compact.png`)
     await app.eval(() => (window as any).__fleetboard.useApp.getState().setCamera({ zoom: 1 }))
     await app.waitFor(() => app.eval(() => !document.querySelector('.board.zoom-compact')), { label: 'detail comes back' })
-    await app.eval(() => (window as any).__fleetboard.useApp.getState().setStatus('polish-console', 'idle'))
+    await app.eval(() => (window as any).__fleetboard.putStatus('polish-console', 'idle'))
 
     // Multi-selection: one shared boundary, in board coordinates, that takes no clicks.
     await app.eval(() => (window as any).__fleetboard.useApp.getState().setSelection(['polish-c']))
