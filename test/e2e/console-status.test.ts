@@ -82,8 +82,8 @@ test('one question right behind the other: what was pressed for the first does n
       seen.observe(document.body, { subtree: true, childList: true, characterData: true })
       Object.assign(window, { press, pressed: false })
     }, how)
-    // the first is answered elsewhere
-    assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: true })
+    // the first is answered in the console itself, so the card stays and only what is on it changes
+    await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
     await app.waitFor(() => app.eval(() => (window as any).pressed as boolean), { label: 'the second question' })
     await new Promise((r) => setTimeout(r, 800))
     assert.deepEqual([answers(), await app.status(id)], [before + 1, 'needs-you'], `${how}: only the first was answered`)
@@ -91,6 +91,49 @@ test('one question right behind the other: what was pressed for the first does n
     await app.waitFor(() => answers() === before + 2, { label: `${how} answers it now` })
     await app.waitStatus(id, 'idle')
   }
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('wherever the first question is answered, the one right behind it comes up in the Inbox, and the first does not come back', async () => {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  const { url } = await app.invoke('remote:enable', 'local')
+  const phone = async (path: string, body?: object) =>
+    (await fetch(new URL(path, url), { headers: { Authorization: `Bearer ${new URL(url).hash.slice(1)}`, 'Content-Type': 'application/json' }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })).json()
+  const asks = (command: string) => app.waitFor(() => app.eval((command) => (window as any).__fleetboard.useInbox.getState().items[0]?.approval?.command === command, command), { label: `the card for ${command}`, timeout: 6000 })
+  const HOW: Record<string, () => Promise<unknown>> = {
+    Enter: () => app.eval(() => void document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))),
+    click: () => app.click('.it-card .it-actions button', 'Allow once'),
+    'its own terminal': () => app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id),
+    phone: async () => {
+      const { approvals } = await phone('/api/state')
+      assert.deepEqual(await phone('/api/answer', { consoleId: id, answer: approvals[0].options[0].answer }), { ok: true })
+      assert.deepEqual((await phone('/api/state')).approvals.map((a: any) => a.detail).filter((d: string) => /ls -la/.test(d)), [], 'the phone does not show it again either')
+    }
+  }
+  for (const [how, answer] of Object.entries(HOW)) {
+    await app.eval((id) => {
+      const w = window as any
+      const now = () => w.__fleetboard.useInbox.getState().items.find((i: any) => i.consoleId === id)
+      const log: string[] = (w.cards = [])
+      w.stop?.()
+      w.stop = w.__fleetboard.useInbox.subscribe(() => {
+        const is = now() ? (now().approval?.command ?? 'not read yet') : 'none'
+        if (is !== (log.at(-1) ?? 'none')) log.push(is)
+      })
+    }, id)
+    await send(id, 'clean up')
+    await asks('ls -la')
+    await new Promise((r) => setTimeout(r, 700))
+    await answer()
+    await asks('rm -rf dist')
+    assert.equal(await app.status(id), 'needs-you', how)
+    await app.click('.it-card .it-actions button', 'Allow once')
+    await app.waitStatus(id, 'idle')
+    const cards = (await app.eval(() => (window as any).cards as string[])).filter((c) => c !== 'not read yet' && c !== 'none')
+    assert.deepEqual(cards, ['ls -la', 'rm -rf dist'], how)
+  }
+  await app.invoke('remote:disable')
   assert.deepEqual(app.rendererErrors, [])
 })
 

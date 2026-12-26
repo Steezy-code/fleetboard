@@ -175,11 +175,10 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 
 // ---------------------------------------------------------------- answers
 
-/** Whether the answer landed; when it did not, the user is told. */
+/** Whether the answer landed; when it did not, the user is told. That the console goes on is for main to say, and what it asks next. */
 async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (res.ok) useApp.getState().setStatus(consoleId, 'working')
-  else useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (!res.ok) useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
   return res.ok
 }
 
@@ -207,7 +206,6 @@ export async function answerByRule(id: string, ap: Approval | null) {
       }
       return
     }
-    useApp.getState().setStatus(id, 'working')
     const cmd = ap.command.split('\n')[0]!
     useApp.getState().toast(`Allowed \`${cmd.length > 40 ? cmd.slice(0, 39) + '…' : cmd}\` for ${name}, by your rule for the team`, 'ok')
   } finally {
