@@ -26,7 +26,7 @@ fs.mkdirSync(bin)
 fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh'), '', { mode: 0o755 })
 process.env.PATH = bin + path.delimiter + process.env.PATH
 
-const { endUpload, gitEnv, uploadLfs } = await import('../../src/main/run')
+const { endUpload, gitEnv, run, uploadLfs } = await import('../../src/main/run')
 const { createSolo, register } = await import('../../src/main/solo')
 const fleet = await import('../../src/main/fleet')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -396,6 +396,16 @@ test('nor where git cannot say what settings the commit has', { skip }, async (t
     assert.match(await uploadLfs(made, lfs, say), /^Nothing was pushed: .* could not be checked \(git timed out\)\.$/, silent)
     assert.deepEqual(whats(/lfs|info/), [], silent)
   }
+})
+
+test('a program that is ended after some output still gives a reason, before what it said itself', async () => {
+  const says = async (js: string, limits: object) => (await run(process.execPath, ['-e', js], { cwd: ALL, env: process.env as Record<string, string>, ...limits })).stderr
+  const node = path.basename(process.execPath)
+  assert.equal(await says("console.log('x'.repeat(5000))", { maxBuffer: 1000 }), `${node} gave more output than is read here`)
+  assert.equal(await says("console.log('x'); setTimeout(() => {}, 60000)", { timeout: 3000 }), `${node} timed out`)
+  assert.equal(await says("console.log('x'); console.error('warning: old'); setTimeout(() => {}, 60000)", { timeout: 3000 }), `${node} timed out\nwarning: old\n`)
+  // one that ends by itself with something on stdout has said why there
+  assert.equal(await says("console.log('CONFLICT'); process.exitCode = 1", {}), '')
 })
 
 // with a git before 2.45, which does not know GIT_NO_LAZY_FETCH, and one from 2.55 on, whose grep in a commit fetches what is

@@ -187,28 +187,44 @@ export function cmdQuote(arg: string): string {
 }
 
 /**
+ * `l`, or a refusal with the code E2BIG where Windows does not take that much on one command line, the program's own path
+ * included. Started all the same, it is "spawn ENAMETOOLONG", or cmd.exe says that the line is too long as if `name` had.
+ * ponytail: a batch file that adds much to what it hands on can still go over it, and then cmd.exe says so.
+ */
+function fits(name: string, l: Launch): Launch {
+  // what is quoted is as long as cmdQuote makes it, whoever starts it
+  const line = l.line ?? l.args.map((a) => (/^[^\t "]+$/.test(a) ? a : cmdQuote(a))).join(' ')
+  const length = l.file.length + (/[\t ]/.test(l.file) && l.line === undefined ? 2 : 0) + 1 + line.length
+  const most = l.line === undefined ? 32_766 : 8191
+  if (length <= most) return l
+  const n = (x: number) => x.toLocaleString('en-US')
+  throw Object.assign(new Error(`${name} was not started: its command line would have ${n(length)} characters, and Windows takes no more than ${n(most)}. Pass it less text.`), { code: 'E2BIG' })
+}
+
+/**
  * How to start `file` with `args`. On Windows a .cmd/.bat can't be started directly (Node refuses since
  * 20.12, and quoting through cmd.exe mangles multi-line prompts), so for an npm wrapper what it runs is
  * started instead, with node if it is a script; any other batch file goes through cmd.exe.
  */
 export function launch(file: string, args: string[], env: Record<string, string | undefined>): Launch {
-  if (!IS_WIN || !/\.(cmd|bat)$/i.test(file)) return { file, args }
+  if (!IS_WIN) return { file, args }
+  const name = path.basename(file, path.extname(file))
+  if (!/\.(cmd|bat)$/i.test(file)) return fits(name, { file, args })
   const target = shimTarget(file)
-  if (target && !target.node) return { file: target.file, args }
+  if (target && !target.node) return fits(name, { file: target.file, args })
   if (target) {
     const local = path.join(path.dirname(file), 'node.exe')
     const node = fs.existsSync(local) ? local : programFile('node', env)
-    if (!node) throw Object.assign(new Error(`${path.basename(file, path.extname(file))} runs with Node, and node was not found on your PATH.`), { code: 'ENOENT' })
-    return { file: node, args: [target.file, ...args] }
+    if (!node) throw Object.assign(new Error(`${name} runs with Node, and node was not found on your PATH.`), { code: 'ENOENT' })
+    return fits(name, { file: node, args: [target.file, ...args] })
   }
   const ext = path.extname(file).toLowerCase()
-  const name = path.basename(file, path.extname(file))
   if (!PLAIN_PATH.test(file))
     throw new Error(`${name} starts through a ${ext} file whose path has a character Windows could change on the way. Move or reinstall ${name} into a folder named with plain letters and digits to run it from here.`)
   if (!args.every((a) => PLAIN.test(a)))
     throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
   const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
-  return { file: commandShell(env), args: [line], line }
+  return fits(name, { file: commandShell(env), args: [line], line })
 }
 
 /**

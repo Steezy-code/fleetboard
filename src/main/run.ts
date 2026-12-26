@@ -55,11 +55,14 @@ export function run(bin: string, args: string[], opts: RunOpts): Promise<RunOut>
       clearTimeout(timer)
       const code = err ? (typeof err.code === 'number' && !late ? err.code : -1) : 0
       let se = String(stderr ?? '')
+      // ended from here: what it had said by then is no reason, and what it did say comes after this
+      const ended = err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'gave more output than is read here' : err?.killed ? 'timed out' : ''
       if (late) se = `${name} timed out`
+      else if (ended) se = se.trim() ? `${name} ${ended}\n${se}` : `${name} ${ended}`
       else if (err && !se.trim() && !String(stdout ?? '').trim()) {
         // the program was found above: this is what it says of a folder that is gone as well
         const lost = fs.existsSync(cwd) ? `${name} is not installed` : `The folder ${cwd} is not there`
-        se = err.killed ? `${name} timed out` : err.code === 'ENOENT' ? lost : String(err.message ?? err)
+        se = err.code === 'ENOENT' ? lost : String(err.message ?? err)
       }
       resolve({ code, stdout: String(stdout ?? ''), stderr: se })
     }
@@ -321,10 +324,24 @@ const AS_SHOWN = ['-c', 'merge.directoryRenames=false', '-c', 'merge.default=tex
 /**
  * `branch.<name>.mergeOptions`, for every merge into that branch: with `-X theirs` a conflict is settled for the other side,
  * `-s ours` leaves the work out, and `--no-commit` leaves it uncommitted. An empty one resets it. And `pull.twohead`, which
- * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `recursive` is in
- * every git; the newer `ort`, the default since 2.34, is what it means since 2.50. So it is said only where the config has one.
+ * in spite of its name says how any merge is made: `ours` does the same there. Git refuses an empty one. `ort` is the default
+ * since 2.34, and what `git merge-tree` goes by (mergedTree, fleet.ts). It is in every git that looks at this environment. So
+ * it is said only where the config has one.
  */
 const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
+
+/**
+ * `git merge-tree` works out a merge without touching a file, and for that it starts the merge drivers a config names. With
+ * `merge.renormalize` it starts the content filters too. The app asks it only to show changes, and an agent can write
+ * .git/config. So there each driver is one that fails, and git calls that file a conflict: what is shown is then not what
+ * the merge makes, but the branch as it is. Right before a merge that the user has decided on, they run (GitOpts.drivers).
+ *
+ * The one that fails says which file it was for (DRIVEN), and nobody else would. Git also merges the commits that two branches
+ * have in common, where those are more than one, and says nothing where a driver fails in that. And a file that one side has
+ * given another name can go to the driver by its old one. `true` is no program: it keeps the user's version, and may run.
+ */
+const DRIVER = /^merge\..*\.driver$/s
+export const DRIVEN = /for a merge driver: ([^\0]*)\0/g
 
 /**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
@@ -341,12 +358,14 @@ const ONE_COMMIT = ['-c', 'push.followTags=false', '-c', 'push.pushOption=', '-c
  * asked about. `diff` is not in it: it writes the index again when only the time of a file has changed. Nor is `status`:
  * to tell a renamed file it compares contents, and in a partial clone it has to fetch them.
  */
-const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|ls-tree|for-each-ref|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
+const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|ls-tree|for-each-ref|config --type=bool \S+$|stash list|remote get-url|branch --show-current|remote$|branch --format=\S+ --merged \S+$|symbolic-ref (-q |--short )+\S+$)/
 
 /**
  * The environment that switches off each hook the config names, whoever set it: the repository, the user, or a file one
  * of them includes. And what it says of how to merge (HOW_TO_MERGE). As environment and not as -c, which would end a name
  * at the first "=" in it. A git before 2.31 does not look at this environment: it has no such hooks, but its merges still go by that.
+ *
+ * With `looking`, the merge drivers as well (DRIVER).
  *
  * Throws where the names cannot be had. Git is not run then: nobody knows what it would run. Next to nothing is refused
  * that would have worked, as a config git cannot read stops the call itself too: only a hook whose name is not UTF-8,
@@ -355,19 +374,23 @@ const LOOKS = /^(rev-parse|rev-list|merge-base|log|ls-files|ls-tree|for-each-ref
  * ponytail: asked before every such call, also of a git too old for these hooks: one more git, some 35 ms on Windows. An
  * answer kept for the next call would save that, and miss what an agent wrote in between.
  */
-async function hooksOff(cwd: string, env: Record<string, string>, first: string[]): Promise<Record<string, string>> {
+async function hooksOff(cwd: string, env: Record<string, string>, first: string[], looking: boolean): Promise<Record<string, string>> {
   const r = await run('git', [...first, 'config', '--list', '-z'], { cwd, env })
   if (r.code !== 0) throw new Error(`its settings could not be read, and they may name hooks (${r.stderr.trim().split('\n')[0]})`)
   // an entry is key LF value; the name is all between the first dot and the last, and may be missing
-  const keys = r.stdout.split('\0').map((e) => e.split('\n')[0]!)
+  const config = new Map(r.stdout.split('\0').map((e) => [e.split('\n')[0]!, e.slice(e.indexOf('\n') + 1)]))
+  const keys = [...config.keys()]
   const hooks = [...new Set(keys.filter((k) => k.startsWith('hook.')).map((k) => k.slice(0, k.lastIndexOf('.'))))]
   // bytes that are not UTF-8 arrive as this character, and would not be the same name on the way back
-  const lost = hooks.find((h) => h.includes('\ufffd'))
-  if (lost) throw new Error(`its settings name a hook that cannot be switched off (${lost}). Give it a name of plain letters`)
+  const drivers = looking ? [...new Set(keys.filter((k) => DRIVER.test(k)))] : []
+  const lost = [...hooks, ...drivers].find((h) => h.includes('\ufffd'))
+  if (lost) throw new Error(`its settings name a ${lost.startsWith('hook.') ? 'hook' : 'merge driver'} that cannot be switched off (${lost}). Give it a name of plain letters`)
   const at = Number(env.GIT_CONFIG_COUNT)
   const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'recursive' : ''])]
+  // not echo, which some shells have take a backslash in a name for more. Git makes one % of two, and quotes the name itself
+  const names = "printf 'for a merge driver: %%s\\0' %P >&2; exit 1"
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : '']), ...drivers.map((k) => [k, config.get(k)!.trim() === 'true' ? 'true' : names]), ...(looking ? [['merge.renormalize', 'false']] : [])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
@@ -422,6 +445,8 @@ export interface GitOpts {
    * to agree, and for the sweep, which only looks. Everything else goes by workTree
    */
   byConfig?: boolean
+  /** let `merge-tree` start the merge drivers that a config names, as the merge itself does (DRIVER) */
+  drivers?: boolean
   /** on top of gitEnv */
   env?: Record<string, string>
 }
@@ -439,7 +464,7 @@ const DIFFS = new Set(['diff', 'show', 'log', 'format-patch', 'diff-tree', 'diff
 
 /** The only way this app runs git. */
 export async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<RunOut> {
-  const { gitOpts = [], env: more, hooks, byConfig, ...rest } = opts
+  const { gitOpts = [], env: more, hooks, byConfig, drivers, ...rest } = opts
   // a call may set config of its own first (`-c core.quotepath=off diff …`): the subcommand is what follows
   let at = 0
   while (args[at] === '-c') at += 2
@@ -455,12 +480,14 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
     if (looks) env.GIT_NO_LAZY_FETCH = '1'
     else
       try {
-        Object.assign(env, await hooksOff(cwd, env, first))
+        Object.assign(env, await hooksOff(cwd, env, first, args[at] === 'merge-tree' && !drivers))
       } catch (e: any) {
         return { code: 128, stdout: '', stderr: `git was not run: ${e.message}` }
       }
   }
-  return run('git', [...first, ...hardened], { cwd, env, ...rest })
+  // what a merge starts, as a driver, could write into the checkout after the merge has been given up: it ends with git
+  const stop = drivers || args[at] === 'merge' ? new AbortController().signal : undefined
+  return run('git', [...first, ...hardened], { cwd, env, stop, ...rest })
 }
 
 /**
@@ -577,8 +604,9 @@ export async function uploadLfs(cwd: string, commit: string, say: (message: stri
  * Whether a .gitattributes in the commit puts anything into Git LFS. In a partial clone one that is not here does not
  * count: it is in a folder that was never checked out, so nobody has put a file into LFS there. Nor is it fetched. Git does
  * that for whatever it is told to read, and before 2.45 it cannot be told not to. From 2.55 on `git grep` in a commit wants
- * them all before it looks, and ends where it may not have them. So git is asked first which of them are here. Throws where
- * git gives no answer.
+ * them all before it looks, and ends where it may not have them. So git is asked first which of them are here: with
+ * `--missing=print` rev-list stops fetching by itself, and does so before it reads the ids (in the source of 2.31 as well).
+ * Throws where git gives no answer.
  */
 async function namesLfs(cwd: string, commit: string): Promise<boolean> {
   const ask = async (args: string[], input?: string) => {
@@ -604,7 +632,7 @@ async function upload(cwd: string, commit: string, say: (message: string) => voi
     if (!(await namesLfs(cwd, commit))) return ''
     const other = await otherLfsConfig(cwd, commit, again)
     if (other) return other
-    off = await hooksOff(cwd, env, GIT_OPTS)
+    off = await hooksOff(cwd, env, GIT_OPTS, false)
     // with this on, a file that is not there is only a remark to git-lfs, and the upload is done
     const at = Number(off.GIT_CONFIG_COUNT)
     Object.assign(off, { [`GIT_CONFIG_KEY_${at}`]: 'lfs.allowincompletepush', [`GIT_CONFIG_VALUE_${at}`]: 'false', GIT_CONFIG_COUNT: String(at + 1) })

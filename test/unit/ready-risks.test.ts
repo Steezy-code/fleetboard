@@ -262,7 +262,7 @@ test('a source file git is told not to diff is one that was not read; a picture 
   put('.gitattributes', '*.ts -diff\npackage.json -diff\n')
   put('src/key.ts', `const k = "${'AKIA' + 'A1B2'.repeat(4)}"\n`)
   const hidden = await readyRisks(repo, from, commit(), [])
-  assert.deepEqual(hidden, { risks: [], risksUnread: unread('src/key.ts') })
+  assert.deepEqual([hidden.risks.map((r) => [r.flag, r.file]), hidden.risksUnread], [[['git-attributes-changed', '.gitattributes']], unread('src/key.ts')])
 
   from = sh('rev-parse', 'HEAD')
   put('package.json', manifest('false', 10))

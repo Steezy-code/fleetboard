@@ -22,7 +22,8 @@ const chunks:string[]=[]
 before(async()=>{
  const {register}=await import('../../src/main/cli')
  const {DEFAULT_SETTINGS}=await import('../../src/shared/types')
- register({ipc:ipcMain as any,settings:()=>({...DEFAULT_SETTINGS,plannerAgent:'antigravity'}),emit:(name:string,_id:string,text:string)=>{if(name==='cli:chunk')chunks.push(text)}} as any)
+ const customAgents=['script','batch'].map((id)=>({id,name:'The '+id,bin:id,color:'',vendor:'',homepage:'',headless:(p:string)=>['-p',p]}))
+ register({ipc:ipcMain as any,settings:()=>({...DEFAULT_SETTINGS,plannerAgent:'antigravity',customAgents}),emit:(name:string,_id:string,text:string)=>{if(name==='cli:chunk')chunks.push(text)}} as any)
 })
 const run=(prompt:string)=>ipcMain.invoke('cli:run',{runId:'test',prompt,cwd:path.join(tmp,'fb')})
 test('large hostile prompts use stdin, result-only output is emitted, and the isolated profile is cleaned',async()=>{
@@ -34,6 +35,24 @@ test('large hostile prompts use stdin, result-only output is emitted, and the is
  assert.ok(seen.args.includes('--input-format'));assert.ok(seen.settings.permissions.deny.includes('write_file(*)'))
  assert.ok(seen.settings.permissions.deny.includes('mcp(*)'));assert.equal(fs.existsSync(seen.home),false)
  assert.equal(chunks.join(''),'{"ok":true}')
+})
+test('a prompt that Windows does not take on a command line is refused in the app’s own words, and nothing is started',{skip:process.platform!=='win32'},async()=>{
+ const seen=path.join(tmp,'seen')
+ const js=path.join(bin,'length.cjs')
+ fs.writeFileSync(js,`require('fs').appendFileSync(${JSON.stringify(seen)},'x');console.log(process.argv[3].length)`)
+ // the first is started with node, the second through cmd.exe
+ fs.writeFileSync(path.join(bin,'script.cmd'),'@"node" "%~dp0\\length.cjs" %*\r\n')
+ fs.writeFileSync(path.join(bin,'batch.cmd'),`@"node" "${js}" %*\r\n`)
+ const ask=(agentId:string,length:number)=>ipcMain.invoke('cli:run',{runId:'test',prompt:'word '.repeat(length/5),cwd:path.join(tmp,'fb'),agentId})
+ for(const [id,fits,not] of [['script',30_000,40_000],['batch',7_000,9_000]] as const){
+  const done=await ask(id,fits)
+  assert.deepEqual([done.code,done.text.trim()],[0,String(fits)])
+  chunks.length=0
+  const text=`[This prompt is ${not/1000} KB, too long to pass to The ${id} on its command line. Use Claude Code for it, or include less.]`
+  assert.deepEqual(await ask(id,not),{code:1,text})
+  assert.equal(chunks.join(''),text)
+ }
+ assert.equal(fs.readFileSync(seen,'utf8'),'xx')
 })
 test('an ERROR result fails even when the CLI exits zero',async()=>{
  assert.deepEqual(await run('fail'),{code:1,text:'quota reached'})

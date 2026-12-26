@@ -4,12 +4,17 @@
 // s.members (dismissTeam only runs once the user merges), so each worker's owns/doneWhen/report
 // are all still there to check the lead's Ready card against.
 
+import { spelledOut } from './ansi'
 import { definesCheck } from './checkFiles'
 import type { FleetMember, FleetReady, FleetState } from './fleet'
 import { succeeded } from './live'
 
-/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
-export const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+/**
+ * A name an agent chose, with what cannot be seen in it spelled out. U+FE0F stays right after a picture, and in a keycap: it
+ * is part of many an emoji. Others that belong to a character do not stay, as a Japanese variant or the narrow space that
+ * macOS puts before AM: with and without them two names can look the same.
+ */
+export const shownName = (p: string) => p.split(/(?<=\p{ExtPict})\uFE0F|(?<=[\d#*])\uFE0F(?=\u20E3)/u).map(spelledOut).join('\uFE0F')
 
 /** A worker's done_when, and whether its own report backs it up. */
 export interface Claim {
@@ -325,7 +330,7 @@ export function verificationOf(r: FleetReady): 'passed' | 'failed' | 'stale' | '
 
 // ---- risk flags: what the diff itself says deserves a second look, whoever changed it
 
-export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'secrets-in-history' | 'ci-config-changed'
+export type RiskFlag = 'tests-removed' | 'tests-skipped' | 'check-definition-changed' | 'lockfile-only-dep' | 'large-deletion' | 'secrets-like' | 'secrets-in-history' | 'ci-config-changed' | 'git-attributes-changed'
 
 export interface Risk {
   flag: RiskFlag
@@ -652,6 +657,12 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     if (CI.test(file)) flag('ci-config-changed', 'changes what CI runs')
     const ci = movedAway((p) => CI.test(p))
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
+
+    // `merge=union` or a merge driver in it counts from the next merge on, and `-diff` hides what a file contains
+    const attributes = (p: string) => /(^|\/)\.gitattributes$/i.test(p)
+    if (attributes(file)) flag('git-attributes-changed', 'changes how git merges files and what a diff shows of them')
+    const rules = movedAway(attributes)
+    if (rules) flag('git-attributes-changed', `moves git's rules for files to ${file}, where git does not read them`, rules)
   })
   // what the changes as a whole take out was there before the branch
   for (const [i, f] of files.entries()) for (const [text] of secretsIn(paths[i]!, side(splitPatch(f.patch ?? '')[1], '-'))) seen.add(text)

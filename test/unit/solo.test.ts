@@ -10,8 +10,8 @@ import { ipcMain } from '../support/electron-stub'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
-const { createSolo, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
-const { existingPr } = await import('../../src/main/fleet')
+const { createSolo, forgottenByGit, mergeSolo, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
+const { existingPr, notMerged } = await import('../../src/main/fleet')
 const { RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
 const { read } = await import('../../src/main/journal')
 
@@ -220,8 +220,14 @@ test('a merge that cannot be made leaves the checkout as it was', async () => {
   await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /would overwrite \.env/)
   assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'KEY=mine')
   fs.rmSync(path.join(repo, '.env'))
+  // nor a folder that has only such a file in it, where the branch has a file of its name
+  commit(w.cwd, 'keep', 'theirs')
+  put(path.join(repo, 'keep', '.env'), 'KEY=mine')
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, (await previewSolo(repo, 'proj', w.cwd)).head, 'main'), /^Error: Not merged: it would overwrite keep\/\.env, which git does not track here\./)
+  assert.equal(fs.readFileSync(path.join(repo, 'keep', '.env'), 'utf8'), 'KEY=mine')
+  fs.rmSync(path.join(repo, 'keep'), { recursive: true })
   commit(repo, 'app/a.txt', 'mine')
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /^Error: Not merged: it would end in a conflict in app\/a\.txt\. Nothing was changed\. /)
   assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'mine')
   assert.equal(g(repo, 'status', '--porcelain'), '')
 })
@@ -268,7 +274,7 @@ test('a merge over uncommitted work is refused, also where git is set to stash t
   g(repo, 'config', 'merge.autoStash', 'true')
   put(path.join(repo, 'app', 'a.txt'), 'being written')
   try {
-    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was: [\s\S]*overwritten by merge/)
+    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was: you have work in app\/a\.txt that is not committed/)
     assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'being written')
     assert.equal(g(repo, 'stash', 'list'), '')
   } finally {

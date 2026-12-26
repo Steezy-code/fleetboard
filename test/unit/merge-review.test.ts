@@ -5,7 +5,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyFleet, type FleetMember, type FleetReady, type FleetState } from '../../src/shared/fleet'
 import { coerceCharter } from '../../src/shared/charter'
-import { closeOnly, excludedBy, notRead, ownedBy, patchFiles, reviewReady, riskFlags, stalled, turnedUp, type PatchCommit } from '../../src/shared/mergeReview'
+import { closeOnly, excludedBy, notRead, ownedBy, patchFiles, reviewReady, riskFlags, shownName, stalled, turnedUp, type PatchCommit } from '../../src/shared/mergeReview'
+import { shownText } from '../../src/shared/ansi'
 
 const member = (over: Partial<FleetMember> & { id: string; name: string }): FleetMember => ({
   role: 'worker',
@@ -714,6 +715,28 @@ test('a change to what CI runs is flagged, whichever CI it is', () => {
     assert.deepEqual(flagsOf(change(file)), [['ci-config-changed', file]])
   assert.deepEqual(flagsOf(change('.github\\workflows\\ci.yml')), [['ci-config-changed', '.github/workflows/ci.yml']])
   assert.deepEqual(flagsOf(change('.github/CODEOWNERS')), [])
+})
+
+test('what cannot be seen in a name is written out, by the same list as in a text for an agent; what is read as it is stays', () => {
+  const unseen = ['\u2800', '\u3164', '\u3000', '\u00a0', '\u200b', '\u202e', '\u00ad', '\ufe0f', '\u2028', '\u{e0041}']
+  for (const c of unseen) {
+    const out = `a\\u{${c.codePointAt(0)!.toString(16)}}b.ts`
+    assert.deepEqual([shownName(`a${c}b.ts`), shownText(`a${c}b.ts`)], [out, out])
+  }
+  assert.equal(shownName('a\nb\t'), 'a\\u{a}b\\u{9}')
+  for (const name of ['my notes/a b.ts', 'Größe/日本語.md', '❤\ufe0f.md', '⚠\ufe0f read me ✔\ufe0f', '1\ufe0f\u20e3 first.md', '#\ufe0f\u20e3']) assert.equal(shownName(name), name)
+  // only one, and not after a digit, which is no picture without its keycap
+  assert.equal(shownName('❤\ufe0f\ufe0f 1\ufe0f'), '❤\ufe0f\\u{fe0f} 1\\u{fe0f}')
+  assert.equal(shownName('a\ufe0f\u20e3 1\ufe0f\ufe0f\u20e3'), 'a\\u{fe0f}\u20e3 1\\u{fe0f}\\u{fe0f}\u20e3')
+  // these look the same with and without it, or as a plain space
+  for (const [name, shown] of [['葛\u{e0100}城', '葛\\u{e0100}城'], ['☎\ufe0e', '☎\\u{fe0e}'], ['at 9.41.00\u202fAM', 'at 9.41.00\\u{202f}AM']] as const) assert.equal(shownName(name), shown)
+})
+
+test('a .gitattributes is flagged wherever it is, however it is spelled, and also when it goes', () => {
+  for (const path of ['.gitattributes', 'docs/.gitattributes', 'docs/.GitAttributes']) assert.deepEqual(flagsOf(change(path)), [['git-attributes-changed', path]])
+  assert.deepEqual(flagsOf({ path: 'old/a.txt', from: '.gitattributes', added: 0, removed: 0 }), [['git-attributes-changed', '.gitattributes']])
+  assert.deepEqual(flagsOf(change('docs/gitattributes.md'), change('.gitattributes/a.ts')), [])
+  assert.equal(riskFlags([change('.gitattributes')])[0]!.why, 'changes how git merges files and what a diff shows of them')
 })
 
 test('flags come by file, then by flag, whatever order git gave the files in', () => {

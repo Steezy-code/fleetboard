@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimTarget } from '../../src/main/platform'
+import { cmdQuote, findExecutable, launch, launchOptions, pathOf, shimTarget, type Launch } from '../../src/main/platform'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-platform-'))
 // it holds copies of node.exe
@@ -278,6 +278,42 @@ test('what is not refused reaches a .cmd as written, by the one line both ways o
   assert.equal(r.status, 0)
   assert.match(fs.readFileSync(seen, 'utf8'), /^-p "a & b \| c < d > e \^ f \(g\) ""h"" it is, 5" "x"" & echo PWNED>PWNED\.txt & rem "/)
   assert.ok(!fs.existsSync(path.join(dir, 'PWNED.txt')))
+})
+
+test('text that is too long for a command line of Windows is refused before the start, and what just fits is not', windows, () => {
+  const script = path.join(dir, 'length.cjs')
+  fs.writeFileSync(script, 'console.log(process.argv[2].length)')
+  const batch = path.join(dir, 'batch.cmd')
+  fs.writeFileSync(batch, `@"${process.execPath}" "${script}" %*\r\n`)
+  const started = (l: Launch) => spawnSync(l.file, l.args, { encoding: 'utf8', ...launchOptions(l) })
+  for (const [file, before, most, unit] of [
+    [process.execPath, [script], '32,766', 'a "b\\" c\\ '],
+    [batch, [], '8,191', 'word ']
+  ] as const) {
+    const text = (n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n)
+    const refusal = (n: number) => {
+      try {
+        return void launch(file, [...before, text(n)], process.env)
+      } catch (e) {
+        return e as NodeJS.ErrnoException
+      }
+    }
+    let fits = 1000
+    let not = 40_000
+    while (not - fits > 1) {
+      const n = (fits + not) >> 1
+      if (refusal(n)) not = n
+      else fits = n
+    }
+    assert.equal(started(launch(file, [...before, text(fits)], process.env)).stdout.trim(), String(fits), 'as Windows hands it on')
+    const { code, message } = refusal(not)!
+    assert.equal(code, 'E2BIG')
+    assert.ok(message.includes(` was not started: `) && message.includes(`Windows takes no more than ${most}.`), message)
+    // and it is Windows that would not have taken it
+    const line = `/d /s /c "${[batch, text(not)].map(cmdQuote).join(' ')}"`
+    const raw = file === batch ? started({ file: process.env.ComSpec!, args: [line], line }) : started({ file, args: [...before, text(not)] })
+    assert.match(`${raw.error} ${raw.stderr}`, /ENAMETOOLONG|too long/)
+  }
 })
 
 test('a program whose name only ends in cmd.exe gets its arguments one by one, like any other', windows, () => {

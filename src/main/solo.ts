@@ -6,7 +6,7 @@ import { numstat } from '@shared/live'
 import { RISKS_PARTIAL } from '@shared/mergeReview'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, containedIn, createWorktree, ignoredInTheWay, intoBranch, linkInTheWay, openDraft, readyRisks, shownDiff, slugify, treesDir, unfinishedOperation, unlinkHeavyDirs, wouldTouch } from './fleet'
+import { beforePush, comesIn, containedIn, createWorktree, foretold, ignoredInTheWay, inConflict, intoBranch, linkInTheWay, notMerged, openDraft, readyRisks, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldOverwrite, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -146,17 +146,19 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
   const { dir, branch } = await soloOf(projectId, cwd)
   const [head = '', ...parents] = (await git(dir, ['log', '-1', '--format=%H %P', `refs/heads/${branch}`])).stdout.trim().split(' ')
   const mine = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
-  /** what it did itself, as the diff below shows it: from where the two parted */
+  const brings = comesIn(projectPath, mine, head)
+  /** what is worth a look in the diff below. Where the two have no commit in common, there is nothing to merge */
   const look = async () => {
-    const base = (await git(projectPath, ['merge-base', mine, head])).stdout.trim()
-    if (!base) return { risks: [], risksUnread: [RISKS_PARTIAL] }
-    const lines = await git(projectPath, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
-    return readyRisks(projectPath, base, head, numstat(lines.stdout))
+    const range = await brings
+    if (!(await git(projectPath, ['merge-base', mine, head])).ok) return { risks: [], risksUnread: [RISKS_PARTIAL] }
+    const lines = await git(projectPath, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', range])
+    const [from, to] = range.split('..') as [string, string]
+    return readyRisks(projectPath, from, head, numstat(lines.stdout), to)
   }
   const [into, log, diff, found, push] = await Promise.all([
     git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD']),
     git(projectPath, ['log', '--format=%s', `${mine}..${head}`]),
-    shownDiff(projectPath, `${mine}...${head}`),
+    brings.then((range) => shownDiff(projectPath, range)),
     look(),
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
     beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
@@ -175,13 +177,20 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (busy) throw new Error(`Your checkout is in the middle of ${busy}. Finish or abort it, then merge again.`)
   const d = await wouldTouch(projectPath, head)
   if (!d.ok) throw new Error(`The changes could not be checked before merging: ${d.error}`)
-  const link = await linkInTheWay(projectPath, d.files)
+  const link = await linkInTheWay(projectPath, d.files, d.tree || head)
   if (link) throw new Error(`Not merged: ${link}`)
-  const local = await ignoredInTheWay(projectPath, d.files)
-  if (local.length) throw new Error(`Not merged: it would overwrite ${local.slice(0, 5).join(', ')}, which git ignores here. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again.`)
+  const sub = await submoduleInTheWay(projectPath, d.files, d.tree || head)
+  if (sub) throw new Error(`Not merged: ${sub}`)
+  const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
+  if (local.length) throw new Error(`Not merged: ${wouldOverwrite(local)} merge again.`)
+  const ends = await foretold(projectPath, head, d)
+  if (ends.error) throw new Error(`The changes could not be checked before merging: ${ends.error.slice(0, 300)}`)
+  if (ends.conflicts) throw new Error(`Not merged: ${inConflict(ends.conflicts)} Have the agent merge ${into} into its branch and settle that there, then look again.`)
+  const here = ends.here ?? (await uncommitted(projectPath, { ...d, tree: ends.tree }))
+  if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
-  if (!r.ok) throw new Error(await notMerged(projectPath, r.err))
+  if (!r.ok) throw new Error(await notMerged(projectPath, r.err, ends.tree))
   await logMerge(projectPath, branch, into, head, before, board)
   return { into }
 }
@@ -200,16 +209,6 @@ async function logMerge(projectPath: string, branch: string, into: string, head:
     project: board,
     detail: { branch, into, commit, title, files: files?.length, added: files?.reduce((n, f) => n + f.add, 0), removed: files?.reduce((n, f) => n + f.del, 0) }
   })
-}
-
-/** Undo a merge that failed, and what to tell the user. */
-export async function notMerged(projectPath: string, err: string): Promise<string> {
-  // undo only a merge this started (a conflict); one git refused to start left nothing to undo
-  if (await unfinishedOperation(projectPath)) {
-    const undo = await git(projectPath, ['merge', '--abort'])
-    if (!undo.ok) return `Not merged, and your checkout is still in the middle of the merge, which could not be undone (${undo.err}). Run "git merge --abort" there yourself. The merge failed with: ${err}`
-  }
-  return `Not merged, and your checkout is as it was: ${err}`
 }
 
 /** Push the branch and open a draft pull request into the branch the user's checkout is on; one it already has gets the new commits. */

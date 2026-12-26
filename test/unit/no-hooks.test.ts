@@ -31,7 +31,8 @@ const inFolder = (dir: string, says: string, ...events: string[]) => events.forE
 inFolder(path.join(HOME, 'no-hooks'), 'left', ...EVENTS)
 
 const { git } = await import('../../src/main/run')
-const { createSolo, mergeSolo, notMerged, previewSolo, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, mergeSolo, previewSolo, sweepSolo } = await import('../../src/main/solo')
+const { notMerged } = await import('../../src/main/fleet')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
 const put = (f: string, text: string) => (fs.mkdirSync(path.dirname(f), { recursive: true }), fs.appendFileSync(f, text))
 const plain = () => fs.mkdtempSync(path.join(ALL, 'd-'))
