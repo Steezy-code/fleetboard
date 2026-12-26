@@ -163,11 +163,13 @@ export default function FinishPanel({ id }: { id?: string }) {
       if (how === 'pr') {
         const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, p.onto, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
-        return app.closePanel()
+        if (open.current) app.closePanel()
+        return
       }
       const { into } = await request('solo:merge', ...at, p.branch, p.head, p.into, p.onto)
       void refreshGit(at[0])
-      app.closePanel()
+      // only itself: closed meanwhile, another panel can be open by now, with text in it
+      if (open.current) app.closePanel()
       // merged: from here on nothing may read as "not merged"
       const shared = allConsoles().some((c) => c.id !== node.id && sameFolder(c.data.cwd, cwd))
       let left = ''

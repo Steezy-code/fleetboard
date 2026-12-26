@@ -32,9 +32,9 @@ export async function whatCanThisDo() {
     if (res && here()) showHelm({ ...res, auto: null }, QUESTION, 'typed')
   } catch (e) {
     if (!here()) return
-    // by now the user may be at work on the board: then the help stays out of the way
+    // by now the user may be at work, on the board or in a panel: then the help stays out of the way
     const ws = activeWs()
-    const help = !!ws && isEmpty(ws)
+    const help = !!ws && isEmpty(ws) && !useApp.getState().panel
     app.toast(`Oracle could not answer (${errorText(e)})${help ? ', so here is the help' : ''}.`, 'warn')
     if (help) app.openPanel('help')
   }

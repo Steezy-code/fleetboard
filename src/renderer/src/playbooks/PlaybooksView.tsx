@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BookCheck,
@@ -66,6 +66,11 @@ function PlaybookForm({ pb, preset, onBack }: { pb: Playbook; preset?: Record<st
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const project = useApp((s) => s.project)
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => void (open.current = false)
+  }, [])
 
   // last time's answers, unless the caller (Helm) filled them in
   useEffect(() => {
@@ -79,9 +84,11 @@ function PlaybookForm({ pb, preset, onBack }: { pb: Playbook; preset?: Record<st
     setBusy(true)
     try {
       await runPlaybook(pb.id, values)
-      useApp.getState().closePanel()
+      // its charter is answered in the Inbox, with this closed: what was opened since stays
+      if (open.current) useApp.getState().closePanel()
     } catch (e: any) {
-      setError(errorText(e))
+      if (open.current) setError(errorText(e))
+      else useApp.getState().toast(`${pb.name} could not start: ${errorText(e)}`, 'warn')
       setBusy(false)
     }
   }

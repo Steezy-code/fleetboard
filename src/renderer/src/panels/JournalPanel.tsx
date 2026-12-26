@@ -58,7 +58,15 @@ export default function JournalPanel() {
       width={420}
       headerRight={
         <>
-          <button className="icon-btn sm" title="Write today’s digest" onClick={() => void writeDigest().then((ok) => ok && useApp.getState().closeDrawer())}>
+          <button
+            className="icon-btn sm"
+            title="Write today’s digest"
+            onClick={() => {
+              const mine = useApp.getState().drawer
+              // the first reading of the usage logs takes a while: a drawer opened meanwhile stays
+              void writeDigest().then((ok) => ok && useApp.getState().drawer === mine && useApp.getState().closeDrawer())
+            }}
+          >
             <FileText size={13} />
           </button>
           <button className="icon-btn sm" title="Open the folder" onClick={() => void request('journal:open')}>

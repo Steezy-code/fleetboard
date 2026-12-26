@@ -29,6 +29,7 @@ It was seen with a newer Electron than the one in the releases up to 0.2.1, whic
 - Files outside your projects are out of reach for the app's own handlers, and a program that lies in a project folder no longer runs in place of `git` or `gh`.
 - Checks run without your credentials.
 - A save that fails is tried again, and you are asked before changes are lost.
+- What you open while a playbook starts its team stays open, with what you typed in it.
 
 ### Faster and lighter
 
