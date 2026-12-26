@@ -84,8 +84,8 @@ async function solo(work: (top: string) => void, mine: (d: string) => void = () 
   const look = (): Promise<SoloPreview> => call('solo:preview')
   return {
     d, remote, top, branch, look,
-    merge: (p: SoloPreview): Promise<string> => call('solo:merge', p.branch, p.head, p.into).then(() => '', failed),
-    push: (p: SoloPreview): Promise<string> => call('solo:pr', p.branch, p.head, p.into, 'title', 'body').then((r) => r.url, failed)
+    merge: (p: SoloPreview): Promise<string> => call('solo:merge', p.branch, p.head, p.into, p.onto).then(() => '', failed),
+    push: (p: SoloPreview): Promise<string> => call('solo:pr', p.branch, p.head, p.into, p.onto, 'title', 'body').then((r) => r.url, failed)
   }
 }
 /** The same for a team, up to its Lead's fleet_finish. All are made before register(), which reads them. */
@@ -1100,6 +1100,20 @@ test('an Undo that is not signed names a file that someone has staged anew by th
   assert.equal(await undo(), '')
 })
 
+test('a commit of yours that comes in while Finish is looked through is not merged onto', async (t) => {
+  t.after(() => (watching = null))
+  const at = await solo((top) => commit(top, 'work', { 'n.txt': 'n\n' }), () => {}, '')
+  const p = await at.look()
+  watching = (args) => {
+    if (!args.includes('merge-tree')) return
+    watching = null
+    commit(at.d, 'meanwhile', { 'mine.txt': 'mine\n' })
+  }
+  assert.equal(await at.merge(p), 'Your checkout has moved to another commit since you looked. Look again, then retry.')
+  assert.deepEqual([watching, g(at.d, 'log', '-1', '--format=%s'), fs.existsSync(path.join(at.d, 'n.txt'))], [null, 'meanwhile', false])
+  assert.equal(await at.merge(await at.look()), '')
+})
+
 test('what someone stages while a merge waits for its signature stays, also in a file of the merge, or where the merge changes no file', async (t) => {
   t.after(() => (watching = null))
   const before = { 'a.txt': 'a\n', 'b.txt': 'b\n', 'keep.txt': 'k\n' }
@@ -1749,7 +1763,7 @@ test('a repository whose files are elsewhere than its .git, or that is reached a
   anew(cwd)
   declareProject(root)
   const p: SoloPreview = await ipcMain.invoke('solo:preview', root, 'proj', cwd)
-  await ipcMain.invoke('solo:merge', root, 'proj', cwd, branch, p.head, p.into)
+  await ipcMain.invoke('solo:merge', root, 'proj', cwd, branch, p.head, p.into, p.onto)
   assert.equal(fs.readFileSync(path.join(sub, 'other', 'new.txt'), 'utf8'), 'by an agent')
 })
 

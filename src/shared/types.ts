@@ -261,6 +261,8 @@ export interface SoloPreview extends PushPreview {
   parents: string[]
   /** the branch the user's checkout is on; '' when it is on none */
   into: string
+  /** and the commit it is at: what is shown is what the merge makes of that one */
+  onto: string
   /** subjects, newest first */
   commits: string[]
   diff: string

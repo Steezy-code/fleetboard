@@ -72,6 +72,8 @@ const EXEMPT: Record<string, string> = {
   'git:commit finishing': 'a switch: whether the hooks stay off',
   'fleet:openPr into': 'the branch the user was shown, only compared with the one the checkout is on',
   'solo:merge into': 'the branch the user was shown, only compared with the one the checkout is on',
+  'solo:merge onto': 'the commit the user was shown it against, only compared with the one the checkout is at',
+  'solo:pr onto': 'the commit the user was shown it against, only compared with the one the checkout is at',
   'solo:pr into': 'the branch the user was shown, only compared with the one the checkout is on',
   'solo:pr title': 'the text of the pull request, given to gh after --title',
   'solo:pr body': 'the text of the pull request, given to gh after --body'

@@ -23,7 +23,9 @@ export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
       ? `Your files were committed, but the worktree is now on ${now.branch}, not ${seen.branch}. Look again, then retry.`
       : now.parents.join() !== seen.head
         ? `Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`
-        : ''
+        : now.onto !== seen.onto
+          ? 'Your files were committed, but your checkout has moved to another commit meanwhile. Look at the changes again, then retry.'
+          : ''
 
 /** After the panel's own commit: what it brought that was not on screen, and how to go on, or ''. Where that button is off, the panel says why. */
 export const waits = (seen: SoloPreview, now: SoloPreview, how: 'merge' | 'pr') => {
@@ -54,8 +56,8 @@ export default function FinishPanel({ id }: { id?: string }) {
   // the link to the project's own node_modules is not work
   const files = (status.status?.files ?? []).filter((f) => !(LINKED_DIRS as readonly string[]).includes(f.path.replace(/\/$/, '')))
   const [seen, setSeen] = useState<SoloPreview | null>(null)
-  /** what the two buttons do: with which commit, from where to where, and whether they commit first. A click for what was there before does not count */
-  const takes = seen ? [seen.head, seen.branch, seen.into, files.length > 0].join('\n') : ''
+  /** what the two buttons do: with which commit, from where to where and onto which one there, and whether they commit first. A click for what was there before does not count */
+  const takes = seen ? [seen.head, seen.branch, seen.into, seen.onto, files.length > 0].join('\n') : ''
   useLayoutEffect(() => shows('finish', takes), [takes])
   const since = useOnScreen((s) => s.finish)
   /** committed, and nobody has looked since */
@@ -129,8 +131,6 @@ export default function FinishPanel({ id }: { id?: string }) {
     // one that was started before the commit does not have it
     looks.current.shown = looks.current.last
     const now = await read().catch((e) => {
-      // the files may be known as committed already, and then nothing else would look again
-      setAgain((n) => n + 1)
       failed.current = `Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: ${errorText(e)}`
       throw new Error(failed.current)
     })
@@ -158,11 +158,11 @@ export default function FinishPanel({ id }: { id?: string }) {
       if (wait) throw new Error(wait)
       if (how === 'pr' && p.unread) throw new Error(p.unread)
       if (how === 'pr') {
-        const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
+        const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, p.onto, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
         return app.closePanel()
       }
-      const { into } = await request('solo:merge', ...at, p.branch, p.head, p.into)
+      const { into } = await request('solo:merge', ...at, p.branch, p.head, p.into, p.onto)
       void refreshGit(at[0])
       app.closePanel()
       // merged: from here on nothing may read as "not merged"
@@ -182,6 +182,8 @@ export default function FinishPanel({ id }: { id?: string }) {
       // the next click must not commit the same files again. Twice: one that was running may have looked before the commit
       await refreshGit(cwd)
       await refreshGit(cwd)
+      // git may have nothing new to say by now, though what is on screen is not what there is
+      setAgain((n) => n + 1)
     } finally {
       setBusy(false)
     }

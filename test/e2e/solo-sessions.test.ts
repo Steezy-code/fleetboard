@@ -284,8 +284,8 @@ const canMerge = async () => (await primary()) === 'Merge' && app.eval(() => !do
 const said = () => app.texts('[role=alert]')
 const NEW = (file: string) => `Your files are committed, but nothing is merged yet. New under “Worth a look”: ${file}. Click Merge to go on.`
 const UNREAD = 'Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: Git is busy.'
-/** what main does from here on when Finish asks it for the state of a branch; `newest` answers the last one that was asked, and holds those before it */
-const looks = (how: 'answered' | 'refused' | 'held' | 'newest') =>
+/** what main does from here on when Finish asks it for the state of a branch; `newest` answers the last one that was asked, and holds those before it; `elsewhere` as if your checkout was at another commit for just that moment */
+const looks = (how: 'answered' | 'refused' | 'held' | 'newest' | 'elsewhere') =>
   app.evalMain(`{
     const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
     const real = (globalThis.realLook ??= all.get('solo:preview'))
@@ -295,7 +295,8 @@ const looks = (how: 'answered' | 'refused' | 'held' | 'newest') =>
       if (looks === 'refused') throw new Error('Git is busy.')
       const mine = ++asked
       while (looks === 'held' || (looks === 'newest' && mine !== asked)) await new Promise((r) => setTimeout(r, 50))
-      return real(...args)
+      const p = await real(...args)
+      return looks === 'elsewhere' ? { ...p, onto: '0'.repeat(40) } : p
     })
   } 0`)
 
@@ -472,6 +473,40 @@ test('a merge that is refused after that look says why, and Finish follows what 
   assert.equal(git(sb, repo, 'show', 'side:order.ts'), 'both')
   await app.waitFor(() => !fs.existsSync(cwd), { timeout: 30_000, label: 'the worktree gone' })
   git(sb, repo, 'checkout', '-q', main)
+})
+
+test('nothing is merged onto another commit of yours than the one it was shown against, and Finish then looks again', async () => {
+  const { cwd, was } = await toFinish('onto.ts')
+  const MOVED = 'Your checkout has moved to another commit since you looked. Look again, then retry.'
+  const shows = (n: string) => app.waitFor(async () => (await canMerge()) && (await app.texts('.settings-row')).some((t) => t.includes(n)), { label: n })
+  // Finish's own commit is no such move
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await said()).includes(NEW('onto.ts')), { label: 'what the commit brought' })
+  await shows('2 commits')
+  // you have the first one already, and then you take yours back
+  git(sb, repo, 'merge', '-q', '--no-ff', '-m', 'the first', git(sb, cwd, 'rev-parse', 'HEAD~1'))
+  await shows('1 commit')
+  await sleep(1000)
+  await looks('held')
+  git(sb, repo, 'reset', '-q', '--hard', was)
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(async () => (await said()).includes(MOVED), { label: 'the refusal' })
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  await looks('answered')
+  await shows('2 commits')
+
+  // there and back again: git status has nothing new to say then
+  await looks('elsewhere')
+  git(sb, cwd, 'commit', '-q', '--allow-empty', '-m', 'The agent goes on')
+  await shows('3 commits')
+  await sleep(1000)
+  await looks('answered')
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(async () => (await said()).includes(MOVED), { label: 'the second refusal' })
+  await sleep(1000)
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'onto.ts')), { label: 'the merge' })
+  await app.waitFor(() => !fs.existsSync(cwd), { timeout: 30_000, label: 'the worktree gone' })
 })
 
 test('Finish closed while it reads says all the same that nothing is merged', async () => {

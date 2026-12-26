@@ -903,11 +903,12 @@ export async function beforePush(cwd: string, from: string, head: string): Promi
   return { to: urls.out.split('\n').map(bareAddress), own: Number(own.out) }
 }
 
-/** The branch the user's checkout is on. With `shown`, only if it is still the one they were shown. */
-export async function intoBranch(projectPath: string, shown?: string): Promise<string> {
+/** The branch the user's checkout is on. With `shown`, only if it is still the one they were shown, and with `onto`, at that commit. */
+export async function intoBranch(projectPath: string, shown?: string, onto?: string): Promise<string> {
   const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).out
   if (!into) throw new Error('Your checkout is not on a branch (detached HEAD). Check out the branch this is for first.')
   if (shown !== undefined && into !== shown) throw new Error(`Your checkout is on ${into} now, not ${shown}. Look again, then retry.`)
+  if (onto !== undefined && (await git(projectPath, ['rev-parse', 'HEAD'])).out !== onto) throw new Error('Your checkout has moved to another commit since you looked. Look again, then retry.')
   return into
 }
 

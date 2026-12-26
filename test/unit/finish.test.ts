@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { headerOf, movedOn, noPull, waits } from '@/panels/FinishPanel'
 import { goesAlong } from '@/orchestration/fleet'
 
-const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', commits: ['a'], diff: '', risks: [], risksUnread: [], to: [], own: 0 }
+const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', onto: 'mine', commits: ['a'], diff: '', risks: [], risksUnread: [], to: [], own: 0 }
 const now = { ...seen, head: 'two', parents: ['one'], commits: ['b', 'a'] }
 
 test('after the panel’s own commit, only that commit on the one that was shown goes on', () => {
@@ -16,6 +16,7 @@ test('after the panel’s own commit, only that commit on the one that was shown
   assert.equal(movedOn(seen, { ...now, parents: ['one', 'merged'] }, 'Maya'), other)
   assert.equal(movedOn(seen, { ...now, branch: 'production' }, 'Maya'), 'Your files were committed, but the worktree is now on production, not solo/x. Look again, then retry.')
   assert.equal(movedOn(seen, { ...now, into: 'dev' }, 'Maya'), 'Your files were committed, but your checkout is now on dev, not main. Look again, then retry.')
+  assert.equal(movedOn(seen, { ...now, onto: 'other' }, 'Maya'), 'Your files were committed, but your checkout has moved to another commit meanwhile. Look at the changes again, then retry.')
 })
 
 test('what the panel’s own commit brought is said before it is merged, once, with the way on', () => {

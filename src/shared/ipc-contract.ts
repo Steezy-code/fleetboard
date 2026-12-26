@@ -94,8 +94,8 @@ export interface IpcContract {
   'solo:sweep': { args: [projectPath: string, projectId: string, inUse: string[]]; result: number }
   'solo:preview': { args: [projectPath: string, projectId: string, cwd: string]; result: SoloPreview }
   /** `branch`, `head` and `into` as the preview had them */
-  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string]; result: { into: string } }
-  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, title: string, body: string]; result: { url: string } }
+  'solo:merge': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string]; result: { into: string } }
+  'solo:pr': { args: [projectPath: string, projectId: string, cwd: string, branch: string, head: string, into: string, onto: string, title: string, body: string]; result: { url: string } }
   'solo:remove': { args: [projectPath: string, projectId: string, cwd: string]; result: { removed: boolean; left: string } }
   'usage:sessions': { args: [sessionIds: string[]]; result: Record<string, number> }
   'sessions:list': { args: []; result: SessionSummary[] }

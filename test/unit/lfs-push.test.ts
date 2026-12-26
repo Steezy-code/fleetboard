@@ -139,7 +139,7 @@ async function solo(id: string, head = lfs) {
   declareProject(r.d)
   const w = await createSolo(r.d, id, 'Maya')
   g(w.cwd, 'reset', '-q', '--hard', head)
-  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, w.branch, head, 'main', 'title', 'body').then(() => '', (e: Error) => e.message)
+  const push = () => ipcMain.invoke('solo:pr', r.d, id, w.cwd, w.branch, head, 'main', g(r.d, 'rev-parse', 'HEAD'), 'title', 'body').then(() => '', (e: Error) => e.message)
   return { ...r, head, cwd: w.cwd, branch: w.branch, push }
 }
 async function team(id: string) {

@@ -200,7 +200,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
   if (!inbound.has(channel)) throw new Error(`Unknown IPC channel: ${channel}`)
   if (stringFirst.has(channel) && !str(args[0])) throw new Error(`Invalid arguments for ${channel}`)
   const [a, b, c, d, e] = args
-  let ok = args.length <= 8
+  let ok = args.length <= 9
   switch (channel) {
     case 'pty:spawn': ok &&= obj(a) && str(a.id) && str(a.agentId) && str(a.cwd); break
     case 'pty:write': case 'pty:deliver': case 'pty:say': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
@@ -209,8 +209,8 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'solo:create': ok &&= str(a) && projectId(b) && str(c); break
     case 'solo:sweep': ok &&= str(a) && projectId(b) && Array.isArray(c) && c.every(str); break
     case 'solo:preview': case 'solo:remove': ok &&= str(a) && projectId(b) && str(c); break
-    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]); break
-    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]) && !!String(args[6]).trim() && str(args[7]); break
+    case 'solo:merge': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]); break
+    case 'solo:pr': ok &&= str(a) && projectId(b) && str(c) && str(d) && str(e) && str(args[5]) && str(args[6]) && str(args[7]) && !!String(args[7]).trim() && str(args[8]); break
     case 'fleet:openPr': ok &&= str(a) && (b === undefined || str(b)) && str(c); break
     case 'usage:sessions': ok &&= Array.isArray(a) && a.length <= 1000 && a.every(str); break
     case 'sessions:search': ok &&= str(a) && String(a).length <= 500; break
