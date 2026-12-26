@@ -1,5 +1,6 @@
 import type { ConsoleStatus } from '@shared/types'
 import type { AnswerResult, Prompt, PromptAnswer, PromptOption } from '@shared/prompt'
+import { approvalFor, seenOf } from '@shared/approvals'
 import type { ScreenView } from './screen'
 
 export type { Prompt, PromptOption }
@@ -373,6 +374,10 @@ export const ECHO_MS = 250
 export const ACTIVE_WINDOW_MS = 3000
 /** This long without output and a console is no longer working (a log line a second keeps it working). */
 export const QUIET_MS = 2000
+/** This long after an answer the console counts as going on with its turn, and the question as answered though it is still drawn. */
+export const ANSWERED_MS = 2000
+/** This long at most a console that has printed nothing since an answer takes no other one from the user. */
+export const SILENT_MS = 15_000
 /** Chunks in the activity window that mean a hooked CLI started a turn by itself after stopping. */
 export const SUSTAINED_CHUNKS = 12
 /**
@@ -386,6 +391,11 @@ export const STARTING_MS = 4000
 /** Without any hook, a hooked CLI stops counting as starting after this long. */
 export const STARTING_MAX_MS = 15000
 
+/** (not where the computer's clock has been set back since) */
+const within = (now: number, at: number, ms: number) => now >= at && now - at < ms
+
+const asShown = (p: Prompt) => seenOf(approvalFor(p) ?? { title: p.question ?? '' })
+
 export class StatusTracker {
   status: ConsoleStatus = 'starting'
   /** the CLI finished starting (Claude Code: SessionStart hook) */
@@ -396,6 +406,11 @@ export class StatusTracker {
   private outputs: number[] = []
   private hook: { status: ConsoleStatus; at: number } | null = null
   private sawHook = false
+  /**
+   * the question last answered for the user (pty.ts answer), as its card had it, and when; since when its CLI prints
+   * again, and whether it has said that it asks anew
+   */
+  private given: { seen: string; at: number; printed?: number; again?: true } | null = null
 
   constructor(
     readonly startedAt: number,
@@ -407,6 +422,7 @@ export class StatusTracker {
 
   output(now: number) {
     this.lastOutput = now
+    if (this.given) this.given.printed ??= now
     if (now - this.lastInput < ECHO_MS) return
     this.outputs.push(now)
     if (this.outputs.length > 64) this.outputs.splice(0, this.outputs.length - 64)
@@ -419,8 +435,38 @@ export class StatusTracker {
   hookEvent(event: string, payload: any, now: number) {
     this.sawHook = true
     if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'Stop') this.ready = true
+    // another turn, or another question in this one: it can read the same as the last
+    if (this.given && (event === 'UserPromptSubmit' || event === 'Stop' || event === 'PermissionRequest')) this.given.again = true
     const s = hookStatus(event, payload)
     if (s) this.hook = { status: s, at: now }
+  }
+
+  answered(prompt: Prompt, now: number) {
+    this.given = { seen: asShown(prompt), at: now }
+  }
+
+  /** Answered a moment ago, or on the move again only since then, and its CLI has reported nothing: the next question may be about to be drawn. */
+  justAnswered(now: number): boolean {
+    return !!this.given && within(now, this.given.printed ?? this.given.at, ANSWERED_MS) && !(this.hook && this.hook.at > this.given.at)
+  }
+
+  /**
+   * Answered, and nothing printed since: it hangs, or the key got lost. Another answer could be for the question that
+   * comes next. With `now` only for SILENT_MS: the user can look and decide, a team rule cannot.
+   */
+  silent(now?: number): boolean {
+    return !!this.given && !this.given.printed && (now === undefined || within(now, this.given.at, SILENT_MS))
+  }
+
+  /**
+   * This question has just been answered and is only not drawn over yet.
+   *
+   * ponytail: the same question asked again right away looks the same, and is noticed once ANSWERED_MS is over, if its
+   * CLI does not report it.
+   */
+  wasAnswered(prompt: Prompt, now: number): boolean {
+    const g = this.given
+    return !!g && within(now, g.at, ANSWERED_MS) && !(g.again && g.printed) && asShown(prompt) === g.seen
   }
 
   /**
@@ -456,12 +502,14 @@ export class StatusTracker {
     if (this.paused) return 'paused'
     const hook = this.hook
     if (hook?.status === 'done') return 'done'
-    if (prompt) return 'needs-you'
+    if (prompt) return this.wasAnswered(prompt, now) ? 'working' : 'needs-you'
     // a permission hook holds until the user answers or the CLI visibly moves on without them
     if (hook?.status === 'needs-you' && this.lastInput <= hook.at && !this.activeSince(now, hook.at + 1000)) return 'needs-you'
     // launch: a hooked CLI is starting until its first hook (bounded, in case hooks never arrive)
     const age = now - this.startedAt
     if (!this.sawHook && age < (this.hooked ? STARTING_MAX_MS : STARTING_MS)) return 'starting'
+    // its spinner takes a moment to count, and idle in between would set off what waits for it to finish
+    if (this.justAnswered(now)) return 'working'
     // After the CLI said it stopped, only output after that counts. Until the user types again, its
     // closing redraws are not work: it takes a sustained stream (a spinner) to count as a new turn.
     const idleAt = hook?.status === 'idle' ? hook.at : 0

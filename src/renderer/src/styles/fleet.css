@@ -767,6 +767,9 @@
   border: 1px solid currentColor;
   opacity: 0.55;
 }
+.inbox-tray.no-numbers [data-key]::after {
+  display: none;
+}
 .it-opt-top[data-key]::after {
   order: 1;
   margin-left: 0;

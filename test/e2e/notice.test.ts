@@ -60,7 +60,7 @@ async function asks() {
   dot ||= await app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'claude', names: ['Dot'] })[0] as string)
   await app.waitStatus(dot, 'idle', 40_000)
   await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'list the files', true), dot)
-  await app.waitFor(() => app.eval(() => (window as any).__fleetboard.useInbox.getState().items[0]?.kind === 'approval'), { label: 'the question in the Inbox' })
+  await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard.useInbox.getState().items[0]?.approval), { label: 'the question in the Inbox' })
   await new Promise((r) => setTimeout(r, 700))
 }
 const answers = () => app.fakeLog((e) => e.event === 'dialog-answer').length
@@ -76,6 +76,12 @@ const inView = (selector: string) =>
     const r = e.getBoundingClientRect()
     return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
   }, selector)
+
+/** Oracle's card ends above the bar and the Inbox on it, also when one of them grows under it. */
+const above = async (label: string) => {
+  const ends = () => app.eval(() => [document.querySelector('.helm-card')!.getBoundingClientRect().bottom, (document.querySelector('.voice-caption') ?? document.querySelector('.bottombar'))!.getBoundingClientRect().top].map(Math.round))
+  await app.waitFor(async () => ends().then(([card, bar]) => Math.abs(bar! - card! - 10) < 2), { label, timeout: 5000 }).catch(async (e) => assert.fail(`${e.message}: ${await ends()}`))
+}
 
 let maya = ''
 let dot = ''
@@ -200,7 +206,14 @@ test('"Summarise what it tried" brings Oracle’s card, and only a click on its 
   assert.equal(app.fakeLog((e) => e.event === 'print').length, 1, 'Oracle was not asked')
 
   // a bare answer may be meant for the button in view, so it allows nothing in the Inbox
+  await above('the card above the bar')
   await asks()
+  await above('the card above the question that came after it')
+  assert.ok(await inView('.inbox-tray .it-cmd'), 'its command')
+  for (const px of [430, 0]) {
+    await app.eval((px) => void (document.querySelector<HTMLElement>('.inbox-tray')!.style.minHeight = `${px}px`), px)
+    await above(`the card above an Inbox of at least ${px} px`)
+  }
   for (const [k, code, n] of [['Enter', 'Enter', 13], ['1', 'Digit1', 49]] as const) {
     await app.eval(() => (window as any).__fleetboard.voice.useVoice.setState({ reply: '', captionUntil: 0 }))
     await inBar(k, code, n)

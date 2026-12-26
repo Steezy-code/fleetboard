@@ -2,10 +2,12 @@ import { create } from 'zustand'
 import { agentById } from '@shared/agents'
 import { allConsoles, useApp } from '../state/store'
 import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
-import { useHelm } from './helm/helm'
-import { useThread } from './thread'
+import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
+import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
-import { onlyStopAll, runCommand, saysStopAll } from './planner'
+import { frontItem, openItem, runAction as runInboxAction, sayAnswered } from '../fleet/inboxModel'
+import { settled } from '../lib/onScreen'
+import { forOracle, held, onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
 // Who the bar talks to. As in Claude Code, what you type goes to Claude: the agent whose console is selected,
@@ -59,6 +61,52 @@ export function startOne(prompt?: string, keys = false, agentId = useApp.getStat
     if (keys) typeInto(id)
   }, 60)
   return id
+}
+
+/** A number key in the empty bar: that button of the Inbox's card. False when there is none, and the number is typed. */
+export function digit(n: number): boolean {
+  const f = openItem()
+  if (!f?.actions[n - 1]) return false
+  if (!held() && settled()) void runInboxAction(f, n - 1)
+  return true
+}
+
+/** Enter in the bar, with what is typed there. */
+export function enter(t: string) {
+  if (!t) {
+    // Oracle's first suggestion, else the Inbox's highlighted answer
+    if (held() || !settled()) return
+    if (primaryIndex() != null) return void runHelmOption()
+    const item = openItem()
+    const p = item?.actions.findIndex((a) => a.primary) ?? -1
+    if (item && p >= 0) void runInboxAction(item, p)
+    return
+  }
+  const { card } = useHelm.getState()
+  const oracles = forOracle(t)
+  // a question or finished work in front: the words go to that agent
+  const f = card || oracles ? null : frontItem()
+  // "/data" can be the answer to it: then only a command known here is one
+  if ((!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return useBar.setState({ once: false })
+  if (f?.replyTo && isReply(t)) {
+    // written while something else was in front, in an Inbox that is folded away too
+    if (!settled() || !settled(undefined, ['front'])) {
+      draftInBar(t)
+      return useApp.getState().toast('What is in front has just changed, so nothing was sent. Press Enter again to send it there.', 'warn')
+    }
+    useThread.getState().add('user', `→ ${f.replyTo.label}: ${t}`, 'typed', t)
+    const sent = Promise.resolve(f.replyTo.send(t))
+    // only a reply that leaves at once is reported as sent: a charter is edited in front of you,
+    // and work for a team waits at the gate, where the card that comes up is the feedback
+    if (f.kind === 'charter') useApp.getState().toast('The charter now says that', 'ok')
+    else if (f.kind === 'ask') void sent.then((ok) => ok && sayAnswered(f))
+    return
+  }
+  // an answer to Oracle's card or to "confirm?", and "@name …", are the planner's in either mode
+  const team = toTeam()
+  useBar.setState({ once: false })
+  if (!team && !t.startsWith('@') && !card && !oracles && !useVoice.getState().pending) void tellClaude(t)
+  else void runCommand(t, 'typed')
 }
 
 /** With a question or a charter in front, whether these words answer it: "@name …" does not, nor does the panic stop. */

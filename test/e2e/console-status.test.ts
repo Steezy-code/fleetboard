@@ -11,7 +11,7 @@ before(async () => {
   repo = makeRepo(sb)
   app = await App.launch({
     sandbox: sb,
-    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }] }
+    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
   })
   await app.openProject(repo)
 })
@@ -54,6 +54,282 @@ test('a permission dialog: needs-you, an Inbox card with the right buttons, answ
   assert.equal(app.fakeLog((e) => e.event === 'dialog-answer').at(-1).choice, 2, 'the Deny option was chosen with the arrow keys')
   await app.waitStatus(id, 'idle')
   assert.equal((await app.texts('.it-card[data-kind="approval"]')).length, 0, 'the card is gone')
+})
+
+test('one question right behind the other: what was pressed for the first does not answer the second, which is in its place', async () => {
+  const answers = () => app.fakeLog((e) => e.event === 'dialog-answer').length
+  for (const how of ['Enter', 'click']) {
+    const id = await spawnClaude()
+    await app.waitStatus(id, 'idle')
+    const before = answers()
+    await send(id, 'clean up')
+    const asks = (command: string) => app.waitFor(() => app.eval((command) => { const [i] = (window as any).__fleetboard.useInbox.getState().items; return i?.approval?.command === command }, command), { label: `the card for ${command}` })
+    await asks('ls -la')
+    await new Promise((r) => setTimeout(r, 700))
+    // pressed as soon as the second is drawn
+    await app.eval((how) => {
+      const press = () => {
+        const [button] = document.querySelectorAll<HTMLElement>('.it-card .it-actions button')
+        if (how === 'click') button!.click()
+        else document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      }
+      const seen = new MutationObserver(() => {
+        if (!document.querySelector('.it-cmd')?.textContent?.includes('rm -rf dist')) return
+        seen.disconnect()
+        ;(window as any).pressed = true
+        press()
+      })
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true })
+      Object.assign(window, { press, pressed: false })
+    }, how)
+    // the first is answered in the console itself, so the card stays and only what is on it changes
+    await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+    await app.waitFor(() => app.eval(() => (window as any).pressed as boolean), { label: 'the second question' })
+    await new Promise((r) => setTimeout(r, 800))
+    assert.deepEqual([answers(), await app.status(id)], [before + 1, 'needs-you'], `${how}: only the first was answered`)
+    await app.eval(() => (window as any).press())
+    await app.waitFor(() => answers() === before + 2, { label: `${how} answers it now` })
+    await app.waitStatus(id, 'idle')
+  }
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('wherever the first question is answered, the one right behind it comes up in the Inbox, and the first does not come back', async () => {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  const { url } = await app.invoke('remote:enable', 'local')
+  const phone = async (path: string, body?: object) =>
+    (await fetch(new URL(path, url), { headers: { Authorization: `Bearer ${new URL(url).hash.slice(1)}`, 'Content-Type': 'application/json' }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })).json()
+  const asks = (command: string) => app.waitFor(() => app.eval((command) => (window as any).__fleetboard.useInbox.getState().items[0]?.approval?.command === command, command), { label: `the card for ${command}`, timeout: 6000 })
+  const HOW: Record<string, () => Promise<unknown>> = {
+    Enter: () => app.eval(() => void document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))),
+    click: () => app.click('.it-card .it-actions button', 'Allow once'),
+    'its own terminal': () => app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id),
+    phone: async () => {
+      const { approvals } = await phone('/api/state')
+      assert.deepEqual(await phone('/api/answer', { consoleId: id, answer: approvals[0].options[0].answer }), { ok: true })
+      assert.deepEqual((await phone('/api/state')).approvals.map((a: any) => a.detail).filter((d: string) => /ls -la/.test(d)), [], 'the phone does not show it again either')
+    }
+  }
+  for (const [how, answer] of Object.entries(HOW)) {
+    await app.eval((id) => {
+      const w = window as any
+      const now = () => w.__fleetboard.useInbox.getState().items.find((i: any) => i.consoleId === id)
+      const log: string[] = (w.cards = [])
+      w.stop?.()
+      w.stop = w.__fleetboard.useInbox.subscribe(() => {
+        const is = now() ? (now().approval?.command ?? 'not read yet') : 'none'
+        if (is !== (log.at(-1) ?? 'none')) log.push(is)
+      })
+    }, id)
+    await send(id, 'clean up')
+    await asks('ls -la')
+    await new Promise((r) => setTimeout(r, 700))
+    await answer()
+    await asks('rm -rf dist')
+    assert.equal(await app.status(id), 'needs-you', how)
+    await app.click('.it-card .it-actions button', 'Allow once')
+    await app.waitStatus(id, 'idle')
+    const cards = (await app.eval(() => (window as any).cards as string[])).filter((c) => c !== 'not read yet' && c !== 'none')
+    assert.deepEqual(cards, ['ls -la', 'rm -rf dist'], how)
+  }
+  await app.invoke('remote:disable')
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+// ---------------------------------------------------------------- with a real mouse and real keys
+
+const input = (kind: 'Mouse' | 'Key', params: object) => (app as any).cdp.send(`Input.dispatch${kind}Event`, params)
+type Point = { x: number; y: number }
+const down = (at: Point, clickCount = 1) => input('Mouse', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount })
+const up = (at: Point, clickCount = 1) => input('Mouse', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount })
+const box = (selector: string, text = '') =>
+  app.eval(({ selector, text }) => {
+    const r = [...document.querySelectorAll(selector)].find((e) => e.textContent?.includes(text))!.getBoundingClientRect()
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
+  }, { selector, text })
+const ALLOW = '.it-card .it-actions button'
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const given = () => app.fakeLog((e) => e.event === 'dialog-answer').length
+const front = (command: string) => app.waitFor(() => app.eval((command) => (window as any).__fleetboard.useInbox.getState().items[0]?.approval?.command === command && document.querySelector('.it-card')?.textContent?.includes(command), command), { label: `the card for ${command}` })
+/** A console with one question right behind the other: the first is up, and long enough for an answer. */
+async function twoQuestions(prompt = 'clean up') {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  await send(id, prompt)
+  await front('ls -la')
+  await wait(800)
+  return id
+}
+/** Both are answered and the console is closed: on Windows a quit ends one after the other. */
+async function answerBoth(id: string) {
+  await app.waitFor(async () => (await app.status(id)) === 'idle' || app.click(ALLOW, 'Allow once').then(() => false, () => false), { label: 'both answered' })
+  await app.invoke('pty:kill', id)
+}
+
+test('a double click on a card that is folded away opens it, and allows nothing', async () => {
+  const id = await twoQuestions()
+  const allow = await box(ALLOW, 'Allow once')
+  await app.click('.it-top button[title="Fold the card away"]')
+  await wait(800)
+  const line = await box('.it-card.folded .it-head')
+  // where the button will be, on the line
+  const at = { x: allow.x, y: (Math.max(allow.top, line.top) + Math.min(allow.bottom, line.bottom)) / 2 }
+  assert.ok(at.y > allow.top && at.y < allow.bottom && at.y > line.top && at.y < line.bottom, 'the second click is on the button')
+  const before = given()
+  await down(at)
+  await up(at)
+  await wait(120)
+  await down(at, 2)
+  await up(at, 2)
+  await wait(900)
+  assert.equal(await app.eval(() => !!document.querySelector('.it-card.folded')), false, 'it is open')
+  assert.deepEqual([given() - before, await app.status(id)], [0, 'needs-you'])
+  await answerBoth(id)
+})
+
+test('a button that went down for one question, and an Enter that is held, do not answer the next', async () => {
+  const enter = (type: string, more = {}) => input('Key', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', ...more })
+  // Enter is held where the focus is; the mouse is held on the button while the first is answered in the console itself
+  for (const focus of ['.command-bar .command-input', ALLOW, null]) {
+    const id = await twoQuestions()
+    const before = given()
+    const at = await box(ALLOW, 'Allow once')
+    if (focus) {
+      await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), focus)
+      await enter('keyDown')
+    } else {
+      await down(at)
+      await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+    }
+    await front('rm -rf dist')
+    for (let i = 0; i < 25; i++) {
+      if (focus) await enter('keyDown', { autoRepeat: true })
+      await wait(60)
+    }
+    await (focus ? enter('keyUp') : up(at))
+    await wait(300)
+    assert.deepEqual([given() - before, await app.status(id)], [1, 'needs-you'], focus ?? 'the mouse')
+    await answerBoth(id)
+  }
+})
+
+test('a console that hangs after an answer: its question comes back, and nothing more is typed into it until it goes on', async () => {
+  const id = await twoQuestions('tidy up')
+  const before = given()
+  const keys = () => app.fakeLog((e) => e.event === 'keys' && e.data.includes('\r')).length
+  const enter = () => app.eval(() => void document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const pressed = keys()
+  await enter()
+  await app.waitFor(async () => (await app.status(id)) === 'working', { label: 'answered' })
+  await app.waitFor(async () => (await app.status(id)) === 'needs-you', { label: 'the question is back' })
+  await front('ls -la')
+  await wait(700)
+  await enter()
+  const says = await app.waitFor(async () => (await app.texts('.toast')).find((t) => /has not reacted/.test(t)), { label: 'why it was not sent' })
+  assert.match(says, /has not reacted to the last answer yet, so nothing was sent\. If it stays like that, open its console and answer there\./)
+  assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: false, reason: 'silent' })
+  // it goes on, and nothing that was pressed meanwhile is there for the next question
+  await front('rm -rf dist')
+  await wait(500)
+  assert.deepEqual([given() - before, keys() - pressed, await app.status(id)], [1, 1, 'needs-you'])
+  await answerBoth(id)
+})
+
+test('Space presses the button that the keyboard is on, for the question that was there when it went down; on one that was clicked it is push-to-talk as before', async () => {
+  // nothing listens and nothing is loaded here
+  await app.eval(() => {
+    const w = window as any
+    w.__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, pushToTalkKey: 'Space' } }))
+    w.listened = 0
+    navigator.mediaDevices.getUserMedia = () => (w.listened++, Promise.reject(new Error('not here')))
+    w.Worker = class { postMessage() {} terminate() {} }
+  })
+  const listened = () => app.eval(() => (window as any).listened as number)
+  const space = (type: string, more = {}) => input('Key', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}), ...more })
+  let id = await twoQuestions()
+  let before = given()
+  await app.press('Shift', 'ShiftLeft', 16)
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  await space('keyDown')
+  await wait(100)
+  await space('keyUp')
+  await front('rm -rf dist')
+  assert.deepEqual([given() - before, await listened()], [1, 0])
+  await answerBoth(id)
+
+  // held while the next question comes
+  id = await twoQuestions()
+  before = given()
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  await space('keyDown')
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  for (let i = 0; i < 15; i++) await space('keyDown', { autoRepeat: true }).then(() => wait(60))
+  await space('keyUp')
+  await wait(300)
+  assert.deepEqual([given() - before, await app.status(id), await listened()], [1, 'needs-you', 0])
+  await answerBoth(id)
+
+  // a click too early leaves the focus on the button, and nobody means that button by Space
+  id = await twoQuestions()
+  before = given()
+  const at = await box(ALLOW, 'Allow once')
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  await down(at)
+  await up(at)
+  await wait(800)
+  assert.equal(await app.eval((s) => document.activeElement === document.querySelector(s), ALLOW), true)
+  await space('keyDown')
+  await wait(50)
+  await space('keyUp')
+  await wait(300)
+  assert.deepEqual([given() - before, await app.status(id), await listened()], [1, 'needs-you', 1])
+  await answerBoth(id)
+  await app.eval(() => (window as any).__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, pushToTalkKey: 'AltSpace' } })))
+})
+
+test('for a moment the buttons of a new question look as if they take nothing yet: they stay where they are, and keep the focus', async () => {
+  const id = await twoQuestions()
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  const look = () => app.eval((s) => {
+    const all = [...document.querySelectorAll<HTMLElement>(s)]
+    return { off: all.map((b) => b.getAttribute('aria-disabled')), opacity: Number(getComputedStyle(all[0]!).opacity), at: all.map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join() }), focus: document.activeElement === all[0] }
+  }, ALLOW)
+  const ready = await look()
+  assert.deepEqual([ready.off, ready.opacity, ready.focus], [['false', 'false', 'false'], 1, true])
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  await wait(200)
+  const fresh = await look()
+  if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'not-ready.png'))
+  assert.deepEqual([fresh.off, fresh.opacity < 0.7, fresh.focus], [['true', 'true', 'true'], true, true])
+  await wait(700)
+  const after = await look()
+  if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'ready.png'))
+  assert.deepEqual([after.off, after.opacity, after.focus, after.at], [ready.off, 1, true, fresh.at])
+  await answerBoth(id)
+  assert.deepEqual(app.rendererErrors, [])
+})
+
+test('messages cover nothing of a question in a window of its own, however small the window is', async () => {
+  await app.eval(() => {
+    const { useApp } = (window as any).__fleetboard
+    void useApp.getState().confirm({ title: 'Send this to devserver?', body: 'It runs what it is sent. ' + 'npm run migrate -- --all && '.repeat(60), confirm: 'Send' })
+    for (const text of ['Nothing was answered. Click a button in the open question first.', 'Rowan is asking you something, so nothing was typed. Answer that first. '.repeat(3), 'Copied']) useApp.getState().toast(text, 'warn')
+  })
+  for (const [width, height] of [[900, 620], [1280, 720], [2560, 1440]] as const) {
+    await app.resize(width, height)
+    await wait(300)
+    const dialog = await box('.modal.confirm')
+    const toasts = await app.eval(() => [...document.querySelectorAll('.toast')].map((e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom } }))
+    if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, `toasts-${width}.png`))
+    assert.equal(toasts.length, 3)
+    for (const t of toasts) assert.ok(t.right < dialog.left && t.left > 0 && t.bottom < height && t.right - t.left > 60, `${width}: ${JSON.stringify([t, dialog])}`)
+  }
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().confirms[0].resolve(false))
+  await app.resize(1280, 800)
 })
 
 test('a stale answer is refused and types nothing', async () => {

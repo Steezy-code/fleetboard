@@ -52,6 +52,8 @@ export interface LaunchOptions {
   extraArgs?: string[]
   /** open the main process's inspector, for evalMain() */
   mainInspector?: boolean
+  /** the app asks this computer how long nobody has touched it; without this it always hears: just now */
+  realIdleTime?: boolean
 }
 
 export interface Sandbox {
@@ -198,8 +200,8 @@ export function makeSandbox(opts: { fake?: boolean } = {}): Sandbox {
   fs.writeFileSync(path.join(sb.home, '.gitconfig'), '[user]\n\tname = Fleetboard Test\n\temail = test@fleetboard.invalid\n[init]\n\tdefaultBranch = main\n')
   fs.writeFileSync(sb.scenarioFile, '{}')
   // Oracle says its answers aloud, for which it loads a voice from the network, and whoever is at this computer
-  // hears it. A test that is about speech switches it on.
-  fs.writeFileSync(path.join(sb.fbHome, 'app.json'), JSON.stringify({ schema: SCHEMA_VERSION, settings: { speakReplies: false } satisfies Partial<Settings> }))
+  // hears it. Space alone would load the speech model. A test that is about either switches it on.
+  fs.writeFileSync(path.join(sb.fbHome, 'app.json'), JSON.stringify({ schema: SCHEMA_VERSION, settings: { speakReplies: false, pushToTalkKey: 'AltSpace' } satisfies Partial<Settings> }))
   return sb
 }
 
@@ -365,7 +367,12 @@ export class App {
     const inspect = opts.mainInspector ? ['--inspect=0'] : []
     // FB_E2E_HEADLESS=1: no window on screen (Chromium's headless platform), for running without a virtual display
     const headless = process.env.FB_E2E_HEADLESS ? ['--ozone-platform=headless'] : []
-    const args = ['--no-sandbox', '--remote-debugging-port=0', ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
+    // what the app loads comes from no computer but this one (git and gh, which it starts, are not held back by this),
+    // and there is no microphone but Chromium's made-up one
+    const alone = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.*', '--use-fake-device-for-media-stream']
+    // at night, with nobody here for ten minutes, "While you were away" came up in front of what a test had asked for
+    const here = opts.realIdleTime ? [] : ['-r', path.join(ROOT, 'test/support/never-idle.cjs')]
+    const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...here, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
     let startedAt = 0
     const proc = await App.launchRetrying(() => (startedAt = Date.now(), spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })))
     let output = ''
@@ -500,6 +507,8 @@ export class App {
 
   /** Click the first element matching `selector` whose text contains `text`. */
   async click(selector: string, text?: string) {
+    // a button that answers something takes no click in its first moment
+    await this.waitFor(() => this.eval(({ selector, text }) => [...document.querySelectorAll(selector)].find((e) => !text || e.textContent?.includes(text))?.getAttribute('aria-disabled') !== 'true', { selector, text }), { label: 'the button takes an answer' })
     const ok = await this.eval(
       ({ selector, text }) => {
         const el = [...document.querySelectorAll<HTMLElement>(selector)].find((e) => !text || e.textContent?.includes(text))

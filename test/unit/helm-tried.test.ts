@@ -3,12 +3,13 @@
 import { beforeEach, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { ipc } from '../support/renderer-env'
+import '../support/long-there'
 
 const { useApp } = await import('@/state/store')
 const { useThread, useVoice } = await import('@/voice/thread')
 const { dismissHelm, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm } = await import('@/voice/helm/helm')
 const { sendStep } = await import('@/voice/helm/notice')
-const { runCommand } = await import('@/voice/planner')
+const { noteListening, runCommand } = await import('@/voice/planner')
 const { useInbox } = await import('@/fleet/inboxModel')
 const { summarise } = await import('@/voice/helm/tried')
 
@@ -101,6 +102,7 @@ test('Enter, a yes, a number and an option of its own do not reach the step', as
 })
 
 const HELD = "Nothing was answered. Close Oracle's summary first, or click its button."
+const PLAN_HELD = 'Nothing was answered. Say “confirm” or “cancel” for the plan, or click a button.'
 
 test('words that are for somebody else go there, and it stays', async (t) => {
   await answered(t)
@@ -119,7 +121,8 @@ test('the words that close a card of Oracle’s close it, also with a question i
       useApp.setState({ selection: ['a'] })
       useInbox.setState({ items, front: items[0]?.key ?? null } as never)
       let cancelled = 0
-      useVoice.setState({ heardFront: 'q', reply: '', cancelThinking: () => void cancelled++ })
+      useVoice.setState({ reply: '', cancelThinking: () => void cancelled++ })
+      noteListening()
       await runCommand(word, 'voice')
       // what Oracle is working on beside it, a question or a charter, ends by the words for that only
       assert.deepEqual([useHelm.getState().tried, useVoice.getState().pending, useVoice.getState().reply, cancelled], [null, null, 'Okay.', /^(cancel|never mind)$/.test(word) ? 1 : 0], word)
@@ -193,7 +196,8 @@ test('while its button is in view a spoken pick answers nothing in the Inbox, wh
   const item = (key: string) => ({ key, kind: 'approval', actions: [{ label: 'Allow', primary: true, run: () => void allowed++ }] })
   const asks = () => {
     useInbox.setState({ items: [item('q'), item('r')], front: 'q' } as never)
-    useVoice.setState({ heardFront: 'q', reply: '' })
+    useVoice.setState({ reply: '' })
+    noteListening()
   }
   for (const word of ['yes', 'allow', 'option one']) {
     asks()
@@ -256,7 +260,7 @@ test('a summary and a plan that waits, whichever came first: each has its own wo
         await both(source, planFirst)
         await runCommand(word, source)
         assert.deepEqual(after(), [true, true, [], [], 0], word)
-        assert.deepEqual(toasts(), ['Nothing was answered. Say “confirm” for the plan, or click a button.'], word)
+        assert.deepEqual(toasts(), [PLAN_HELD], word)
       }
       await both(source, planFirst)
       await runCommand('confirm', source)
@@ -470,7 +474,7 @@ test('an agent that approves by itself is asked about with the whole step, and a
   }
 })
 
-test('routes of Oracle’s that come up beside a plan that waits: a yes may be for either and answers neither', async () => {
+test('routes of Oracle’s that come up beside a plan that waits: a yes or a number may be for either and answers neither', async () => {
   useApp.setState((s) => ({ settings: { ...s.settings, speakReplies: false } }))
   ipc.handle('pty:kill', () => true)
   for (const channel of ['journal:read', 'usage:tokens']) ipc.handle(channel, () => ({ days: [] }))
@@ -494,20 +498,16 @@ test('routes of Oracle’s that come up beside a plan that waits: a yes may be f
   /** what is still up, who was closed, which panel opened */
   const after = () => [!!useHelm.getState().card, !!useVoice.getState().pending, ipc.callsTo('pty:kill').flat(), useApp.getState().panel?.name]
   const words: [string, unknown[]][] = [
-    ...['yes', 'Yes, please', 'ok', 'go ahead', 'do it', 'proceed', 'sounds good', 'run it'].map((w): [string, unknown[]] => [w, [true, true, [], undefined]]),
+    ...['yes', 'Yes, please', 'ok', 'go ahead', 'do it', 'proceed', 'sounds good', 'run it', 'the second one', 'the first one, please', 'Option 1.'].map((w): [string, unknown[]] => [w, [true, true, [], undefined]]),
     ['confirm', [true, false, ['a'], undefined]],
     ['no', [true, false, [], undefined]],
-    ['close it', [false, true, [], undefined]],
-    // a number is for the routes only
-    ['the second one', [false, false, [], 'memory']],
-    ['the first one, please', [false, false, [], 'loops']],
-    ['Option 1.', [false, false, [], 'loops']]
+    ['close it', [false, true, [], undefined]]
   ]
   for (const [word, is] of words) {
     await both()
     await runCommand(word, 'typed')
     assert.deepEqual(after(), is, word)
-    assert.deepEqual(toasts(), is[0] && is[1] ? ['Nothing was answered. Say “confirm” for the plan, or click a button.'] : [], word)
+    assert.deepEqual(toasts(), is[0] && is[1] ? [PLAN_HELD] : [], word)
   }
   // without routes a yes can only be for the plan
   await both([])

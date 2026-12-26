@@ -5,10 +5,11 @@ import { create } from 'zustand'
 import { coerceCharter } from '@shared/charter'
 import { allConsoles, useApp } from '../../state/store'
 import { extractJson, runCli, uid } from '../../lib/api'
+import { shows } from '../../lib/onScreen'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
-import { type Action, agentFromWord, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, norm, recipients, resolveRefs } from '../actions'
+import { type Action, actsAlone, agentFromWord, askToSend, asksFirst, coerceAction, describeAll, freezeTargets, norm, recipients, resolveRefs } from '../actions'
 import { shownText } from '@shared/ansi'
 import { setVoice, useThread } from '../thread'
 import { ACTION_SCHEMA, doneThinking, normalize, plan, reply, type Source } from '../planner'
@@ -58,6 +59,8 @@ export interface HelmCardData {
   options: HelmOption[]
   /** index of the option that already ran (auto) */
   ran: number | null
+  /** when it came up: Enter waits a moment, as for a card of the Inbox */
+  at: number
 }
 
 interface HelmState {
@@ -65,7 +68,7 @@ interface HelmState {
   /**
    * What a stuck console tried, in the card's place. Apart from `card`, which a word, a number or Enter can
    * answer: this only a click can, so to a notice, and to words for anybody else, it is not there. A word can
-   * close it, and while its button is in view a bare answer goes nowhere (summaryInView in planner.ts).
+   * close it, and beside something else that a bare answer could mean it holds that (held in planner.ts).
    */
   tried: Tried | null
   /** Helm is reading the board / waiting for the CLI */
@@ -75,6 +78,8 @@ interface HelmState {
 }
 
 export const useHelm = create<HelmState>(() => ({ card: null, tried: null, thinking: false, draft: null }))
+// (a card whose route has run is the same card)
+useHelm.subscribe(({ card, tried }) => shows('oracle', card?.id ?? tried))
 
 export const dismissHelm = () => useHelm.setState({ card: null, tried: null })
 
@@ -298,7 +303,7 @@ export function showHelm(res: HelmResult, request: string, source: Source) {
   setVoice({ captionUntil: 0 })
   reply(res.reply, false)
   if (res.options.length) thread().add('plan', `Oracle suggests · ${res.options.map((o, i) => `${i + 1}. ${o.label}`).join(' · ')}`)
-  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null }
+  const card: HelmCardData = { id: uid('helm'), request, source, reply: res.reply, options: res.options, ran: null, at: Date.now() }
   useHelm.setState({ card, tried: null })
   if (res.auto != null) {
     useHelm.setState({ card: { ...card, ran: res.auto } })
@@ -317,6 +322,9 @@ export function primaryIndex(card: HelmCardData | null = useHelm.getState().card
   return i < 0 ? null : i
 }
 
+/** Whether there is a button on Oracle's card that a bare answer could mean. */
+export const takesAnswer = ({ card, tried }: HelmState): boolean => !!tried?.to || primaryIndex(card) !== null
+
 const ORDINALS: Record<string, number> = { '1': 0, one: 0, first: 0, '2': 1, two: 1, second: 1, '3': 2, three: 2, third: 2 }
 
 /**
@@ -332,6 +340,15 @@ function meansStep(t: string, to: Tried['to']): boolean {
   return !agentFromWord(name) && ids.length === 1 && ids[0] === to?.id
 }
 
+/** The words of a text and nothing else, in any script: what a short answer is compared with. */
+export const wordsOf = (text: string) => text.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim()
+
+/** Words that close what is in front, and say no to nothing. */
+export const CLOSE = /^((dismiss|close)( it)?|close (the|oracle'?s) (summary|card))( please)?$/
+
+/** A pick by its number alone. */
+export const NUMBER = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/
+
 /** A yes to a card, which names none of its routes. */
 export const YES = /^(yes|yeah|yep|yup|do it|go|go ahead|ok|okay|sure|run it|do that|sounds good|confirm|that one)( please)?$/
 
@@ -340,9 +357,9 @@ export function pickHelmOption(light: string): number | 'dismiss' | 'step' | nul
   const { card, tried } = useHelm.getState()
   if (!card && !tried) return null
   const t = light.trim()
-  if (/^(no|nope|cancel|never ?mind|dismiss|forget it|not now|none|none of them|close|close it|close (the|oracle'?s) summary)$/.test(t)) return 'dismiss'
+  if (CLOSE.test(t) || /^(no|nope|cancel|never ?mind|forget it|not now|none|none of them)$/.test(t)) return 'dismiss'
   const yes = YES.test(t)
-  const m = /^(?:(?:do|run|pick|choose|take|use|go with|try)\s+)?(?:the\s+)?(?:option\s+|number\s+)?(1|2|3|one|two|three|first|second|third|last)(?:\s+one)?(?:\s+please)?$/.exec(t)
+  const m = NUMBER.exec(t)
   if (!card) return yes || m || meansStep(t, tried?.to ?? null) ? 'step' : null
   if (yes) return primaryIndex(card)
   if (m) {
@@ -372,13 +389,14 @@ export async function runHelmOption(i: number | null = primaryIndex()) {
 
 /**
  * A model's words, Oracle's or the planner's, are about to go to a console that acts on them without a
- * model or a person in between: a shell or command console (it runs the line), or an agent that approves
- * its own prompts. Those are asked about with the text in full, whatever the card said.
+ * model or a person in between: a shell or command console (it runs the line), an agent that approves
+ * its own prompts, or one whose CLI takes them as a command. Those are asked about with the text in full, whatever the card said.
  */
 export async function mayRunIn(actions: Action[]): Promise<boolean> {
   // every console with what it would be sent: a plan that sends two different things to two consoles
   // used to show only the first text, under both names
   const risky = new Map<string, string[]>()
+  let alone = true
   for (const a of actions) {
     if (a.type !== 'send') continue
     for (const id of recipients(a).ids) {
@@ -386,11 +404,12 @@ export async function mayRunIn(actions: Action[]): Promise<boolean> {
       if (!c) continue
       if (asksFirst(a, id)) {
         const name = String(c.data.name ?? id)
+        alone &&= actsAlone(id)
         risky.set(name, [...(risky.get(name) ?? []), shownText(a.text)])
       }
     }
   }
-  return !risky.size || askToSend(risky)
+  return !risky.size || askToSend(risky, alone)
 }
 
 async function execOption(o: HelmOption, request: string) {

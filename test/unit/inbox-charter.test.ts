@@ -2,7 +2,7 @@
 // renderings a charter gets, and the two things the Inbox itself does to a team — a reply typed on a
 // Ready card, and the Merge the charter's exclusions refuse.
 import { ipc } from '../support/renderer-env'
-import { test, beforeEach, describe } from 'node:test'
+import { test, beforeEach, describe, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -41,10 +41,31 @@ beforeEach(() => {
   useFleet.setState({ state: null })
   // the real confirm waits on a dialog nobody is here to answer, and Discard asks for one
   useApp.setState({ project: project as any, statuses: {}, live: {}, toast: () => {}, confirm: async () => false } as any)
-  useInbox.setState({ items: [], front: null, open: false, folded: false, shownAt: 0 })
+  useInbox.setState({ items: [], front: null, open: false, folded: false })
   ipc.handle('usage:spentIn', () => ({}))
   ipc.handle('fleet:userMessage', () => true)
   ipc.handle('fleet:mergeReady', () => ({ ok: true }))
+})
+
+// ---------------------------------------------------------------- how long it waits
+
+test('a question waits since it was asked, not since the first one that its console asked', async () => {
+  const at = Date.now()
+  mock.timers.enable({ apis: ['Date'], now: at })
+  try {
+    const is = async (status: string, minutes: number) => {
+      mock.timers.setTime(at + minutes * 60_000)
+      useApp.setState({ statuses: { a: status }, live: { a: true } } as any)
+      return ((await list())[0]?.since ?? at) - at
+    }
+    assert.equal(await is('needs-you', 0), 0)
+    assert.equal(await is('needs-you', 8), 0, 'the same one goes on waiting')
+    await is('working', 9)
+    assert.equal(await is('needs-you', 10), 10 * 60_000)
+    // (one right behind the other, with nothing in between: bare-answers.test.ts)
+  } finally {
+    mock.timers.reset()
+  }
 })
 
 // ---------------------------------------------------------------- the item

@@ -303,8 +303,20 @@ test('"Asked Maya" is said only when main typed the words: she may have ended wh
   await stuck(t)
   later(t)
   ipc.handle('pty:say', () => false)
+  const { live } = useApp.getState()
+  useApp.setState({ live: {} })
   await pick(0)
   assert.deepEqual(toasts(), ['Maya is not running, so nothing was sent.'])
+  useApp.setState({ toasts: [], live })
+})
+
+test('a console that was answered a moment ago takes no words yet, and is not said to have ended', async (t) => {
+  await stuck(t)
+  later(t)
+  ipc.handle('pty:say', () => false)
+  useApp.setState({ live: { ...useApp.getState().live, a: true } })
+  await pick(0)
+  assert.deepEqual(toasts(), ['Maya could not take that just now, so nothing was sent. Try again in a moment.'])
   useApp.setState({ toasts: [] })
 })
 
@@ -342,7 +354,7 @@ test('what Oracle’s card says is about the board it was asked on: another one,
   await watch(t)
   const cards = [
     { card: null, tried: { request: 'r', doing: 'd', failed: 'f', tried: 't', next: 'Start it now', to: { id: 'a', name: 'Maya' }, at: 0 } },
-    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null }, tried: null }
+    { card: { id: 'h', request: 'r', source: 'typed' as const, reply: 'Pick one', options: [], ran: null, at: 0 }, tried: null }
   ]
   const { project } = useApp.getState()
   for (const up of cards)
@@ -455,11 +467,11 @@ test('it does not come while something else is in front, nor stay when something
     ['a drawer', () => useApp.setState({ drawer: { name: 'ci' } }), () => useApp.setState({ drawer: null })],
     ['a console on the full screen', () => useApp.setState({ focusedNode: 'b' }), () => useApp.setState({ focusedNode: null })],
     ['a dialog', () => useApp.setState({ confirms: [{} as never] }), () => useApp.setState({ confirms: [] })],
-    ['an Inbox card', () => useInbox.setState({ items: [{ key: 'k', kind: 'ask' } as never] }), () => useInbox.setState({ items: [] })],
+    ['an Inbox card', () => useInbox.setState({ items: [{ key: 'k', kind: 'ask', actions: [] } as never] }), () => useInbox.setState({ items: [] })],
     ['a plan to confirm', () => useVoice.setState({ pending: {} as never }), () => useVoice.setState({ pending: null })],
     ['a listening voice', () => useVoice.setState({ phase: 'listening' }), () => useVoice.setState({ phase: 'idle' })],
     ['a thinking Oracle', () => useHelm.setState({ thinking: true }), () => useHelm.setState({ thinking: false })],
-    ['an answer of Oracle’s', () => useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'mine', options: [], ran: null } }), () => dismissHelm()],
+    ['an answer of Oracle’s', () => useHelm.setState({ card: { id: 'h', request: 'r', source: 'typed', reply: 'mine', options: [], ran: null, at: 0 } }), () => dismissHelm()],
     ['text in the bar', () => useBar.setState({ filled: true }), () => useBar.setState({ filled: false })]
   ]
   for (const [what, put, take] of inFront) {
@@ -473,6 +485,15 @@ test('it does not come while something else is in front, nor stay when something
     assert.ok(card(), `back after ${what}`)
   }
   assert.equal(night().length, 1, 'one line, for it was the same notice each time')
+})
+
+test('an Inbox that is folded away is not in front', async (t) => {
+  await stuck(t)
+  useInbox.setState({ items: [{ key: 'k', kind: 'notice', actions: [] } as never], folded: true })
+  assert.ok(card())
+  useInbox.setState({ folded: false })
+  assert.equal(card(), null)
+  useInbox.setState({ items: [] })
 })
 
 test('one that made way for an hour is still the same notice, and one whose cause was gone that long is not', async (t) => {

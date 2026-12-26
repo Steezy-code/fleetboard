@@ -8,6 +8,7 @@ import { delivered, useFleet } from '../engine/fleet'
 import { goesAlong } from '../orchestration/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
+import { shows } from '../lib/onScreen'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
 import { ciItems, fixCi, useCi, type CiItem } from '../workbench/ciStore'
@@ -71,23 +72,56 @@ interface InboxUi {
    * if that turns out to be the wrong default.
    */
   folded: boolean
-  /** when the front item came into view: number keys and Enter wait a moment, so a new card is never answered by a key meant for something else */
-  shownAt: number
 }
 
-export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false, shownAt: 0 }))
+export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false }))
+// a new question is never answered by a key or a word that was meant for what was there before (lib/onScreen.ts)
+useInbox.subscribe(() => {
+  shows('inbox', cardOf(openItem()))
+  shows('front', cardOf(frontItem()))
+})
 
-const firstSeen = new Map<string, number>()
+const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()
-const seen = (key: string) => {
-  if (!firstSeen.has(key)) firstSeen.set(key, Date.now())
-  return firstSeen.get(key)!
+/** Since when it waits. All that a console asks has one key, so there it is since when it asks this, as far as that could be read. */
+const seen = (key: string, asks?: Approval | null) => {
+  let was = firstSeen.get(key)
+  if (!was || (asks && !(was.asks && sameQuestion(was.asks, asks)))) firstSeen.set(key, (was = { at: Date.now(), asks }))
+  return was.at
+}
+
+const flat = (s = '') => s.replace(/\s+/g, ' ').trim()
+/**
+ * Whether a console waits with the same question as before, as far as that can be told: more or less of a long text can
+ * be in view. Not so for a command, which is read whole or not at all: a longer one is another one. Only for how long
+ * it has waited, and never for an answer (cardOf).
+ */
+function sameQuestion(a: Approval, b: Approval): boolean {
+  const [x, y] = [a, b].map((q) => flat(q.command ?? q.detail)) as [string, string]
+  return flat(a.title) === flat(b.title) && (x === y || (!a.command && !b.command && !!x && !!y && (x.includes(y) || y.includes(x))))
+}
+
+/**
+ * All that an answer to this card goes by: which card it is, the question in full, and its buttons. Only where the lines
+ * break makes no difference, which another width of the console changes. In doubt it is a new question: a moment more
+ * costs nothing, an answer to what nobody has read does.
+ *
+ * ponytail: two in a row that read the same are one here, and to main (seenOf), unless the console went on in between.
+ * Compare what it printed before them as well, if a "Continue?" that comes twice is ever answered by a key for the first.
+ */
+function cardOf(i: InboxItem | null): string | null {
+  if (!i) return null
+  const asks = i.kind === 'approval' ? i.approval : null
+  return JSON.stringify([i.key, i.since, ...[asks?.title, asks?.detail, asks?.command].map(flat), ...i.actions.map((a) => a.label)])
 }
 
 export function frontItem(): InboxItem | null {
   const { items, front } = useInbox.getState()
   return items.find((i) => i.key === front) ?? items[0] ?? null
 }
+
+/** The card in front, unless it is folded away: a key, or a word that names nothing, does not answer what is not in view. */
+export const openItem = () => (useInbox.getState().folded ? null : frontItem())
 
 export function frontIndex(): number {
   const { items } = useInbox.getState()
@@ -96,7 +130,7 @@ export function frontIndex(): number {
 }
 
 export function setFront(key: string) {
-  if (useInbox.getState().front !== key) useInbox.setState({ front: key, shownAt: Date.now() })
+  if (useInbox.getState().front !== key) useInbox.setState({ front: key })
 }
 
 export function cycleFront(dir: 1 | -1) {
@@ -111,9 +145,6 @@ export const toggleInbox = () => useInbox.setState((s) => ({ open: !s.open }))
 
 /** Fold the card away to its header, or bring it back. Folding also closes the list under it. */
 export const toggleFolded = () => useInbox.setState((s) => (s.folded ? { folded: false } : { folded: true, open: false }))
-
-/** A key or Enter can answer the front card only once it has been on screen a moment. */
-export const settled = () => Date.now() - useInbox.getState().shownAt > 600
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
@@ -151,16 +182,21 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 
 // ---------------------------------------------------------------- answers
 
-/** Whether the answer landed; when it did not, the user is told. */
+/** Whether the answer landed; when it did not, the user is told. That the console goes on is for main to say, and what it asks next. */
 async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (res.ok) useApp.getState().setStatus(consoleId, 'working')
-  else useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (!res.ok)
+    useApp.getState().toast(
+      res.reason === 'not-live' ? 'That console has stopped'
+      : res.reason === 'silent' ? `${allConsoles().find((c) => c.id === consoleId)?.data.name ?? 'That console'} has not reacted to the last answer yet, so nothing was sent. If it stays like that, open its console and answer there.`
+      : 'That question changed; nothing was sent. Check the console.', 'warn')
   return res.ok
 }
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
 const byRule = new Set<string>()
+/** The command that a team rule could not answer there: its card stays while the rule tries again. */
+const leftByRule = new Map<string, string>()
 /** console + command already told that its definition files differ: said once, not on every refresh */
 const redefinedSaid = new Set<string>()
 
@@ -176,6 +212,7 @@ export async function answerByRule(id: string, ap: Approval | null) {
   try {
     const res = await request('pty:answerByRule', id, allow.answer, ap.command, name, rule.fingerprint).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
     if (!res.ok) {
+      leftByRule.set(id, ap.command)
       // the card shows as usual: the question changed, the console is gone, or its files define the command differently
       if (res.reason === 'redefined' && !redefinedSaid.has(`${id}\0${ap.command}`)) {
         redefinedSaid.add(`${id}\0${ap.command}`)
@@ -183,7 +220,6 @@ export async function answerByRule(id: string, ap: Approval | null) {
       }
       return
     }
-    useApp.getState().setStatus(id, 'working')
     const cmd = ap.command.split('\n')[0]!
     useApp.getState().toast(`Allowed \`${cmd.length > 40 ? cmd.slice(0, 39) + '…' : cmd}\` for ${name}, by your rule for the team`, 'ok')
   } finally {
@@ -434,6 +470,7 @@ function build() {
   if (away && !dismissed.has(away.key)) items.push(away)
 
   // 1. permission prompts and other questions a console is stuck on
+  for (const id in app.statuses) if (app.statuses[id] !== 'needs-you') (firstSeen.delete(`approval:${id}`), leftByRule.delete(id))
   for (const id of Object.keys(app.statuses).filter((id) => app.statuses[id] === 'needs-you' && app.live[id])) {
     const c = consoles[id]
     const ap = approvals[id]
@@ -441,7 +478,8 @@ function build() {
     const team = teamOf(fleet, id)
     const rules = rulesOf(team).map((r) => r.command)
     // a rule is answering it, or may be about to once its question has been read: no card to flash up
-    if (byRule.has(id) || (rules.length && !ap)) continue
+    const left = leftByRule.get(id)
+    if ((byRule.has(id) && !(left && left === ap?.approval?.command)) || (rules.length && !ap)) continue
     const actions: InboxAction[] = ap?.approval
       ? ap.approval.options.map((o, i) => ({ label: o.label, tone: o.tone === 'always' ? 'other' : o.tone, primary: i === 0 && o.tone === 'allow', run: () => answerPrompt(id, o.answer) }))
       : [{ label: 'Open console', primary: true, keeps: true, run: () => openConsole(id) }]
@@ -456,7 +494,7 @@ function build() {
       key,
       who: (c?.data.name as string) ?? 'Agent',
       sub: agentLabel(c?.data.agentId ?? ''),
-      since: seen(key),
+      since: seen(key, approval),
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],
@@ -592,7 +630,6 @@ function build() {
   useInbox.setState({
     items: list,
     front: arrived?.key ?? welcome ?? (keepFront ? front : (list[0]?.key ?? null)),
-    ...(keepFront ? {} : { shownAt: Date.now() }),
     ...(arrived ? { folded: false } : {})
   })
 }
@@ -671,6 +708,23 @@ function reviewNotice(key: string, pr: PrFeedback, n: number): InboxItem {
   }
 }
 
+/** Reads what these consoles ask now, and the output before it: their cards go by that from here on, unless it is not `wanted` any more. */
+export async function readQuestions(ids: string[], wanted = () => true) {
+  const entries = await Promise.all(
+    ids.map(async (id) => {
+      const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
+      const approval = approvalFor(p)
+      const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
+      return [id, { approval, context: contextBefore(tail, p), why }] as const
+    })
+  )
+  if (!wanted()) return null
+  approvals = Object.fromEntries(entries)
+  for (const [id, a] of entries) void answerByRule(id, a.approval)
+  refreshInbox()
+  return entries
+}
+
 /** Mounted once: keeps the list current, and reads each blocked console's question and recent output. */
 export function useInboxWatcher() {
   const projectId = useApp((s) => s.project?.id)
@@ -703,18 +757,8 @@ export function useInboxWatcher() {
     const since = Date.now()
     let t = 0
     const read = async () => {
-      const entries = await Promise.all(
-        blocked.map(async (id) => {
-          const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
-          const approval = approvalFor(p)
-          const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
-          return [id, { approval, context: contextBefore(tail, p), why }] as const
-        })
-      )
-      if (!live) return
-      approvals = Object.fromEntries(entries)
-      for (const [id, a] of entries) void answerByRule(id, a.approval)
-      refreshInbox()
+      const entries = await readQuestions(blocked, () => live)
+      if (!entries) return
       // a CLI's hook can say it is asking a moment before it draws the question: look again soon
       const pending = entries.some(([, a]) => !a.approval) && Date.now() - since < 5000
       t = window.setTimeout(read, pending ? 250 : 1500)

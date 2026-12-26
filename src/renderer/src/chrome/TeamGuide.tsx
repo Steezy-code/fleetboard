@@ -13,11 +13,12 @@ export function TeamGuide() {
   const [expanded, setExpanded] = useState(true)
   const team = useToTeam()
   const empty = useWs(isEmpty)
-  if (dismissed || focused) return null
+  // an empty board offers first goals itself, and a notice of Oracle's beside the guide would cover them
+  if (dismissed || focused || empty) return null
   const active = Object.values(fleet?.members ?? {}).some((m) => m.role === 'lead' && m.status !== 'closed')
   const ready = !!fleet?.ready
-  // one agent on its own needs no guide to teams, and an empty board offers first goals itself
-  if ((!team || empty) && !active && !ready) return null
+  // one agent on its own needs no guide to teams
+  if (!team && !active && !ready) return null
   const app = useApp.getState()
   return <aside className="team-guide" aria-label="Your first team">
     <div className="row"><button className="btn ghost sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Your first team {expanded ? '−' : '+'}</button><span className="spacer" /><button className="btn ghost sm" onClick={() => app.setProjectExtra('teamGuideDismissed', true)}>Dismiss</button></div>

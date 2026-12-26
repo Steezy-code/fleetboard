@@ -5,10 +5,10 @@ import { create } from 'zustand'
 import type { TokenLimit } from '@shared/limit'
 import type { ConsoleStatus } from '@shared/types'
 import { fmtTokens } from '../../continuity/format'
-import { consoleTail, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
+import { consoleTail, isLive, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
 import { activeLead, delivered, useFleet } from '../../engine/fleet'
 import { stopHolds } from '../../engine/panic'
-import { frontItem, useInbox } from '../../fleet/inboxModel'
+import { openItem, useInbox } from '../../fleet/inboxModel'
 import { request } from '../../lib/api'
 import { journal } from '../../lib/journal'
 import { allConsoles, useApp } from '../../state/store'
@@ -164,7 +164,7 @@ function inFront() {
   const app = useApp.getState()
   const voice = useVoice.getState()
   const helm = useHelm.getState()
-  return !!(app.panel || app.drawer || app.focusedNode || app.confirms.length || voice.pending || voice.phase !== 'idle' || helm.thinking || helm.card || frontItem() || useBar.getState().filled)
+  return !!(app.panel || app.drawer || app.focusedNode || app.confirms.length || voice.pending || voice.phase !== 'idle' || helm.thinking || helm.card || openItem() || useBar.getState().filled)
 }
 
 /** Look over the board once, after a look that is under way: what changed since that one began may not be in it. */
@@ -246,6 +246,8 @@ async function askNow(id: string, name: string, text: string, done = `Asked ${na
     return toast(`${name} is asking you something, so nothing was typed. Answer that first.`, 'warn')
   }
   if (!typed && statuses[id] === 'paused') return toast(`${name} is paused, so nothing was sent.`, 'warn')
+  // it was answered a moment ago (main/pty.ts asking)
+  if (!typed && isLive(id) && statuses[id] !== 'exited' && statuses[id] !== 'done') return toast(`${name} could not take that just now, so nothing was sent. Try again in a moment.`, 'warn')
   if (delivered(typed, name)) toast(done, 'ok')
 }
 

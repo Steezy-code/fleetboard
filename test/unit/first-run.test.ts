@@ -43,6 +43,22 @@ test('readiness: a CLI that is there and does not run is not ready, and says why
   assert.equal(readinessOf(claude, { id: 'claude', path: '/bin/claude', version: null }, { signedIn: true }).state, 'ready')
 })
 
+test('the guide to a first team is not on an empty board, where a notice beside it would cover the first goals', async () => {
+  const { TeamGuide } = await import('@/chrome/TeamGuide')
+  const { useFleet } = await import('@/engine/fleet')
+  // server rendering reads the stores' initial state
+  Object.assign(useFleet.getInitialState(), { state: { members: { l: { role: 'lead', status: 'working' } } } })
+  const drawn = (nodes: object[]) => {
+    board(nodes)
+    Object.assign(useApp.getInitialState(), { project: useApp.getState().project })
+    return renderToStaticMarkup(createElement(TeamGuide))
+  }
+  assert.match(drawn([{ id: 'l', type: 'console', data: {} }]), /Your first team/)
+  assert.equal(drawn([]), '', 'a workspace with nothing in it, while the team is at work in another one')
+  Object.assign(useFleet.getInitialState(), { state: null })
+  Object.assign(useApp.getInitialState(), { project: null })
+})
+
 // ---------------------------------------------------------------- the empty board, with no agent that works
 
 const absent = (id: string) => ({ id, path: null })

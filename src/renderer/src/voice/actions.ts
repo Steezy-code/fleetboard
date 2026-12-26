@@ -140,7 +140,7 @@ const there = (ids: string[], made?: Made) => (ahead ? ids : ids.map((id) => mad
 
 const ALL_WORDS = new Set(['all', 'everyone', 'everybody', 'everything', 'allagents', 'allconsoles', 'allofthem', 'eachagent', 'every agent', 'everyagent', 'theboard', 'allterminals'])
 const THEM_WORDS = new Set(['them', 'these', 'those', 'they', 'thoseagents', 'theseagents', 'thenewones', 'newones', 'thoseconsoles', 'theseconsoles'])
-const THIS_WORDS = new Set(['this', 'it', 'selected', 'selection', 'theselectedone', 'thisone', 'thisconsole', 'thisagent', 'current', 'me'])
+const THIS_WORDS = new Set(['this', 'it', 'selected', 'selection', 'theselectedone', 'thisone', 'thisconsole', 'thisagent', 'current', 'currentconsole', 'me'])
 
 /** Reads the steps of a plan one after another, each as of its turn. `then` is the step to go on from, where reading changes it. */
 function inTurn<T>(actions: Action[], read: (a: Action) => T, then: (got: T, a: Action) => Action = (_, a) => a): T[] {
@@ -311,10 +311,12 @@ const isNamed = (refs: string[], id: string) => {
 
 /** The console a step goes to; a team is on the board in front already. */
 const goesTo = (target: string) => (resolveTeam(target) ? [] : resolveRef(target).slice(0, 1))
-/** Who hands off: those named, else the one in use. */
+/** Of who hands off, the names: not "this" or "them". */
+const byName = (from: string[]) => from.filter((r) => r.trim() && !isPronoun(r) && !THIS_WORDS.has(norm(r.replace(/^the\s+/i, ''))))
+/** Who hands off: those named, or where no name was said the one in use. */
 const handsOff = (from: string[]) => {
   const { ids } = resolveRefs(from)
-  return ids.length ? ids : [currentConsole() ?? []].flat()
+  return ids.length || byName(from).length ? ids : [currentConsole() ?? []].flat()
 }
 
 /**
@@ -334,11 +336,14 @@ function forWhom(targets: string[], { ids, missing }: { ids: string[]; missing: 
   return { ids: ids.filter((id) => !left.includes(id)), left, missing }
 }
 
-/**
- * Whether a model's message to this console is asked about first (mayRunIn). It acts on it with no model or person in
- * between: an agent that approves its own prompts, or a shell, where also a line only typed is run by the next Enter.
- */
-export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || (a.submit && (isNew(id) ? useApp.getState().settings.autoApprove : autoApproves(id)))
+/** It acts on all it is sent with no model or person in between: a shell, or an agent that approves its own prompts. */
+export const actsAlone = (id: string) => isShell(id) || (isNew(id) ? useApp.getState().settings.autoApprove : autoApproves(id))
+
+/** An agent's CLI takes such a text as a command of its own, and runs what follows a "!" in a shell. What nobody sees may come before the sign, which can be one in full width. */
+const isCommand = (text: string) => /^[\s\p{C}\p{Z}\p{M}\p{DI}\u2800]*[!/#@！／＃＠]/u.test(text)
+
+/** Whether a model's message to this console is asked about first (mayRunIn). A line for a shell and a command also when they are only typed: the next Enter runs them. */
+export const asksFirst = (a: Of<'send'>, id: string) => isShell(id) || isCommand(a.text) || (a.submit && actsAlone(id))
 
 /** The first message a new console gets. A shell gets none: it is a model's (the local rules start consoles without), and would run. */
 const firstMessage = (a: Of<'spawn'>) => (agentFromWord(a.agent) === 'shell' ? undefined : a.prompt)
@@ -506,33 +511,38 @@ export function panelFor(word: string): { name: string; drawer?: boolean } | nul
 const IN_VIEW = 600
 
 /** A text that is acted on without anyone reading it in between: all of it, its length first where it does not fit at once. */
-const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
+export const inFull = (text: string) => `${text.length > IN_VIEW ? `(${text.length.toLocaleString('en-US')} characters) ` : ''}“${text}”`
 
-/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves. */
-export function askToSend(risky: Map<string, string[]>): Promise<boolean> {
+/** Asks whether these may go, by the name of who gets them: a model's words, for consoles that act on them by themselves (`alone`), or a command. */
+export function askToSend(risky: Map<string, string[]>, alone = true): Promise<boolean> {
   const names = [...risky.keys()]
   const lines = [...risky].map(([name, texts]) => `${name}: ${texts.map(inFull).join(', then ')}`)
   const all = [...risky.values()].flat()
   const total = all.reduce((n, t) => n + t.length, 0)
   return useApp.getState().confirm({
     title: `Send this to ${names.join(', ')}?`,
-    body: `${names.length === 1 ? 'It runs' : 'They run'} what it is sent without asking. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
+    body: `${alone ? (names.length === 1 ? 'It runs what it is sent without asking' : 'They run what they are sent without asking') : `${names.length === 1 ? 'It' : 'They'} may run this as a command, without asking`}. ${all.length > 1 && total > IN_VIEW ? `This is ${total.toLocaleString('en-US')} characters in ${all.length} texts. ` : ''}${lines.join(' · ')}`,
     confirm: 'Send',
     danger: true
   })
 }
 
-/** `full`: with all of a text that goes to a new agent which approves its own prompts. */
-export function describe(a: Action, full = false): string {
+/**
+ * How much of a text that goes out is shown: its start (`short`), all of one that a new agent acts on without asking or
+ * takes as a command (`asked`, as a plan is asked about), or all of every one (`whole`, where nothing else shows it before it goes).
+ */
+type Texts = 'short' | 'asked' | 'whole'
+export function describe(a: Action, texts: Texts = 'short'): string {
+  const quoted = (text: string, asked = false) => (texts === 'whole' || (texts === 'asked' && asked) ? inFull(shownText(text)) : `“${clip(text)}”`)
   switch (a.type) {
     case 'spawn': {
       const told = firstMessage(a)
-      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${full && useApp.getState().settings.autoApprove ? inFull(shownText(told)) : `“${clip(told)}”`}` : ''}`
+      return `spawn ${a.count} ${agentLabel(agentFromWord(a.agent) ?? a.agent)}${a.team ? ` in ${a.team}` : ''}${told ? `, told ${quoted(told, useApp.getState().settings.autoApprove || isCommand(told))}` : ''}`
     }
     case 'send': {
       const { ids } = recipients(a)
       // of those that act on it by themselves, the others have a question of their own (mayRunIn)
-      const text = full && ids.some((id) => isNew(id) && asksFirst(a, id)) ? inFull(shownText(a.text)) : `“${clip(a.text)}”`
+      const text = quoted(a.text, ids.some((id) => isNew(id) && asksFirst(a, id)))
       return `${a.submit ? 'send' : 'type'} ${text} → ${who(a, ids)}`
     }
     case 'pause':
@@ -559,9 +569,9 @@ export function describe(a: Action, full = false): string {
     case 'orchestrator':
       return 'add an orchestrator'
     case 'handoff': {
-      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from.join(', ') : 'the current console')
+      const from = namesOf(there(a.at ?? resolveRefs(a.from).ids)) || (a.at?.length ? a.from : byName(a.from)).join(', ') || 'the current console'
       const to = namesOf(there(a.takes ?? []).filter((id) => !isShell(id)))
-      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ') || 'nobody')}${a.note ? ` with “${clip(a.note)}”` : ''}`
+      return `hand off ${from} → ${to || (a.toAgent ? `new ${agentLabel(agentFromWord(a.toAgent) ?? a.toAgent)}` : (a.to ?? []).join(', ') || 'nobody')}${a.note ? ` with ${quoted(a.note)}` : ''}`
     }
     case 'openPanel':
       return `open ${a.name}`
@@ -582,8 +592,8 @@ export function describe(a: Action, full = false): string {
 const closesNobody = ({ targets, stays = [] }: Of<'kill'>) =>
   `close ${targets.join(', ')}${stays.length ? `, but ${namesOf(stays)} ${stays.length > 1 ? 'stay' : 'stays'}` : ''}`
 
-/** Each step of a plan in words: with `full`, as they are asked about. */
-export const describeAll = (actions: Action[], full = true) => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, full))).filter(Boolean)
+/** Each step of a plan in words. */
+export const describeAll = (actions: Action[], texts: Texts = 'asked') => inTurn(actions, (a) => (a.type === 'say' ? '' : describe(a, texts))).filter(Boolean)
 
 /** Names for a step's targets; pronouns stay as said until a plan is made of it. */
 function who({ targets, at }: { targets: string[]; at?: unknown }, ids: string[]) {
@@ -864,7 +874,10 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       const gone = (names: string[] = []) => ({ ok: false, line: `${away(names)}, so nothing was handed off.` })
       const lost = (ids: string[] = [], names: string[] = []) => names.filter((_, i) => ids[i] && !there([ids[i]], made).length)
       const fromIds = a.at ? there(a.at, made) : handsOff(a.from)
-      if (!fromIds.length) return a.at?.length ? gone(a.from) : { ok: false, line: 'Select the console to hand off first.' }
+      if (!fromIds.length) {
+        const names = byName(a.from).join(' or ')
+        return a.at?.length ? gone(a.from) : { ok: false, line: names ? `Nobody is called ${names}, so nothing was handed off.` : 'Select the console to hand off first.' }
+      }
       const toAgentId = a.toAgent ? agentFromWord(a.toAgent) : null
       const toIds = a.takes ? there(a.takes, made) : resolveRefs(a.to ?? []).ids
       if (a.takes?.length && !toIds.length) return gone(a.to)
