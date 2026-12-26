@@ -62,7 +62,7 @@ test('a file nobody was granted is flagged as outside the scope', () => {
     files: ['src/main/ratelimit.ts', 'package.json']
   })
   const r = reviewReady(s)!
-  assert.deepEqual(r.flags, [{ path: 'package.json', outside: true, why: 'changes dependencies' }])
+  assert.deepEqual(r.flags, [{ path: 'package.json', outside: true, why: 'changes package.json' }])
   assert.equal(r.clean, false)
 })
 
@@ -76,7 +76,7 @@ test('a file that is both outside the scope and sensitive is one flag, not two',
     r.flags.map((f) => f.path),
     ['package.json', '.github/workflows/release.yml']
   )
-  assert.deepEqual(r.flags[0], { path: 'package.json', outside: true, why: 'changes dependencies' })
+  assert.deepEqual(r.flags[0], { path: 'package.json', outside: true, why: 'changes package.json' })
 })
 
 test('outside-the-scope files sort ahead of the merely sensitive ones', () => {
@@ -97,7 +97,7 @@ test('outside-the-scope files sort ahead of the merely sensitive ones', () => {
 test('a sensitive file somebody was granted does not make the review unclean', () => {
   const s = fleet([member({ id: 'w1', name: 'Nadia', owns: ['package.json'], doneWhen: 'ok', report: 'ok' })], { files: ['package.json'] })
   const r = reviewReady(s)!
-  assert.deepEqual(r.flags, [{ path: 'package.json', outside: false, why: 'changes dependencies' }])
+  assert.deepEqual(r.flags, [{ path: 'package.json', outside: false, why: 'changes package.json' }])
   assert.equal(r.clean, true)
 })
 
@@ -142,7 +142,7 @@ test('sensitive paths are flagged whoever owns them', () => {
   const r = reviewReady(s)!
   assert.deepEqual(r.flags, [
     // all granted, so none is outside — and still worth a look
-    { path: 'package.json', outside: false, why: 'changes dependencies' },
+    { path: 'package.json', outside: false, why: 'changes package.json' },
     { path: '.github/workflows/release.yml', outside: false, why: 'changes CI' },
     { path: 'db/migrations/003_add.sql', outside: false, why: 'looks like a database migration' }
   ])
@@ -322,7 +322,7 @@ test('an excluded file is flagged with its exclusion and blocks the review', () 
 
 test('a file that is excluded, outside the scope and sensitive is still one flag', () => {
   const s = fleet([member({ id: 'w1', name: 'Nadia', owns: ['src'], doneWhen: 'ok', report: 'ok' })], { files: ['package.json'] }, ['package.json'])
-  assert.deepEqual(reviewReady(s)!.flags, [{ path: 'package.json', outside: true, excluded: 'package.json', why: 'changes dependencies' }])
+  assert.deepEqual(reviewReady(s)!.flags, [{ path: 'package.json', outside: true, excluded: 'package.json', why: 'changes package.json' }])
 })
 
 test('excluded files sort ahead of outside-the-scope ones, which sort ahead of the merely sensitive', () => {

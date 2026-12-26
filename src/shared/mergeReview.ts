@@ -53,7 +53,8 @@ export interface MergeReview {
 
 /** Paths worth a second look whoever changed them, matched against the diff. */
 const RISKS: { why: string; hit: (p: string) => boolean }[] = [
-  { why: 'changes dependencies', hit: (p) => /(^|\/)package(-lock)?\.json$/.test(p) },
+  { why: 'changes package.json', hit: (p) => /(^|\/)package\.json$/.test(p) },
+  { why: 'changes the lockfile', hit: (p) => /(^|\/)package-lock\.json$/.test(p) },
   { why: 'changes the build or packaging', hit: (p) => /(^|\/)(electron-builder\.yml|electron\.vite\.config\.ts)$/.test(p) },
   { why: 'changes CI', hit: (p) => p.startsWith('.github/') },
   { why: 'relaxes or tightens typechecking', hit: (p) => /(^|\/)tsconfig[^/]*\.json$/.test(p) },
