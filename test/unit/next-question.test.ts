@@ -28,7 +28,18 @@ clearInterval((ptys as any).tick)
 after(() => fs.rmSync(home, { recursive: true, force: true }))
 
 const press = (item: Parameters<typeof runAction>[0], i: number) => void (settled() && runAction(item, i))
-const settle = () => new Promise((r) => setTimeout(r, 40))
+/** Waits until it is so, as long as a busy computer needs, but not for ever: the assertion behind it says what is missing. */
+async function until(so: () => unknown) {
+  for (let i = 0; i < 1000 && !so(); i++) await new Promise((r) => setTimeout(r, 10))
+}
+/** Answers that are on their way into the console, and what it draws after them. */
+let underWay = 0
+const watched = <T>(p: Promise<T>) => (underWay++, p.finally(() => underWay--))
+/** Until all of that is there, and then a moment in which nothing more may come. */
+async function settle() {
+  await until(() => !underWay)
+  await new Promise((r) => setTimeout(r, 40))
+}
 const node = { id: 'a', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Maya', agentId: 'claude' } }
 /** what was typed into the console, and every status that the window was told */
 let typed: string[] = []
@@ -64,9 +75,8 @@ const approval = () => {
   return f?.kind === 'approval' ? f.approval : null
 }
 const card = () => approval()?.command ?? null
-/** On a busy computer the card can take longer than `settle` waits. */
 async function appears(command: string) {
-  for (let i = 0; i < 100 && card() !== command; i++) await settle()
+  await until(() => card() === command)
   assert.equal(card(), command)
 }
 
@@ -81,13 +91,13 @@ beforeEach(async () => {
     resize() {},
     write: (d: string) => {
       typed.push(d)
-      if (d === '\r' && next !== null) void draw(next)
+      if (d === '\r' && next !== null) void watched(draw(next))
     }
   }
   const tracker = new StatusTracker(Date.now() - 60_000, true)
   ;(ptys as any).sessions.set('a', { id: 'a', agentId: 'claude', cwd: home, proc, screen: new TermScreen(80, 24), tracker, activity: null, activityAt: 0, outputAt: 0, turn: 0 })
-  ipc.handle('pty:answer', (_id, answer) => ptys.answer('a', answer))
-  ipc.handle('pty:answerByRule', (_id, answer, command) => ptys.answer('a', answer, command))
+  ipc.handle('pty:answer', (_id, answer) => watched(ptys.answer('a', answer)))
+  ipc.handle('pty:answerByRule', (_id, answer, command) => watched(ptys.answer('a', answer, command)))
   ipc.handle('pty:prompt', () => ptys.screen('a')?.prompt ?? null)
   ipc.handle('pty:tail', () => '')
   ipc.handle('pty:askReason', () => null)
@@ -338,7 +348,9 @@ test('a message of the board waits as well where such a question cannot be read,
   ptys.hook('a', 'PostToolUse', {})
   await draw(WORKING)
   await look(100)
-  await new Promise((r) => setTimeout(r, 1000))
+  await until(() => typed.length > 3)
+  // (one too many would come within the 300 ms after which main looks again)
+  await new Promise((r) => setTimeout(r, 350))
   assert.deepEqual([...typed].sort(), ['\r', '\r', '2 more things', 'after the first'])
   assert.equal(typed.at(-1), '\r')
 })
@@ -357,7 +369,7 @@ test('a selection that moves under the arrow keys is no reaction to the Enter be
   await look()
   mock.timers.setTime(Date.now() + 700)
   const answering = ptys.answer('a', { option: 'No' })
-  await new Promise((r) => setTimeout(r, 20))
+  await until(() => typed.length)
   await draw(dialog('ls -la', 2))
   assert.deepEqual(await answering, { ok: true })
   assert.deepEqual(typed, ['\x1b[B', '\x1b[B', '\r'])
@@ -406,7 +418,8 @@ test('a message that waits behind an answer is not typed into a console that is 
   await draw(WORKING)
   ptys.hook('a', 'PostToolUse', {})
   await look(100)
-  await new Promise((r) => setTimeout(r, 1000))
+  await until(() => typed.length > 2)
+  await new Promise((r) => setTimeout(r, 350))
   assert.deepEqual(typed, ['\r', '1', '\r'])
 })
 
@@ -416,10 +429,7 @@ function ruled() {
   useFleet.setState({ state: { projectId: 'p', projectPath: home, members: { a: member }, tasks: [], messages: [], asks: [], ready: null } } as never)
   useTeamRules.setState({ rules: [{ leadId: 'lead', command: 'ls -la', fingerprint: 'f' }] } as never)
   // (in the app the answer takes a moment)
-  ipc.handle('pty:answerByRule', async (_id, answer, command) => {
-    await new Promise((r) => setTimeout(r, 10))
-    return ptys.answer('a', answer, command)
-  })
+  ipc.handle('pty:answerByRule', (_id, answer, command) => watched(new Promise((r) => setTimeout(r, 10)).then(() => ptys.answer('a', answer, command))))
 }
 
 test('a team rule answers again only once the question has been off the screen: not for a new size, a title or a line of another program', async () => {
@@ -626,12 +636,11 @@ test('the clock of the computer set back does not make an answer of a moment ago
 })
 
 test('the reply to an answer comes after word of the next question: the console still asks', async () => {
-  ipc.handle('pty:answer', async (_id, answer) => {
-    const res = await ptys.answer('a', answer as never)
+  ipc.handle('pty:answer', (_id, answer) => watched(ptys.answer('a', answer as never).then(async (res) => {
     await draw(dialog('rm -rf build'))
     ;(ptys as any).refreshStatuses()
     return res
-  })
+  })))
   await look()
   mock.timers.setTime(Date.now() + 700)
   press(frontItem()!, 0)
@@ -646,7 +655,7 @@ test('an answer that moves the selection first is one answer: the question is no
   mock.timers.setTime(Date.now() + 700)
   const deny = frontItem()!.actions.findIndex((a) => a.tone === 'deny')
   press(frontItem()!, deny)
-  await new Promise((r) => setTimeout(r, 200))
+  await settle()
   assert.deepEqual(typed, ['\x1b[B', '\x1b[B', '\r'])
   await draw(dialog('ls -la', 2))
   await look(100)
