@@ -262,6 +262,8 @@ test('a console that uses its token limit is paused, and Resume gives it as many
 
 /** a console in a worktree of its own, whose agent left `file` there with a key in it, and its Finish open on that */
 async function toFinish(file: string) {
+  // also where a test that failed left them held
+  await looks('answered')
   const before = (await nodes()).map((n) => n.id)
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('spawn', { agentId: 'claude' }))
   await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Give each console its own git worktree"]')), { label: 'the spawn panel' })
@@ -413,7 +415,8 @@ test('a commit that comes in by itself takes no click in its first moment, and n
 test('a look that lands while the files are committed is not taken for one of the commit', async () => {
   const { cwd, was } = await toFinish('race.ts')
   await looks('held')
-  fs.writeFileSync(path.join(cwd, 'more.ts'), 'x\n')
+  // not more.ts: that is in your branch since the test before this one, and the same text again is no change
+  fs.writeFileSync(path.join(cwd, 'other.ts'), 'x\n')
   await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('2 files')), { label: 'the look for the other file, which is held' })
   // it is let go once the commit has begun, and the look after the commit fails
   await app.evalMain(`{
