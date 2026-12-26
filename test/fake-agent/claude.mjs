@@ -232,7 +232,7 @@ function draw() {
   } else if (state === 'dialog' && dialog) {
     // laid out like Claude Code's: header, then the command between dashed rules, then the question
     const dashed = '╌'.repeat(cols())
-    bottom.push(rule(), ` ${dialog.title}`, '', dashed, ...dialog.detail.map((d) => ` ${d}`), dashed, ` ${dialog.question}`)
+    bottom.push(rule(), ` ${dialog.title}`, '', dashed, ...dialog.detail.flatMap((d) => d.split('\n')).map((d) => ` ${d}`), dashed, ` ${dialog.question}`)
     dialog.options.forEach((o, i) => bottom.push(`${i === dialog.selected ? ' ❯' : '  '} ${i + 1}. ${o}`))
     bottom.push('', ' Esc to cancel')
   } else {

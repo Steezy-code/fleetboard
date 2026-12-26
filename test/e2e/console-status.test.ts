@@ -6,13 +6,15 @@ import { App, makeRepo, makeSandbox } from './harness'
 let app: App
 let repo: string
 const LONG = 'npm run build -- --mode production --config ./config/build.production.json --out-dir ./dist/production/client'
+/** more lines than its card shows at once */
+const STEPS = Array.from({ length: 12 }, (_, i) => `npm run step-${i + 10}`).join('\n')
 
 before(async () => {
   const sb = makeSandbox()
   repo = makeRepo(sb)
   app = await App.launch({
     sandbox: sb,
-    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'build it all', bash: LONG }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
+    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'build it all', bash: LONG }, { match: 'one after the other', bash: STEPS }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
   })
   await app.openProject(repo)
 })
@@ -594,7 +596,51 @@ test('no word and no key answers a command of which a drawer or the diagrams hid
   await open('', '')
   await app.resize(1280, 800)
   await app.waitStatus(id, 'idle')
+
+  // a long one, whose card shows a part of it beside the console that fills the screen: it goes by that part
+  await app.eval((id) => (window as any).__fleetboard.useApp.setState({ focusedNode: id, drawer: { name: 'accounts' } }), id)
+  await wait(900)
+  await send(id, 'one after the other')
+  await app.waitFor(async () => (await app.texts('.it-cmd')).at(-1)?.includes('step-21'), { label: 'its card' })
+  await wait(900)
+  const at = await app.eval(() => {
+    const [cmd] = [...document.querySelectorAll('.it-cmd')].slice(-1)
+    cmd!.scrollTop = 1e4
+    return [document.querySelector('.drawer')!, cmd!, cmd!.querySelector('span')!].map((e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } })
+  })
+  const [drawer, cmd, text] = at as [typeof at[0], typeof at[0], typeof at[0]]
+  assert.ok(drawer!.bottom <= cmd!.top && text!.top < drawer!.bottom && drawer!.left < text!.right, `the drawer ends above what shows: ${JSON.stringify(at)}`)
+  await yes()
+  await app.waitFor(() => given() - before === 2, { label: 'the answer' })
+  await app.eval(() => (window as any).__fleetboard.useApp.setState({ focusedNode: null, drawer: null }))
+  await app.waitStatus(id, 'idle')
   await app.invoke('pty:kill', id)
+})
+
+test('no word and no key merges what a team has finished while the diagrams hide a part of what is worth a look', async () => {
+  await app.eval(() => {
+    const { useApp, useFleet } = (window as any).__fleetboard
+    const { project } = useApp.getState()
+    useFleet.setState({
+      state: {
+        projectId: project.id, projectPath: project.path, tasks: [], messages: [], asks: [],
+        members: { lead: { agentId: 'claude', projectId: project.id, cwd: '/x', status: 'reported', id: 'lead', role: 'lead', name: 'Lead', branch: 'fleet/x', createdAt: 1 } },
+        ready: { leadId: 'lead', branch: 'fleet/x', summary: '- Added the login', commits: 1, files: ['src/auth/session.ts'], at: Date.now(), head: 'abc', risks: [{ file: 'src/auth/session.ts', flag: 'auth', why: 'who may sign in' }], risksUnread: [] }
+      }
+    })
+    useApp.setState({ toasts: [], panel: { name: 'diagrams' } })
+  })
+  await app.resize(1024, 700)
+  await app.waitFor(async () => (await app.texts('.it-card[data-kind="ready"] .it-claim')).length, { label: 'the Ready card' })
+  await wait(900)
+  const [panel, card, look] = await app.eval(() => ['.dg-panel', '.inbox-tray', '.it-review'].map((s) => { const r = document.querySelector(s)!.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom } }))
+  assert.ok(panel!.right > look!.left && panel!.right < (card!.left + card!.right) / 2, `it hides the start and not the middle: ${JSON.stringify([panel, card, look])}`)
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), BAR)
+  await app.press('Enter', 'Enter', 13)
+  await wait(500)
+  assert.deepEqual(await app.texts('.toast'), ['Nothing was answered. Close the open panel first.'])
+  await app.eval(() => ((window as any).__fleetboard.useFleet.setState({ state: null }), (window as any).__fleetboard.useApp.setState({ toasts: [], panel: null })))
+  await app.resize(1280, 800)
 })
 
 test('a stale answer is refused and types nothing', async () => {
