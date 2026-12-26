@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { GitMerge, GitPullRequest } from 'lucide-react'
 import type { SoloPreview } from '@shared/types'
 import { LINKED_DIRS } from '@shared/fleet'
@@ -11,6 +11,7 @@ import { WorthALook } from '../fleet/WorthALook'
 import { DiffLines, ReviewBar } from '../workbench/DiffView'
 import { git, refreshGit, useGitStatus } from '../workbench/gitStore'
 import { sameFolder } from '../workbench/paths'
+import { shows, useOnScreen } from '../lib/onScreen'
 import { AnswerButton } from '../ui/AnswerButton'
 import { Modal, Switch } from '../ui/Modal'
 
@@ -51,9 +52,10 @@ export default function FinishPanel({ id }: { id?: string }) {
   // the link to the project's own node_modules is not work
   const files = (status.status?.files ?? []).filter((f) => !(LINKED_DIRS as readonly string[]).includes(f.path.replace(/\/$/, '')))
   const [seen, setSeen] = useState<SoloPreview | null>(null)
-  /** what the two buttons take (the commit, from where to where), and from when on that is on screen: a click for what was there before does not count */
-  const takes = useRef('')
-  const [since, setSince] = useState(-Infinity)
+  /** what the two buttons do: with which commit, from where to where, and whether they commit first. A click for what was there before does not count */
+  const takes = seen ? [seen.head, seen.branch, seen.into, files.length > 0].join('\n') : ''
+  useLayoutEffect(() => shows('finish', takes), [takes])
+  const since = useOnScreen((s) => s.finish)
   /** committed, and nobody has looked since */
   const [stale, setStale] = useState(false)
   const [again, setAgain] = useState(0)
@@ -82,9 +84,6 @@ export default function FinishPanel({ id }: { id?: string }) {
     if (n > looks.current.shown) {
       looks.current.shown = n
       setSeen(p)
-      const now = p ? [p.head, p.branch, p.into].join('\n') : ''
-      if (now !== takes.current) setSince(performance.now())
-      takes.current = now
       setStale(false)
       const mine = failed.current
       failed.current = ''

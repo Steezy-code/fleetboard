@@ -4,15 +4,16 @@ import { create } from 'zustand'
  * What can be answered: the card in front in the Inbox, Oracle's card, and a plan that waits for "confirm". `front` is
  * the Inbox's as well, folded away or not: only what is typed to an agent goes there also when it is folded away.
  * `panel` is what lies over them, a panel or a question in a window of its own: they are on screen anew when it closes.
+ * `finish` is what the buttons of that panel do.
  */
-export type Place = 'inbox' | 'oracle' | 'plan' | 'front' | 'panel'
+export type Place = 'inbox' | 'oracle' | 'plan' | 'front' | 'panel' | 'finish'
 const PLACES: Place[] = ['inbox', 'oracle', 'plan', 'panel']
 
 /** Whether a panel lies over all of them: each has the whole window, but the one for diagrams stands beside the board. */
 export const covers = (panel: string | undefined) => !!panel && panel !== 'diagrams'
 
 /** Since when each is on screen as it is now, or is gone, by a clock that nobody sets (performance.now). */
-export const useOnScreen = create<Record<Place, number>>(() => ({ inbox: -Infinity, oracle: -Infinity, plan: -Infinity, front: -Infinity, panel: -Infinity }))
+export const useOnScreen = create<Record<Place, number>>(() => ({ inbox: -Infinity, oracle: -Infinity, plan: -Infinity, front: -Infinity, panel: -Infinity, finish: -Infinity }))
 const up: Partial<Record<Place, unknown>> = {}
 
 /** Each store says here what is in its place whenever it changes, by something that is the same only for the same thing. */

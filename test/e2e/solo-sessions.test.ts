@@ -373,6 +373,26 @@ test('a commit that comes in by itself takes no click in its first moment, and n
   await app.waitFor(() => app.eval(() => (window as any).held.at(-1) === 'false'), { label: 'the moment is over' })
   assert.deepEqual((await app.eval(() => (window as any).held)).slice(-2), ['true', 'false'], 'dimmed meanwhile')
   assert.deepEqual([await app.texts('.it-claim.risk'), git(sb, repo, 'rev-parse', 'HEAD')], [['swap.ts\nadds what looks like an AWS key'], was], 'nothing is merged')
+  // nor does "Merge" that becomes "Commit and merge" under the pointer
+  const head = git(sb, cwd, 'rev-parse', 'HEAD')
+  await app.eval(() => {
+    const w = window as any
+    w.pressed = false
+    const seen = new MutationObserver(() => {
+      const button = document.querySelector<HTMLElement>('.modal-foot .btn.primary')
+      if (w.pressed || button?.textContent!.trim() !== 'Commit and merge') return
+      w.pressed = true
+      seen.disconnect()
+      setTimeout(() => button.click(), 65)
+    })
+    seen.observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  fs.writeFileSync(path.join(cwd, 'half.ts'), 'x\n')
+  await app.waitFor(() => app.eval(() => (window as any).pressed), { label: 'the file on screen' })
+  await sleep(1000)
+  assert.deepEqual([git(sb, cwd, 'rev-parse', 'HEAD'), git(sb, repo, 'rev-parse', 'HEAD')], [head, was], 'nothing is committed')
+  fs.rmSync(path.join(cwd, 'half.ts'))
+  await app.waitFor(canMerge, { label: 'back to Merge' })
   await app.click('.btn.primary', 'Merge')
   await app.waitFor(() => fs.existsSync(path.join(repo, 'swap.ts')), { label: 'the merge' })
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
