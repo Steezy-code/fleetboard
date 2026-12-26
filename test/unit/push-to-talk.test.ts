@@ -34,6 +34,7 @@ test('Space on a button that the keyboard was brought to presses the button; els
   const [talks, presses] = [{ began: true, kept: false }, { began: false, kept: true }]
   const [button, other] = [thing('button'), thing('button')]
   assert.deepEqual(space(button), presses)
+  assert.deepEqual(space(thing('summary')), presses, '"3 more" and the details of a check, which Space opens')
   assert.deepEqual(space(thing('input')), presses)
   assert.deepEqual(space(thing('main')), talks)
   assert.deepEqual(space(button, true), talks, 'Alt+Space from anywhere')

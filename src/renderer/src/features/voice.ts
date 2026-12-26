@@ -18,10 +18,12 @@ BOARD_OVERLAYS.push(Caption, HelmCard, NoticeCard)
 registerEngine(watchNotices)
 
 const isTyping = isTypingTarget
-/** The button that was clicked last. It has the focus since, but Space is not meant for it: it may ask something else by now. */
+/** What Space presses: a button, and the line that details unfold from. */
+const PRESSED = 'button, summary'
+/** The one of these that was clicked last. It has the focus since, but Space is not meant for it: it may ask something else by now. */
 let clicked: Element | null = null
-/** The keyboard was brought to a button (Tab), which Space presses. */
-const onButton = (t: EventTarget | null) => !!(t as Element | null)?.matches?.('button') && t !== clicked
+/** The keyboard was brought to one (Tab). */
+const onButton = (t: EventTarget | null) => !!(t as Element | null)?.matches?.(PRESSED) && t !== clicked
 
 /** Which key started the current push-to-talk (null when not held). */
 let held: 'space' | 'alt' | null = null
@@ -65,7 +67,7 @@ function onKeyUp(e: KeyboardEvent) {
 registerEngine(() => {
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
-  window.addEventListener('pointerdown', (e) => (clicked = (e.target as Element | null)?.closest?.('button') ?? null), true)
+  window.addEventListener('pointerdown', (e) => (clicked = (e.target as Element | null)?.closest?.(PRESSED) ?? null), true)
   window.addEventListener('blur', () => {
     if (held && isListening()) endListening()
     held = null
