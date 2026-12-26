@@ -187,6 +187,30 @@ test('the same question twice in a row is asked twice, and one whose answer did 
   }
 })
 
+test('the same question in the next turn is there at once: what its CLI reports after the answer ends the wait', async () => {
+  await look()
+  next = WORKING
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  mock.timers.setTime(Date.now() + 200)
+  ptys.hook('a', 'Stop', {})
+  await draw('\x1b[2J\x1b[H> ')
+  mock.timers.setTime(Date.now() + 200)
+  ptys.hook('a', 'UserPromptSubmit', {})
+  ptys.hook('a', 'PermissionRequest', {})
+  await draw(dialog('ls -la'))
+  told = []
+  await look(100)
+  await look(700)
+  assert.deepEqual([useApp.getState().statuses.a, card(), told], ['needs-you', 'ls -la', []])
+  next = WORKING
+  mock.timers.setTime(Date.now() + 100)
+  press(frontItem()!, 0)
+  await settle()
+  assert.deepEqual(typed, ['\r', '\r'])
+})
+
 test('the reply to an answer comes after word of the next question: the console still asks', async () => {
   ipc.handle('pty:answer', async (_id, answer) => {
     const res = await ptys.answer('a', answer as never)

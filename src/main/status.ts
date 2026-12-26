@@ -426,6 +426,8 @@ export class StatusTracker {
   hookEvent(event: string, payload: any, now: number) {
     this.sawHook = true
     if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'Stop') this.ready = true
+    // another turn: the same question in it is asked anew
+    if (event === 'UserPromptSubmit' || event === 'Stop') this.given = null
     const s = hookStatus(event, payload)
     if (s) this.hook = { status: s, at: now }
   }
@@ -442,7 +444,7 @@ export class StatusTracker {
   /**
    * This question has just been answered and is only not drawn over yet.
    *
-   * ponytail: the same question asked again right away looks the same, and is noticed once ANSWERED_MS is over.
+   * ponytail: the same question asked again right away in one turn looks the same, and is noticed once ANSWERED_MS is over.
    */
   wasAnswered(prompt: Prompt, now: number): boolean {
     return !!this.given && now - this.given.at < ANSWERED_MS && asShown(prompt) === this.given.seen
