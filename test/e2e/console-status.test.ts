@@ -236,6 +236,25 @@ test('for a moment the buttons of a new question look as if they take nothing ye
   assert.deepEqual(app.rendererErrors, [])
 })
 
+test('messages cover nothing of a question in a window of its own, however small the window is', async () => {
+  await app.eval(() => {
+    const { useApp } = (window as any).__fleetboard
+    void useApp.getState().confirm({ title: 'Send this to devserver?', body: 'It runs what it is sent. ' + 'npm run migrate -- --all && '.repeat(60), confirm: 'Send' })
+    for (const text of ['Nothing was answered. Click a button in the open question first.', 'Rowan is asking you something, so nothing was typed. Answer that first. '.repeat(3), 'Copied']) useApp.getState().toast(text, 'warn')
+  })
+  for (const [width, height] of [[900, 620], [1280, 720], [2560, 1440]] as const) {
+    await app.resize(width, height)
+    await wait(300)
+    const dialog = await box('.modal.confirm')
+    const toasts = await app.eval(() => [...document.querySelectorAll('.toast')].map((e) => { const r = e.getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom } }))
+    if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, `toasts-${width}.png`))
+    assert.equal(toasts.length, 3)
+    for (const t of toasts) assert.ok(t.right < dialog.left && t.left > 0 && t.bottom < height && t.right - t.left > 60, `${width}: ${JSON.stringify([t, dialog])}`)
+  }
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().confirms[0].resolve(false))
+  await app.resize(1280, 800)
+})
+
 test('a stale answer is refused and types nothing', async () => {
   const id = await spawnClaude()
   await app.waitStatus(id, 'idle')

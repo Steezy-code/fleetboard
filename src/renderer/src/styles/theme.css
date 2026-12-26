@@ -585,6 +585,13 @@ button[aria-disabled='true'] {
   z-index: 1110;
   pointer-events: none;
 }
+/* and beside a question (380px, in the middle), whose title and first lines say what is agreed to */
+.toasts:has(~ .scrim > .confirm) {
+  left: 16px;
+  max-width: calc(50vw - 222px);
+  overflow-wrap: anywhere;
+  transform: none;
+}
 .toast {
   padding: 9px 14px;
   border-radius: 10px;
