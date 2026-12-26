@@ -102,9 +102,9 @@ src/renderer/src/
   lib/health.ts          whether Fleetboard itself is slow (long frames, slow saves), for the top bar's chip
   lib/quit.ts            the window is being closed: what the user is asked, once, and the last save
   lib/journal.ts         journal(kind, text, detail): a Night-log line for anything done unattended
+                         (main/journal.ts writes it)
   lib/onScreen.ts        since when the Inbox's card, Oracle's and a plan are as they are: settled(), which every key,
                          click (ui/AnswerButton.tsx) and word that answers one of them asks first
-                         (main/journal.ts writes it)
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()

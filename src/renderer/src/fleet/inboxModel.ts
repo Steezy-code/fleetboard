@@ -76,7 +76,10 @@ interface InboxUi {
 
 export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false }))
 // a new question is never answered by a key or a word that was meant for what was there before (lib/onScreen.ts)
-useInbox.subscribe(() => shows('inbox', cardOf(openItem())))
+useInbox.subscribe(() => {
+  shows('inbox', cardOf(openItem()))
+  shows('front', cardOf(frontItem()))
+})
 
 const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()

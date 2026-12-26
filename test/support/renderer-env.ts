@@ -44,6 +44,9 @@ function memoryStorage() {
   }
 }
 
+// a test that turns the clock turns this one with it
+performance.now = () => Date.now()
+
 if (!g.window) {
   g.window = g
   g.localStorage = memoryStorage()

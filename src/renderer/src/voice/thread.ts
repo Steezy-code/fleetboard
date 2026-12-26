@@ -110,7 +110,7 @@ interface VoiceState {
   /** cancels the running planner call */
   cancelThinking: (() => void) | null
   /**
-   * When push-to-talk began: a spoken "allow" is about what was on screen then, and answers it only if that is still
+   * When push-to-talk began (performance.now): a spoken "allow" is about what was on screen then, and answers it only if that is still
    * there once the words are transcribed (planner runCommand)
    */
   heardAt: number

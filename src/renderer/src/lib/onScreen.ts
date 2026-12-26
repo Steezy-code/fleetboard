@@ -1,18 +1,21 @@
 import { create } from 'zustand'
 
-/** What can be answered: the card in front in the Inbox, Oracle's card, and a plan that waits for "confirm". */
-export type Place = 'inbox' | 'oracle' | 'plan'
+/**
+ * What can be answered: the card in front in the Inbox, Oracle's card, and a plan that waits for "confirm". `front` is
+ * the Inbox's as well, folded away or not: only what is typed to an agent goes there also when it is folded away.
+ */
+export type Place = 'inbox' | 'oracle' | 'plan' | 'front'
 const PLACES: Place[] = ['inbox', 'oracle', 'plan']
 
-/** Since when each is on screen as it is now, or is gone. */
-export const useOnScreen = create<Record<Place, number>>(() => ({ inbox: 0, oracle: 0, plan: 0 }))
+/** Since when each is on screen as it is now, or is gone, by a clock that nobody sets (performance.now). */
+export const useOnScreen = create<Record<Place, number>>(() => ({ inbox: -Infinity, oracle: -Infinity, plan: -Infinity, front: -Infinity }))
 const up: Partial<Record<Place, unknown>> = {}
 
 /** Each store says here what is in its place whenever it changes, by something that is the same only for the same thing. */
 export function shows(place: Place, what: unknown) {
   if ((up[place] ?? null) === (what ?? null)) return
   up[place] = what
-  useOnScreen.setState({ [place]: Date.now() })
+  useOnScreen.setState({ [place]: performance.now() })
 }
 
 export const SETTLE_MS = 600
@@ -23,7 +26,7 @@ export const SETTLE_MS = 600
  * (AnswerButton.tsx), words (planner.ts). An answer that names nobody goes by all of them, because it goes to
  * whichever is left, and a card that comes or goes moves the buttons of the others.
  */
-export function settled(began = Date.now(), places = PLACES): boolean {
+export function settled(began = performance.now(), places = PLACES): boolean {
   const since = useOnScreen.getState()
   return places.every((p) => began - since[p] > SETTLE_MS)
 }

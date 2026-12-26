@@ -816,7 +816,7 @@ export function forOracle(text: string): boolean {
 
 /** Push-to-talk began: what the user says is about what is on screen now. */
 export function noteListening() {
-  setVoice({ heardAt: Date.now() })
+  setVoice({ heardAt: performance.now() })
 }
 
 /** Entry point for the command bar, the chat drawer and push-to-talk. */
@@ -846,7 +846,7 @@ export async function runCommand(raw: string, source: Source) {
   const { pending } = useVoice.getState()
   // Transcribing takes a moment, and what is in front can change meanwhile (a new charter takes the front, the
   // prompt is answered elsewhere): a "yes" said to one approval must not approve the next, nor run what is left
-  const began = source === 'voice' ? useVoice.getState().heardAt : Date.now()
+  const began = source === 'voice' ? useVoice.getState().heardAt : performance.now()
   const moved = !settled(began)
   const sayMoved = () => tell('What was in front has just changed, so nothing was answered.')
   const answer = (i: number) => {

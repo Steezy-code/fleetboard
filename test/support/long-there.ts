@@ -3,6 +3,6 @@
 import { useOnScreen } from '@/lib/onScreen'
 import { useVoice } from '@/voice/thread'
 
-const long = { inbox: 0, oracle: 0, plan: 0 }
-useOnScreen.subscribe((s) => void ((s.inbox || s.oracle || s.plan) && useOnScreen.setState(long)))
+const long = useOnScreen.getInitialState()
+useOnScreen.subscribe((s) => void (Object.values(s).some((at) => at > 0) && useOnScreen.setState(long)))
 useVoice.setState({ heardAt: Infinity })

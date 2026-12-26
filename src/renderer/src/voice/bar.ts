@@ -89,8 +89,8 @@ export function enter(t: string) {
   // "/data" can be the answer to it: then only a command known here is one
   if ((!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return useBar.setState({ once: false })
   if (f?.replyTo && isReply(t)) {
-    // written while something else was in front
-    if (!settled()) {
+    // written while something else was in front, in an Inbox that is folded away too
+    if (!settled() || !settled(undefined, ['front'])) {
       draftInBar(t)
       return useApp.getState().toast('What is in front has just changed, so nothing was sent. Press Enter again to send it there.', 'warn')
     }

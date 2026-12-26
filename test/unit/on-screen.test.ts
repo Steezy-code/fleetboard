@@ -116,14 +116,49 @@ test('what was typed for one question of the Lead is not the answer to the next:
   assert.deepEqual(log, ['Which port? SQLite'])
 })
 
-test('Enter that is held down on a button presses it once', () => {
+test('a reply typed while the Inbox is folded away does not go to the Lead who has just come to the front', () => {
+  const ask = (who: string) => ({ ...card({ kind: 'ask', ask: { question: `${who}?`, options: [] } }, []), key: who, replyTo: { label: who, send: (t: string) => void log.push(`${who} ${t}`) } })
+  useInbox.setState({ items: [ask('Ada')], front: 'Ada', folded: true } as never)
+  wait(5000)
+  useInbox.setState({ items: [ask('Rafa'), ask('Ada')], front: 'Rafa' } as never)
+  wait(150)
+  enter('SQLite')
+  assert.deepEqual([log, useHelm.getState().draft?.text], [[], 'SQLite'])
+  wait(451)
+  enter('SQLite')
+  assert.deepEqual(log, ['Rafa SQLite'])
+})
+
+test('Enter or Space that is held down on a button presses it once, and Space counts as of when it went down', () => {
   asks('ls')
-  const stopped = (repeat: boolean, key = 'Enter') => {
-    let was = false
-    buttons().find((b) => b.text === 'Allow')!.props.onKeyDown({ repeat, key, preventDefault: () => (was = true) })
-    return was
+  wait(5000)
+  const { props } = buttons().find((b) => b.text === 'Allow')!
+  const down = (repeat: boolean, key: string) => {
+    let stopped = false
+    props.onKeyDown({ repeat, key, preventDefault: () => (stopped = true) })
+    return stopped
   }
-  assert.deepEqual([stopped(false), stopped(true), stopped(true, 'Tab')], [false, true, false])
+  assert.deepEqual([down(false, 'Enter'), down(true, 'Enter'), down(true, ' '), down(true, 'Tab')], [false, true, true, false])
+  // the browser presses it when Space goes up: by then the next question is there
+  down(false, ' ')
+  asks('rm -rf build')
+  wait(5000)
+  props.onClick({ detail: 0 })
+  assert.deepEqual(log, [])
+  // a screen reader presses it without a key, and the last one is not counted again
+  props.onClick({ detail: 0 })
+  assert.deepEqual(log, ['Allow'])
+})
+
+test('with the computer’s clock set back an answer counts as before', (t) => {
+  let up = Date.now() - 10_000
+  t.mock.method(performance, 'now', () => up)
+  asks('ls')
+  up += 5000
+  wait(-3_600_000)
+  noteListening()
+  for (const act of [typed(''), () => digit(1), click('Allow'), said('yes')]) act()
+  assert.deepEqual(log, ['Allow', 'Allow', 'Allow', 'Allow'])
 })
 
 for (const [what, { before, change, ways, does }] of Object.entries(CHANGES))

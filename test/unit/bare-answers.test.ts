@@ -58,7 +58,7 @@ async function put(plan: boolean, oracle: string, inbox: string) {
   longThere()
 }
 /** All of it has been on screen for a while. */
-const longThere = () => (useOnScreen.setState({ inbox: 0, oracle: 0, plan: 0 }), noteListening())
+const longThere = () => (useOnScreen.setState({ inbox: 0, oracle: 0, plan: 0, front: 0 }), noteListening())
 
 /** Who got it, in a word or two. */
 async function got(plan: boolean, oracle: string, inbox: string, act: () => unknown): Promise<string> {
