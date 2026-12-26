@@ -812,7 +812,7 @@ export class PtyManager {
     // answered a moment ago, on the phone perhaps: a second answer would be for the question that comes next
     const prompt = drawn && s.tracker.wasAnswered(drawn, Date.now()) ? null : drawn
     s.tracker.look(drawn, Date.now())
-    // (a team rule's yes waits until the question has gone, however long that is)
+    // (a team rule's yes waits until the question has been seen to go, however long that is and whatever its CLI reports)
     if (prompt && s.tracker.silent(command === undefined ? Date.now() : undefined)) return { ok: false, reason: 'silent' }
     if (command !== undefined && commandOf(prompt) !== command) return { ok: false, reason: prompt ? 'changed' : 'gone' }
     if (answer.seen !== undefined) {

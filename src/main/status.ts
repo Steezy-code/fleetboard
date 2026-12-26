@@ -411,10 +411,11 @@ export class StatusTracker {
   private sizedAt = -Infinity
   /**
    * The question last answered for the user (pty.ts answer), as its card had it, and when; since when its CLI prints
-   * again, and whether it has said that it asks anew. `drawn`: how the answered question reads at the size the console
-   * has now ('' for nothing that can be read as one), unset until it is read. `off`: it is not what is on screen any more.
+   * again, and whether it has said that it asks anew. `told`: it has printed since it said so. `drawn`: how the answered
+   * question reads at the size the console has now ('' for nothing that can be read as one), unset until it is read.
+   * `off`: it is not what is on screen any more.
    */
-  private given: { seen: string; at: number; printed?: number; again?: true; drawn?: string; off?: true } | null = null
+  private given: { seen: string; at: number; printed?: number; again?: true; told?: true; drawn?: string; off?: true } | null = null
 
   constructor(
     readonly startedAt: number,
@@ -429,7 +430,7 @@ export class StatusTracker {
     if (this.given) {
       this.given.printed ??= now
       // (a hook is a process of its own: its word can come while the CLI hangs, and the old question is still drawn)
-      if (this.given.again && !within(now, this.sizedAt, RESIZED_MS)) this.given.off = true
+      if (this.given.again && !within(now, this.sizedAt, RESIZED_MS)) this.given.told = true
     }
     if (now - this.lastInput < ECHO_MS) return
     this.outputs.push(now)
@@ -482,11 +483,15 @@ export class StatusTracker {
   /**
    * Answered, and no reaction since: it hangs, or the key got lost. Another answer could be for the question that comes
    * next. What it prints is no reaction as long as the question is still there: it may be the same drawn once more, or a
-   * line of another program. With `now` only for SILENT_MS: the user can look and decide, a team rule cannot.
+   * line of another program. With `now` only for SILENT_MS, and not once its CLI says that it asks anew: the user can look
+   * and decide. A team rule cannot, and goes by the screen alone: that word can be about the question it has answered,
+   * come late, or about one of a subagent.
+   *
+   * ponytail: so a rule leaves the same command to the user when it is asked again before anything saw the first go.
    */
   silent(now?: number): boolean {
     const g = this.given
-    return !!g && !g.off && (now === undefined || within(now, g.at, SILENT_MS))
+    return !!g && !g.off && (now === undefined || (!g.told && within(now, g.at, SILENT_MS)))
   }
 
   /**
@@ -497,7 +502,7 @@ export class StatusTracker {
    */
   wasAnswered(prompt: Prompt, now: number): boolean {
     const g = this.given
-    return !!g && !g.off && within(now, g.at, ANSWERED_MS) && asShown(prompt) === g.seen
+    return !!g && !g.off && !g.told && within(now, g.at, ANSWERED_MS) && asShown(prompt) === g.seen
   }
 
   /**

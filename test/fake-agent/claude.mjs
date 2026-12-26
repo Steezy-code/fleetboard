@@ -256,6 +256,17 @@ function allowedWithoutAsking(toolName) {
 
 /** it hangs for this long at the next answer: what is typed meanwhile is read when it goes on */
 let hangMs = 0
+/** (`late` in the scenario) while it hangs the report of the question that was answered comes in, and another program in this console sets a title */
+let late = false
+function lateReport() {
+  const commands = (settings.hooks?.PermissionRequest ?? []).flatMap((g) => g.hooks ?? []).map((h) => h.command)
+  const body = JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: session ?? 'fake', cwd: process.cwd(), tool_name: 'Bash' })
+  const program = `setTimeout(() => {
+    for (const c of ${JSON.stringify(commands)}) require('child_process').spawnSync(c, { shell: true, windowsHide: true, timeout: 5000, input: ${JSON.stringify(body)}, stdio: ['pipe', 'ignore', 'ignore'] })
+    process.stdout.write('\\x1b]0;a title\\x07')
+  }, 500)`
+  spawn(process.execPath, ['-e', program], { stdio: ['ignore', 'inherit', 'ignore'] })
+}
 
 async function permission(toolName, detail, title = toolName === 'Bash' ? 'Bash command' : 'Create file', hooked = true) {
   if (allowedWithoutAsking(toolName)) return true
@@ -382,6 +393,7 @@ async function workerFlow(brief) {
   }
   if (sc.bash) {
     hangMs = sc.hangMs ?? 0
+    late = !!sc.late
     const ok = await permission('Bash', sc.bash)
     for (const next of sc.thenBash ?? []) await permission('Bash', next, undefined, false)
     transcript(`● Bash(${sc.bash})\n  ⎿  ${ok ? 'Done' : 'User rejected'}`)
@@ -515,6 +527,7 @@ function onKeys(data) {
     }
     if (state === 'dialog' && dialog) {
       if (ch === '\r') {
+        if (hangMs && late) lateReport()
         if (hangMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hangMs)
         hangMs = 0
         dialog.resolve(dialog.selected)

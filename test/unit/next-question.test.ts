@@ -422,6 +422,27 @@ test('a team rule answers again only once the question has been off the screen: 
   assert.deepEqual(typed, ['\r', '\r'], 'asked anew')
 })
 
+for (const [whose, payload] of [['the question that was answered', { tool_name: 'Bash', tool_input: { command: 'ls -la' } }], ['a subagent of the same console', { agent_id: 'sub', tool_name: 'Bash', tool_input: { command: 'git log' } }]] as const)
+  test(`a team rule goes by the screen alone: a late report of ${whose} and a title behind it do not let it press again`, async () => {
+    ruled()
+    await look()
+    assert.deepEqual(typed, ['\r'], 'the rule answered')
+    for (const ms of [200, 2500, 14_000]) {
+      mock.timers.setTime(Date.now() + ms)
+      ptys.hook('a', 'PermissionRequest', payload)
+      await draw('\x1b]0;a title that another program in this console sets\x07')
+      for (const ms of [100, 700, 1500, 1500]) await look(ms)
+      assert.deepEqual(typed, ['\r'], `reported ${ms} ms later`)
+    }
+    await appears('ls -la')
+    await draw(WORKING)
+    await look(700)
+    ptys.hook('a', 'PermissionRequest', {})
+    await draw(dialog('ls -la'))
+    await look()
+    assert.deepEqual(typed, ['\r', '\r'], 'asked anew')
+  })
+
 test('a console that gets a new size right after an answer, as when it is opened, is no slower: its next question is answered at once', async () => {
   ruled()
   // the CLI goes on before the new size, or while the console draws it
