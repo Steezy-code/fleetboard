@@ -54,6 +54,8 @@ useOnScreen.subscribe(({ keys }, was) => {
 // So the same key once more goes nowhere, but for a space behind text, and in a terminal no Enter does. Caught before all
 // others see it. And Escape that is held down closes one thing, whatever that was.
 window.addEventListener('keydown', (e) => {
+  // on their own they are no key yet
+  if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return
   if (!e.repeat) [last, pressed] = [e.altKey ? '' : e.key, performance.now()]
   const at = e.target as HTMLInputElement
   const terminal = !!at.closest?.('.console-body')
