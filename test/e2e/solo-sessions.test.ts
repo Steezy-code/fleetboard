@@ -255,7 +255,7 @@ async function toFinish(file: string) {
   await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Give each console its own git worktree"]')), { label: 'the spawn panel' })
   await app.click('[aria-label="Give each console its own git worktree"]')
   await app.click('.modal-foot .btn.primary', 'Start')
-  const { id, data: { cwd } } = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id) && n.data.soloBranch), { timeout: 30_000, label: 'a console in its own worktree' })
+  const { id, data: { cwd, soloBranch: branch } } = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id) && n.data.soloBranch), { timeout: 30_000, label: 'a console in its own worktree' })
   await app.waitFor(() => starts().find((s) => path.resolve(s.cwd).toLowerCase() === path.resolve(cwd).toLowerCase()), { timeout: 30_000, label: 'claude started in it' })
   fs.writeFileSync(path.join(cwd, `${file}.txt`), 'a line\n'.repeat(120))
   git(sb, cwd, 'add', `${file}.txt`)
@@ -263,7 +263,7 @@ async function toFinish(file: string) {
   fs.writeFileSync(path.join(cwd, file), `const key = '${'AKIA' + 'C3D4'.repeat(4)}'\n`)
   await app.click(`[data-node-id="${id}"] [title^="Finish its worktree"]`)
   await app.waitFor(async () => (await primary()) === 'Commit and merge' && (await app.texts('.it-note')).length, { label: 'the file that is not committed' })
-  return { id, cwd, was: git(sb, repo, 'rev-parse', 'HEAD') }
+  return { id, cwd, branch, was: git(sb, repo, 'rev-parse', 'HEAD') }
 }
 const primary = async () => (await app.texts('.modal-foot .btn.primary')).join().trim()
 const canMerge = async () => (await primary()) === 'Merge' && app.eval(() => !document.querySelector<HTMLButtonElement>('.modal-foot .btn.primary')!.disabled)
@@ -341,6 +341,42 @@ test('Finish closed while it reads says all the same that nothing is merged', as
   await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes(`Finish ${name}’s worktree: ${NEW('late.ts')}`)), { label: 'the toast' })
   await shot('finish-closed')
   assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+})
+
+test('a pull request waits the same way, and then pushes the commit that was shown', async () => {
+  const origin = path.join(sb.dir, 'origin.git')
+  git(sb, repo, 'init', '-q', '--bare', origin)
+  git(sb, repo, 'remote', 'add', 'origin', origin)
+  // in the place of GitHub's own, which no test may start: it keeps what it is asked, and answers as that does
+  const asked = path.join(sb.dir, 'gh.log')
+  const cli = path.join(sb.bin, 'node_modules', 'fake-gh', 'cli.cjs')
+  fs.mkdirSync(path.dirname(cli), { recursive: true })
+  fs.writeFileSync(cli, `require('node:fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(process.argv.slice(2)) + '\\n')\nconsole.log('https://github.invalid/demo/pull/1')\n`)
+  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'gh.cmd'), '@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\node_modules\\fake-gh\\cli.cjs" %*\r\n')
+  else fs.writeFileSync(path.join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 })
+  const pulls = () => (fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : []).filter(([what]) => what === 'pr')
+  const pushed = () => git(sb, origin, 'for-each-ref', '--format=%(refname) %(objectname)')
+
+  const { cwd, branch } = await toFinish('keys.ts')
+  const button = async () => (await app.texts('.modal-foot .btn:not(.primary)')).join().trim()
+  assert.equal(await button(), 'Commit and open draft PR')
+  await app.click('.modal-foot .btn', 'Commit and open draft PR')
+  await app.waitFor(async () => (await said()).length && (await button()) === 'Open draft PR' && (await canMerge()), { label: 'the panel, waiting' })
+  assert.deepEqual(await said(), ['Your files are committed, but nothing is pushed yet. New under “Worth a look”: keys.ts. Click Open draft PR to go on.'])
+  assert.deepEqual([pushed(), pulls()], ['', []], 'origin has no branch')
+  await shot('finish-waits-pr')
+
+  // the agent goes on, and that has not reached the panel yet
+  const shown = git(sb, cwd, 'rev-parse', 'HEAD')
+  await looks('held')
+  git(sb, cwd, 'commit', '-q', '--allow-empty', '-m', 'Not seen by anyone')
+  await app.click('.modal-foot .btn', 'Open draft PR')
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('The branch is pushed and has its pull request.')), { label: 'the pull request' })
+  await looks('answered')
+  assert.equal(pushed(), `refs/heads/${branch} ${shown}`, 'that commit, on its branch, and nothing else')
+  assert.deepEqual(pulls().map((a) => a.slice(0, 7)), [['pr', 'create', '--draft', '--base', git(sb, repo, 'branch', '--show-current'), '--head', branch]])
+  assert.ok(fs.existsSync(cwd), 'the worktree stays')
+  git(sb, repo, 'remote', 'remove', 'origin')
 })
 
 test('a team lead starts with the model and effort set for its role', async () => {
