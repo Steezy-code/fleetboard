@@ -345,7 +345,9 @@ export class App {
     const inspect = opts.mainInspector ? ['--inspect=0'] : []
     // FB_E2E_HEADLESS=1: no window on screen (Chromium's headless platform), for running without a virtual display
     const headless = process.env.FB_E2E_HEADLESS ? ['--ozone-platform=headless'] : []
-    const args = ['--no-sandbox', '--remote-debugging-port=0', ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
+    // no computer but this one, and no microphone but Chromium's made-up one
+    const alone = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.*', '--use-fake-device-for-media-stream']
+    const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
     let startedAt = 0
     const proc = await App.launchRetrying(() => (startedAt = Date.now(), spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })))
     let output = ''
@@ -465,8 +467,8 @@ export class App {
   async openProject(dir: string) {
     await this.eval((dir) => (window as any).__fleetboard.useApp.getState().openProject(dir), dir)
     await this.waitFor(() => this.eval((dir) => (window as any).__fleetboard.useApp.getState().project?.path === dir, dir), { label: 'project open' })
-    // nobody listens here, and the first reply that is spoken downloads the voice
-    await this.eval(() => (window as any).__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, speakReplies: false } })))
+    // nobody listens here, and the first reply that is spoken downloads the voice; Space alone would load the speech model
+    await this.eval(() => (window as any).__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, speakReplies: false, pushToTalkKey: 'AltSpace' } })))
     return this.eval(() => (window as any).__fleetboard.useApp.getState().project.id as string)
   }
 

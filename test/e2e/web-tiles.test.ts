@@ -32,14 +32,14 @@ before(async () => {
         // never passes for (or hides) "unavailable", which would mean the request got past the check
         results.geolocation = await new Promise((r) => navigator.geolocation.getCurrentPosition(() => r('granted'), (e) => r(e.code === 1 ? 'denied' : e.code === 3 ? 'timeout' : 'unavailable'), { timeout: 15000 }))
         results.camera = await navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'granted', (e) => e.name)
-        results.microphone = await navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'granted', (e) => e.name)
+        results.microphone = await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => (results.label = s.getTracks()[0].label, 'granted'), (e) => e.name)
         fetch('/report', { method: 'POST', body: JSON.stringify({ host: location.hostname, results }) })
       })()
     </script>`)
   })
   await new Promise<void>((r) => server.listen(0, '0.0.0.0', () => r()))
   const sb = makeSandbox()
-  app = await App.launch({ sandbox: sb, extraArgs: ['--use-fake-device-for-media-stream'] })
+  app = await App.launch({ sandbox: sb })
   await app.openProject(makeRepo(sb))
 })
 
@@ -50,7 +50,8 @@ after(async () => {
 
 test('a site in a web tile gets nothing; a dev server gets the microphone and no more', async () => {
   const port = (server.address() as any).port
-  for (const [i, host] of ['127.0.0.2', 'localhost'].entries()) {
+  // (the last stands for another computer: a name that Chromium takes for this one unless it is told not to)
+  for (const [i, host] of ['127.0.0.2', 'localhost', 'other.localhost'].entries()) {
     await app.eval(({ url, i }) => (window as any).__fleetboard.useApp.getState().addNode({ type: 'web', x: 100 + i * 700, y: 100, w: 640, h: 480, data: { url } }), { url: `http://${host}:${port}/`, i })
   }
   await app.waitFor(() => reports['127.0.0.2'] && reports.localhost, { timeout: 45_000, label: 'both pages reported' })
@@ -63,6 +64,10 @@ test('a site in a web tile gets nothing; a dev server gets the microphone and no
   assert.equal(reports.localhost.microphone, 'granted', 'a dev server may record audio')
   assert.equal(reports.localhost.camera, 'NotAllowedError', 'and never the camera, however local it is')
   assert.equal(reports.localhost.geolocation, 'denied')
+  // what keeps every app that the harness starts to itself
+  assert.match(reports.localhost.label!, /^Fake /)
+  await app.waitFor(() => app.eval(() => [...document.querySelectorAll<any>('webview')].find((w) => w.getAttribute('src')?.includes('other.localhost'))?.isLoading() === false), { label: 'the third tile gave up' })
+  assert.equal(reports['other.localhost'], undefined)
 })
 
 test('a tile URL that comes from the board file goes through the same allowlist', async () => {
