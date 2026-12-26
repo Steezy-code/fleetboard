@@ -51,6 +51,8 @@ export interface LaunchOptions {
   extraArgs?: string[]
   /** open the main process's inspector, for evalMain() */
   mainInspector?: boolean
+  /** the app asks this computer how long nobody has touched it; without this it always hears: just now */
+  realIdleTime?: boolean
 }
 
 export interface Sandbox {
@@ -348,7 +350,9 @@ export class App {
     // what the app loads comes from no computer but this one (git and gh, which it starts, are not held back by this),
     // and there is no microphone but Chromium's made-up one
     const alone = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.*', '--use-fake-device-for-media-stream']
-    const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
+    // at night, with nobody here for ten minutes, "While you were away" came up in front of what a test had asked for
+    const here = opts.realIdleTime ? [] : ['-r', path.join(ROOT, 'test/support/never-idle.cjs')]
+    const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...here, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
     let startedAt = 0
     const proc = await App.launchRetrying(() => (startedAt = Date.now(), spawn(ELECTRON, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })))
     let output = ''

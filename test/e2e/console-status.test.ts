@@ -14,8 +14,6 @@ before(async () => {
     scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
   })
   await app.openProject(repo)
-  // with nobody at this computer for ten minutes the first key here is somebody who comes back, and that card goes on top
-  await app.eval(() => { const { useAway } = (window as any).__fleetboard; useAway.subscribe((s: any) => s.summary && useAway.setState({ summary: null })) })
 })
 
 after(async () => {
