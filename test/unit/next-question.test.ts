@@ -211,6 +211,140 @@ test('the same question in the next turn is there at once: what its CLI reports 
   assert.deepEqual(typed, ['\r', '\r'])
 })
 
+const REFUSED = 'Maya has not reacted to the last answer yet, so nothing was sent. If it stays like that, open its console and answer there.'
+for (const [how, act] of Object.entries(HOW).filter(([how]) => how !== 'its own terminal'))
+  test(`a console that hangs after an answer: its question comes back, and a second answer by ${how} is not taken until it prints something, or 15 seconds are over`, async () => {
+    await look()
+    mock.timers.setTime(Date.now() + 700)
+    await act()
+    await settle()
+    assert.deepEqual(typed, ['\r'])
+    await look(2500)
+    assert.deepEqual([useApp.getState().statuses.a, card()], ['needs-you', 'ls -la'], 'a key that got lost shows')
+    for (const ms of [700, 11_000]) {
+      await look(ms)
+      useApp.setState({ toasts: [] })
+      const res = await act()
+      await settle()
+      assert.deepEqual(typed, ['\r'], 'it would answer what the console asks next')
+      if (how === 'the phone') assert.deepEqual(res, { ok: false, reason: 'silent' })
+      else assert.deepEqual(useApp.getState().toasts.map((t) => t.text), [REFUSED])
+      assert.equal(card(), 'ls -la')
+    }
+    // it goes on, with a question that nobody has seen yet
+    await draw(dialog('rm -rf build'))
+    await look(100)
+    assert.equal(card(), 'rm -rf build')
+    mock.timers.setTime(Date.now() + 700)
+    await act()
+    await settle()
+    assert.deepEqual(typed, ['\r', '\r'])
+    // and one that prints nothing for that long takes another answer
+    await look(14_000)
+    await act()
+    await settle()
+    assert.equal(typed.length, 2)
+    await look(1001)
+    await act()
+    await settle()
+    assert.equal(typed.length, 3)
+  })
+
+test('what is typed into the console itself goes in, whether it hangs or not', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  await look(2500)
+  ptys.write('a', '\r')
+  assert.deepEqual(typed, ['\r', '\r'])
+})
+
+test('a selection that moves under the arrow keys is no reaction to the Enter behind them', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  const answering = ptys.answer('a', { option: 'No' })
+  await new Promise((r) => setTimeout(r, 20))
+  await draw(dialog('ls -la', 2))
+  assert.deepEqual(await answering, { ok: true })
+  assert.deepEqual(typed, ['\x1b[B', '\x1b[B', '\r'])
+  await look(2500)
+  assert.deepEqual(await ptys.answer('a', { option: 'No' }), { ok: false, reason: 'silent' })
+})
+
+test('a message for a console that hangs after an answer waits, also between its questions when it goes on', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  await look(5000)
+  assert.equal(await ptys.say('a', '1'), false)
+  ptys.send('a', '1')
+  await draw('\x1b[2J\x1b[H')
+  await look(100)
+  assert.equal(ptys.screen('a')?.prompt, null, 'the first is gone and the second not drawn yet')
+  assert.equal(useApp.getState().statuses.a, 'working')
+  assert.equal(await ptys.say('a', '1'), false)
+  await new Promise((r) => setTimeout(r, 350))
+  assert.deepEqual(typed, ['\r'])
+  // (or it would wait for the next test's console)
+  ;(ptys as any).sessions.delete('a')
+  await new Promise((r) => setTimeout(r, 350))
+})
+
+test('a team rule does not press again in a console that hangs after its first answer: the card is there, and stays', async () => {
+  const member = { id: 'a', name: 'Maya', role: 'worker', leadId: 'lead', agentId: 'claude', projectId: 'p', cwd: home, status: 'working', createdAt: Date.now() }
+  useFleet.setState({ state: { projectId: 'p', projectPath: home, members: { a: member }, tasks: [], messages: [], asks: [], ready: null } } as never)
+  useTeamRules.setState({ rules: [{ leadId: 'lead', command: 'ls -la', fingerprint: 'f' }] } as never)
+  // (in the app the answer takes a moment)
+  ipc.handle('pty:answerByRule', async (_id, answer, command) => {
+    await new Promise((r) => setTimeout(r, 10))
+    return ptys.answer('a', answer, command)
+  })
+  await look()
+  assert.deepEqual(typed, ['\r'], 'the rule answered')
+  await look(2500)
+  assert.equal(card(), 'ls -la')
+  const cards: (string | null)[] = []
+  const stop = useInbox.subscribe(() => cards.push(card()))
+  for (let i = 0; i < 4; i++) await look(1500)
+  stop()
+  assert.deepEqual(typed, ['\r'])
+  assert.deepEqual([...new Set(cards)], ['ls -la'], 'no blinking each time it is read')
+})
+
+test('the same question again in the same turn, which a CLI reports before it draws it, is there at once and stays', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  // reported while the first is still drawn: that one does not come back for it
+  mock.timers.setTime(Date.now() + 50)
+  told = []
+  ptys.hook('a', 'PermissionRequest', {})
+  await look(10)
+  assert.deepEqual([told, frontItem()], [[], null])
+  await draw('\x1b[2J\x1b[H')
+  ptys.hook('a', 'PermissionRequest', {})
+  await draw(dialog('ls -la'))
+  for (const ms of [40, 100, 700, 700, 700]) {
+    await look(ms)
+    assert.deepEqual([useApp.getState().statuses.a, card()], ['needs-you', 'ls -la'])
+  }
+  assert.deepEqual(told, ['needs-you'])
+})
+
+test('the clock of the computer set back does not make an answer of a moment ago last', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  mock.timers.setTime(Date.now() - 3_600_000)
+  await look(0)
+  assert.equal(card(), 'ls -la')
+  assert.deepEqual(await ptys.answer('a', { option: 'Yes' }), { ok: true })
+})
+
 test('the reply to an answer comes after word of the next question: the console still asks', async () => {
   ipc.handle('pty:answer', async (_id, answer) => {
     const res = await ptys.answer('a', answer as never)

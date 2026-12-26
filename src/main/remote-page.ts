@@ -123,7 +123,7 @@ export const PAGE_JS = `'use strict'
     })
     return b
   }
-  var REASONS = { gone: 'Already answered on the computer.', changed: 'The question changed. Look again.', 'not-live': 'That console has stopped.' }
+  var REASONS = { gone: 'Already answered on the computer.', changed: 'The question changed. Look again.', 'not-live': 'That console has stopped.', silent: 'It has not reacted to the last answer yet, so nothing was sent. If it stays like that, answer in its console on the computer.' }
 
   function answer(consoleId, a) {
     return api('/api/answer', { consoleId: consoleId, answer: a }).then(function (r) {

@@ -11,7 +11,7 @@ before(async () => {
   repo = makeRepo(sb)
   app = await App.launch({
     sandbox: sb,
-    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }] }
+    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }, { match: 'tidy', bash: 'ls -la', thenBash: ['rm -rf dist'], hangMs: 6000 }] }
   })
   await app.openProject(repo)
   // with nobody at this computer for ten minutes the first key here is somebody who comes back, and that card goes on top
@@ -155,10 +155,10 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const given = () => app.fakeLog((e) => e.event === 'dialog-answer').length
 const front = (command: string) => app.waitFor(() => app.eval((command) => (window as any).__fleetboard.useInbox.getState().items[0]?.approval?.command === command && document.querySelector('.it-card')?.textContent?.includes(command), command), { label: `the card for ${command}` })
 /** A console with one question right behind the other: the first is up, and long enough for an answer. */
-async function twoQuestions() {
+async function twoQuestions(prompt = 'clean up') {
   const id = await spawnClaude()
   await app.waitStatus(id, 'idle')
-  await send(id, 'clean up')
+  await send(id, prompt)
   await front('ls -la')
   await wait(800)
   return id
@@ -214,6 +214,28 @@ test('a button that went down for one question, and an Enter that is held, do no
     assert.deepEqual([given() - before, await app.status(id)], [1, 'needs-you'], focus ?? 'the mouse')
     await answerBoth(id)
   }
+})
+
+test('a console that hangs after an answer: its question comes back, and nothing more is typed into it until it goes on', async () => {
+  const id = await twoQuestions('tidy up')
+  const before = given()
+  const keys = () => app.fakeLog((e) => e.event === 'keys' && e.data.includes('\r')).length
+  const enter = () => app.eval(() => void document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+  const pressed = keys()
+  await enter()
+  await app.waitFor(async () => (await app.status(id)) === 'working', { label: 'answered' })
+  await app.waitFor(async () => (await app.status(id)) === 'needs-you', { label: 'the question is back' })
+  await front('ls -la')
+  await wait(700)
+  await enter()
+  const says = await app.waitFor(async () => (await app.texts('.toast')).find((t) => /has not reacted/.test(t)), { label: 'why it was not sent' })
+  assert.match(says, /has not reacted to the last answer yet, so nothing was sent\. If it stays like that, open its console and answer there\./)
+  assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: false, reason: 'silent' })
+  // it goes on, and nothing that was pressed meanwhile is there for the next question
+  await front('rm -rf dist')
+  await wait(500)
+  assert.deepEqual([given() - before, keys() - pressed, await app.status(id)], [1, 1, 'needs-you'])
+  await answerBoth(id)
 })
 
 test('for a moment the buttons of a new question look as if they take nothing yet: they stay where they are, and keep the focus', async () => {

@@ -376,6 +376,8 @@ export const ACTIVE_WINDOW_MS = 3000
 export const QUIET_MS = 2000
 /** This long after an answer the console counts as going on with its turn, and the question as answered though it is still drawn. */
 export const ANSWERED_MS = 2000
+/** This long at most a console that has printed nothing since an answer takes no other one. */
+export const SILENT_MS = 15_000
 /** Chunks in the activity window that mean a hooked CLI started a turn by itself after stopping. */
 export const SUSTAINED_CHUNKS = 12
 /**
@@ -389,6 +391,9 @@ export const STARTING_MS = 4000
 /** Without any hook, a hooked CLI stops counting as starting after this long. */
 export const STARTING_MAX_MS = 15000
 
+/** (not where the computer's clock has been set back since) */
+const within = (now: number, at: number, ms: number) => now >= at && now - at < ms
+
 const asShown = (p: Prompt) => seenOf(approvalFor(p) ?? { title: p.question ?? '' })
 
 export class StatusTracker {
@@ -401,8 +406,11 @@ export class StatusTracker {
   private outputs: number[] = []
   private hook: { status: ConsoleStatus; at: number } | null = null
   private sawHook = false
-  /** the question last answered for the user (pty.ts answer), as its card had it, and when */
-  private given: { seen: string; at: number } | null = null
+  /**
+   * the question last answered for the user (pty.ts answer), as its card had it, and when; since when its CLI prints
+   * again, and whether it has said that it asks anew
+   */
+  private given: { seen: string; at: number; printed?: number; again?: true } | null = null
 
   constructor(
     readonly startedAt: number,
@@ -414,6 +422,7 @@ export class StatusTracker {
 
   output(now: number) {
     this.lastOutput = now
+    if (this.given) this.given.printed ??= now
     if (now - this.lastInput < ECHO_MS) return
     this.outputs.push(now)
     if (this.outputs.length > 64) this.outputs.splice(0, this.outputs.length - 64)
@@ -426,8 +435,8 @@ export class StatusTracker {
   hookEvent(event: string, payload: any, now: number) {
     this.sawHook = true
     if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'Stop') this.ready = true
-    // another turn: the same question in it is asked anew
-    if (event === 'UserPromptSubmit' || event === 'Stop') this.given = null
+    // another turn, or another question in this one: it can read the same as the last
+    if (this.given && (event === 'UserPromptSubmit' || event === 'Stop' || event === 'PermissionRequest')) this.given.again = true
     const s = hookStatus(event, payload)
     if (s) this.hook = { status: s, at: now }
   }
@@ -436,18 +445,25 @@ export class StatusTracker {
     this.given = { seen: asShown(prompt), at: now }
   }
 
-  /** Answered a moment ago, and its CLI has reported nothing since: the next question may be about to be drawn. */
+  /** Answered a moment ago, or on the move again only since then, and its CLI has reported nothing: the next question may be about to be drawn. */
   justAnswered(now: number): boolean {
-    return !!this.given && now - this.given.at < ANSWERED_MS && !(this.hook && this.hook.at > this.given.at)
+    return !!this.given && within(now, this.given.printed ?? this.given.at, ANSWERED_MS) && !(this.hook && this.hook.at > this.given.at)
+  }
+
+  /** Answered, and nothing printed since: it hangs, or the key got lost. Another answer could be for the question that comes next. */
+  silent(now: number): boolean {
+    return !!this.given && !this.given.printed && within(now, this.given.at, SILENT_MS)
   }
 
   /**
    * This question has just been answered and is only not drawn over yet.
    *
-   * ponytail: the same question asked again right away in one turn looks the same, and is noticed once ANSWERED_MS is over.
+   * ponytail: the same question asked again right away looks the same, and is noticed once ANSWERED_MS is over, if its
+   * CLI does not report it.
    */
   wasAnswered(prompt: Prompt, now: number): boolean {
-    return !!this.given && now - this.given.at < ANSWERED_MS && asShown(prompt) === this.given.seen
+    const g = this.given
+    return !!g && within(now, g.at, ANSWERED_MS) && !(g.again && g.printed) && asShown(prompt) === g.seen
   }
 
   /**

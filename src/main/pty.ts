@@ -803,6 +803,7 @@ export class PtyManager {
     const drawn = detectPrompt(s.screen.view())
     // answered a moment ago, on the phone perhaps: a second answer would be for the question that comes next
     const prompt = drawn && s.tracker.wasAnswered(drawn, Date.now()) ? null : drawn
+    if (prompt && s.tracker.silent(Date.now())) return { ok: false, reason: 'silent' }
     if (command !== undefined && commandOf(prompt) !== command) return { ok: false, reason: prompt ? 'changed' : 'gone' }
     if (answer.seen !== undefined) {
       // given on a card: the screen must still make that card, and the option must be one it offered
@@ -814,10 +815,11 @@ export class PtyManager {
     }
     const keys = answerKeys(prompt, answer, s.screen.appCursorKeys)
     if (!Array.isArray(keys)) return keys
-    s.tracker.answered(prompt!, Date.now())
     for (const [i, k] of keys.entries()) {
       if (i) await new Promise((r) => setTimeout(r, KEY_GAP_MS))
       if (!this.sessions.has(id)) return { ok: false, reason: 'not-live' }
+      // from the last key on: a selection that moves is no reaction to the Enter behind it
+      s.tracker.answered(prompt!, Date.now())
       this.write(id, k)
     }
     // said here and not by the window: another question right behind this one is a change of status then

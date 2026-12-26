@@ -254,6 +254,9 @@ function allowedWithoutAsking(toolName) {
   return opts.allowed.some((a) => a === toolName || toolName.startsWith(a))
 }
 
+/** it hangs for this long at the next answer: what is typed meanwhile is read when it goes on */
+let hangMs = 0
+
 async function permission(toolName, detail, title = toolName === 'Bash' ? 'Bash command' : 'Create file', hooked = true) {
   if (allowedWithoutAsking(toolName)) return true
   if (hooked) await hook('PermissionRequest', { tool_name: toolName, tool_input: { detail } })
@@ -399,6 +402,7 @@ async function soloFlow(prompt) {
   const rule = (scenario.solo ?? []).find((r) => new RegExp(r.match ?? '', 'is').test(prompt))
   await sleep(rule?.workMs ?? 600)
   if (rule?.bash) {
+    hangMs = rule.hangMs ?? 0
     const ok = await permission('Bash', rule.bash)
     // several calls at once: the next question is on the screen as soon as one is answered
     for (const next of rule.thenBash ?? []) await permission('Bash', next, undefined, false)
@@ -508,7 +512,11 @@ function onKeys(data) {
       process.exit(0)
     }
     if (state === 'dialog' && dialog) {
-      if (ch === '\r') dialog.resolve(dialog.selected)
+      if (ch === '\r') {
+        if (hangMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hangMs)
+        hangMs = 0
+        dialog.resolve(dialog.selected)
+      }
       else if (/[1-9]/.test(ch) && Number(ch) <= dialog.options.length) dialog.resolve(Number(ch) - 1)
       continue
     }

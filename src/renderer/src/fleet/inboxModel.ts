@@ -182,12 +182,18 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 /** Whether the answer landed; when it did not, the user is told. That the console goes on is for main to say, and what it asks next. */
 async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (!res.ok) useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (!res.ok)
+    useApp.getState().toast(
+      res.reason === 'not-live' ? 'That console has stopped'
+      : res.reason === 'silent' ? `${allConsoles().find((c) => c.id === consoleId)?.data.name ?? 'That console'} has not reacted to the last answer yet, so nothing was sent. If it stays like that, open its console and answer there.`
+      : 'That question changed; nothing was sent. Check the console.', 'warn')
   return res.ok
 }
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
 const byRule = new Set<string>()
+/** The command that a team rule could not answer there: its card stays while the rule tries again. */
+const leftByRule = new Map<string, string>()
 /** console + command already told that its definition files differ: said once, not on every refresh */
 const redefinedSaid = new Set<string>()
 
@@ -203,6 +209,7 @@ export async function answerByRule(id: string, ap: Approval | null) {
   try {
     const res = await request('pty:answerByRule', id, allow.answer, ap.command, name, rule.fingerprint).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
     if (!res.ok) {
+      leftByRule.set(id, ap.command)
       // the card shows as usual: the question changed, the console is gone, or its files define the command differently
       if (res.reason === 'redefined' && !redefinedSaid.has(`${id}\0${ap.command}`)) {
         redefinedSaid.add(`${id}\0${ap.command}`)
@@ -460,7 +467,7 @@ function build() {
   if (away && !dismissed.has(away.key)) items.push(away)
 
   // 1. permission prompts and other questions a console is stuck on
-  for (const id in app.statuses) if (app.statuses[id] !== 'needs-you') firstSeen.delete(`approval:${id}`)
+  for (const id in app.statuses) if (app.statuses[id] !== 'needs-you') (firstSeen.delete(`approval:${id}`), leftByRule.delete(id))
   for (const id of Object.keys(app.statuses).filter((id) => app.statuses[id] === 'needs-you' && app.live[id])) {
     const c = consoles[id]
     const ap = approvals[id]
@@ -468,7 +475,8 @@ function build() {
     const team = teamOf(fleet, id)
     const rules = rulesOf(team).map((r) => r.command)
     // a rule is answering it, or may be about to once its question has been read: no card to flash up
-    if (byRule.has(id) || (rules.length && !ap)) continue
+    const left = leftByRule.get(id)
+    if ((byRule.has(id) && !(left && left === ap?.approval?.command)) || (rules.length && !ap)) continue
     const actions: InboxAction[] = ap?.approval
       ? ap.approval.options.map((o, i) => ({ label: o.label, tone: o.tone === 'always' ? 'other' : o.tone, primary: i === 0 && o.tone === 'allow', run: () => answerPrompt(id, o.answer) }))
       : [{ label: 'Open console', primary: true, keeps: true, run: () => openConsole(id) }]
