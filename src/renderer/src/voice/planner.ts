@@ -806,7 +806,7 @@ function tell(line: string) {
 function unanswered() {
   tell(`Nothing was answered. ${
     useApp.getState().confirms.length ? 'Click a button in the open question first.'
-    : useVoice.getState().pending ? 'Say “confirm” or “cancel” for the plan, or click a button.'
+    : useVoice.getState().pending ? `Say “confirm” or “cancel” for the plan${covered() ? '' : ', or click a button'}.`
     : covered() ? 'Close the open panel first.'
     : `Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`}`)
 }

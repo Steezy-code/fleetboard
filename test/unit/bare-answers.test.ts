@@ -369,6 +369,9 @@ test('with a panel open no key and no word goes to the card that it covers: a "m
     assert.equal(await got(true, oracle, inbox, behind('finish', said('cancel'))), 'cancels plan')
   }
   assert.equal(await got(true, '', 'ready', behind('finish', said('merge'))), 'neither')
+  // (the plan's buttons are behind the panel as well)
+  assert.equal(await got(true, '', 'nothing', behind('finish', typed(''))), 'neither')
+  assert.deepEqual(toasts(), ['Nothing was answered. Say “confirm” or “cancel” for the plan.'])
   assert.equal(await got(true, 'routes', 'nothing', behind('finish', said('close it'))), 'neither')
   // no button of the panel's own is pressed by a word, and one that stands beside the cards is in nobody's way
   assert.equal(await got(false, '', 'nothing', behind('finish', said('merge'))), 'asks Oracle')
