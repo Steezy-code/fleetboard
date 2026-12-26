@@ -405,7 +405,8 @@ test('a pull request waits the same way, and then pushes the commit that was sho
   fs.writeFileSync(cli, `require('node:fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(process.argv.slice(2)) + '\\n')\nconsole.log('https://github.invalid/demo/pull/1')\n`)
   if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'gh.cmd'), '@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\node_modules\\fake-gh\\cli.cjs" %*\r\n')
   else fs.writeFileSync(path.join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 })
-  const pulls = () => (fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : []).filter(([what]) => what === 'pr')
+  // the app lists the open ones by itself, every minute
+  const pulls = () => (fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : []).filter(([what, how]) => what === 'pr' && how !== 'list')
   const pushed = () => git(sb, origin, 'for-each-ref', '--format=%(refname) %(objectname)')
 
   const { cwd, branch } = await toFinish('keys.ts')
