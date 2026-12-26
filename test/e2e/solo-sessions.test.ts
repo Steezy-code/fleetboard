@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { programFile } from '../../src/main/platform'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 const sb = makeSandbox()
@@ -390,7 +391,10 @@ test('Finish closed while it reads says all the same that nothing is merged', as
   assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
 })
 
-test('a pull request waits the same way, and then pushes the commit that was shown', async () => {
+test('a pull request waits the same way, and then pushes the commit that was shown', async (t) => {
+  // see pathWithoutAgents: the real one would be started, and asked for a pull request
+  const gh = programFile('gh', { PATH: await app.evalMain<string>('process.env.PATH') })
+  if (gh?.toLowerCase().endsWith('.exe')) return t.skip(`${gh} would be started`)
   const origin = path.join(sb.dir, 'origin.git')
   git(sb, repo, 'init', '-q', '--bare', origin)
   git(sb, repo, 'remote', 'add', 'origin', origin)

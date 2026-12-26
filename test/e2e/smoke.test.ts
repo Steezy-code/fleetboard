@@ -87,8 +87,8 @@ test('the app knows which Fleetboard it is, and says why it cannot ask GitHub fo
   const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../../package.json'), 'utf8'))
   assert.equal(out.current, pkg.version, "Fleetboard's own version, not Electron's")
   assert.equal(out.newer, null, 'no release is newer than the build under test')
-  // the sandbox has no gh that is signed in, nor the one of whoever is at this computer
-  assert.ok(out.error)
+  // the sandbox has its own gh, which is signed out, and never asks the one of whoever is at this computer
+  assert.equal(out.error, 'Sign in with `gh auth login` to check for a new version.')
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('settings'))
   // the check can take a moment, and the row says so while it does
   const shown = await app.waitFor(

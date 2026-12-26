@@ -72,7 +72,10 @@ test('a folder the tests need is not left out unseen because an agent is in it, 
   assert.throws(() => pathWithoutAgents(both), (e: Error) => e.message.includes(`git.exe is only in ${both},`) && e.message.includes('codex.cmd'))
   assert.equal(pathWithoutAgents([`"${both}"`, git, npm].join(';')), git)
   assert.equal(pathWithoutAgents([both, git, npm].join(';'), 'claude'), [git, npm].join(';'), 'the real claude, where a run asks for it')
-  assert.equal(pathWithoutAgents([folder('github', 'gh.exe'), git].join(';')), git, 'nor the gh of whoever is at this computer, which the app asks at its start')
+  assert.equal(pathWithoutAgents([folder('github', 'gh.exe'), git].join(';')), git, 'nor the gh of whoever is at this computer')
+  const shims = folder('shims', 'git.exe', 'gh.exe')
+  assert.equal(pathWithoutAgents([shims, npm].join(';')), shims, 'unless its folder has what the tests need: one that is signed out is in front of it')
+  assert.throws(() => pathWithoutAgents([folder('all', 'git.exe', 'gh.exe', 'codex.exe'), npm].join(';')), /codex\.exe is there too/)
 
   const mine = folder('mine', 'node.exe', 'codex.cmd')
   const other = folder('other', 'node.exe')
