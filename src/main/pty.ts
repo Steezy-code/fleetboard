@@ -660,15 +660,18 @@ export class PtyManager {
   /**
    * A message from the board (a command, the Orchestrator, a loop, a handoff). When the console is
    * asking a question, typing would answer it (Enter picks the highlighted option, often "Yes"), so the
-   * message is held until the question is answered and the console is ready.
+   * message is held until the question is answered and the console is ready. One that cannot be read (cut off
+   * by a small size, not drawn yet) takes a digit just as well: there it waits until that is over.
    */
   send(id: string, text: string, submit = true) {
     const s = this.sessions.get(id)
     if (!s) return
-    if (!detectPrompt(s.screen.view())) return this.paste(id, text, submit)
-    this.emit('pty:held', id)
-    if (submit) void this.deliver(id, text)
-    else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, false) })
+    if (!this.asking(s)) return this.paste(id, text, submit)
+    const drawn = !!detectPrompt(s.screen.view())
+    // (right after an answer there may be none, and nothing for the user to answer)
+    if (drawn || s.tracker.status === 'needs-you') this.emit('pty:held', id)
+    if (drawn && submit) void this.deliver(id, text)
+    else void this.whenNoQuestion(id).then((ok) => { if (ok) return this.paste(id, text, submit) })
   }
 
   /**
