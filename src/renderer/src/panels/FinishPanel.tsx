@@ -38,6 +38,9 @@ export const waits = (seen: SoloPreview, now: SoloPreview, how: 'merge' | 'pr') 
 /** Why there can be no pull request, if so. A merge goes on all the same, but only where there is a branch to merge into. */
 export const noPull = (p: SoloPreview) => (p.unread && p.into ? `You can merge this, but not open a pull request. ${p.unread}` : p.unread ?? '')
 
+/** Why nothing can go into the user's checkout as it is, in place of its branch, or ''. */
+export const noInto = (p: SoloPreview) => (!p.into ? 'no branch: your checkout has a detached HEAD' : p.onto ? '' : `${p.into}, which has no commit yet`)
+
 /** Which of the files in this diff that is, counted from 0. -1 for one it does not show: a long diff is cut. */
 export const headerOf = (diff: string, file: string) => patchFiles(diff).findIndex((f) => [f.path, f.from ?? f.path].some((p) => norm(p) === file))
 
@@ -191,11 +194,11 @@ export default function FinishPanel({ id }: { id?: string }) {
 
   const nothing = !!seen && !!status.status && !seen.commits.length && !files.length
   // not before the status is in: until then uncommitted files are not known, and would be left behind
-  const blocked = busy || !seen || stale || !status.status || nothing || !seen.into
+  const blocked = busy || !seen || stale || !status.status || nothing || !!noInto(seen)
   return (
     <Modal
       title={`Finish ${name}’s worktree`}
-      sub={seen ? `${seen.branch} into ${seen.into || 'no branch: your checkout has a detached HEAD'}` : 'Reading the branch…'}
+      sub={seen ? `${seen.branch} into ${noInto(seen) || seen.into}` : 'Reading the branch…'}
       icon={<GitMerge size={17} />}
       width="min(1000px, 94vw)"
       height="84vh"

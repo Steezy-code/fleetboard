@@ -908,7 +908,10 @@ export async function intoBranch(projectPath: string, shown?: string, onto?: str
   const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).out
   if (!into) throw new Error('Your checkout is not on a branch (detached HEAD). Check out the branch this is for first.')
   if (shown !== undefined && into !== shown) throw new Error(`Your checkout is on ${into} now, not ${shown}. Look again, then retry.`)
-  if (onto !== undefined && (await git(projectPath, ['rev-parse', 'HEAD'])).out !== onto) throw new Error('Your checkout has moved to another commit since you looked. Look again, then retry.')
+  if (onto === undefined) return into
+  const at = await git(projectPath, ['rev-parse', 'HEAD'])
+  if (!at.ok) throw new Error(`Your checkout is on ${into}, which has no commit yet. Check out the branch this is for first.`)
+  if (at.out !== onto) throw new Error('Your checkout has moved to another commit since you looked. Look again, then retry.')
   return into
 }
 

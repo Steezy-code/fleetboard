@@ -145,7 +145,8 @@ async function seen(dir: string, branch: string, head: string) {
 export async function previewSolo(projectPath: string, projectId: string, cwd: string): Promise<SoloPreview> {
   const { dir, branch } = await soloOf(projectId, cwd)
   const [head = '', ...parents] = (await git(dir, ['log', '-1', '--format=%H %P', `refs/heads/${branch}`])).stdout.trim().split(' ')
-  const mine = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
+  const at = await git(projectPath, ['rev-parse', 'HEAD'])
+  const mine = at.stdout.trim()
   const brings = comesIn(projectPath, mine, head)
   /** what is worth a look in the diff below. Where the two have no commit in common, there is nothing to merge */
   const look = async () => {
@@ -163,7 +164,7 @@ export async function previewSolo(projectPath: string, projectId: string, cwd: s
     // asked in the worktree, where it would be pushed from: a worktree can have settings of its own
     beforePush(dir, mine, head).catch((e: Error) => ({ to: [], own: 0, unread: e.message }))
   ])
-  return { branch, head, parents, into: into.stdout.trim(), onto: mine, commits: log.stdout.split('\n').filter(Boolean), diff, ...found, ...push }
+  return { branch, head, parents, into: into.stdout.trim(), onto: at.ok ? mine : '', commits: log.stdout.split('\n').filter(Boolean), diff, ...found, ...push }
 }
 
 /** Merge the worktree's branch into whatever branch the user's checkout is on. The same refusals as a team's merge (fleet.ts mergeReady). `board`: the project's folder as the board names it. */

@@ -2,7 +2,7 @@
 import '../support/renderer-env'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { headerOf, movedOn, noPull, waits } from '@/panels/FinishPanel'
+import { headerOf, movedOn, noInto, noPull, waits } from '@/panels/FinishPanel'
 import { goesAlong } from '@/orchestration/fleet'
 
 const seen = { branch: 'solo/x', head: 'one', parents: ['zero'], into: 'main', onto: 'mine', commits: ['a'], diff: '', risks: [], risksUnread: [], to: [], own: 0 }
@@ -36,6 +36,12 @@ test('what stops a pull request is not said to leave the merge open where there 
   assert.equal(noPull(seen), '')
   assert.equal(noPull({ ...seen, unread: 'No.' }), 'You can merge this, but not open a pull request. No.')
   assert.equal(noPull({ ...seen, unread: 'No.', into: '' }), 'No.')
+})
+
+test('where your checkout is at no branch, or at one without a commit, nothing can go into it, and that is said', () => {
+  assert.equal(noInto(seen), '')
+  assert.equal(noInto({ ...seen, into: '' }), 'no branch: your checkout has a detached HEAD')
+  assert.equal(noInto({ ...seen, onto: '' }), 'main, which has no commit yet')
 })
 
 test('a row finds its file among those shown, by either name of one that moved', () => {

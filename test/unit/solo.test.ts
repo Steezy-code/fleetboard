@@ -323,6 +323,23 @@ test('it goes into the branch that was shown, or nowhere', async () => {
   await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'other', mine()), /on main now, not other/)
 })
 
+test('nothing is merged or pushed for a branch of yours that has no commit yet', async () => {
+  const w = await make()
+  g(repo, 'checkout', '-q', '--orphan', 'fresh')
+  try {
+    const p = await previewSolo(repo, 'proj', w.cwd)
+    assert.deepEqual([p.into, p.onto], ['fresh', ''])
+    const none = /^Error: Your checkout is on fresh, which has no commit yet\. Check out the branch this is for first\.$/
+    // git says HEAD where it finds no commit there
+    for (const onto of [p.onto, 'HEAD']) {
+      await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, p.head, p.into, onto), none)
+      await assert.rejects(prSolo(repo, 'proj', w.cwd, w.branch, p.head, p.into, onto, 'title', '', () => {}), none)
+    }
+  } finally {
+    g(repo, 'checkout', '-q', '-f', 'main')
+  }
+})
+
 test('and onto the commit that it was shown against: work of yours that is not committed is none, and who does not say which is refused', async () => {
   const { validateIpc } = await import('../../src/shared/ipc')
   const w = await make()
