@@ -1,5 +1,5 @@
 import { useEffect, useId } from 'react'
-import { SETTLE_MS } from '../lib/onScreen'
+import { SETTLE_MS, shows, useOnScreen } from '../lib/onScreen'
 import { AnswerButton } from './AnswerButton'
 import { useDialog } from './useDialog'
 import { useApp } from '../state/store'
@@ -34,28 +34,42 @@ export function Overlays() {
   )
 }
 
-/** When the last one was answered. What is behind it takes nothing in its first moment, also when that is another one: a double click is for the first. */
-let answered = -Infinity
-/** When the key that is down went down. */
+/**
+ * When the last one was answered or a panel closed, or the app gave a terminal the keyboard (typeInto). What has the keys
+ * from then on takes nothing in its first moment, also when that is another question: a double click is for the first.
+ */
+const handedOn = () => useOnScreen.getState().keys
+useApp.subscribe(({ confirms, panel }, { confirms: [was], panel: open }) => {
+  if ((was && confirms[0] !== was) || (open && !panel)) shows('keys', {})
+})
+/** When the key that is down went down, whether that is Space (not for push-to-talk), and whether it was Space that handed them on. */
 let pressed = -Infinity
-useApp.subscribe(({ confirms }, { confirms: [was] }) => {
-  if (was && confirms[0] !== was) answered = performance.now()
+let space = false
+let bySpace = false
+useOnScreen.subscribe(({ keys }, was) => {
+  if (keys !== was.keys) bySpace = space
 })
 // Nobody knows what has the focus then: a card of the Inbox's, or a terminal, where Enter says yes to the agent's question.
-// Caught before all others see it. And Escape that is held down closes one thing, whatever that was.
+// Caught before all others see it. A space behind another key is one that is typed. And Escape that is held down closes one
+// thing, whatever that was.
 window.addEventListener('keydown', (e) => {
-  if (!e.repeat) pressed = performance.now()
-  if (!['Enter', ' ', 'Escape'].includes(e.key) || (pressed - answered > SETTLE_MS && !(e.repeat && e.key === 'Escape'))) return
+  if (!e.repeat) [pressed, space] = [performance.now(), e.key === ' ' && !e.altKey]
+  if (!['Enter', 'Escape'].includes(e.key) && !(space && bySpace)) return
+  if (pressed - handedOn() > SETTLE_MS && !(e.repeat && e.key === 'Escape')) return
   e.preventDefault()
   e.stopImmediatePropagation()
 }, true)
-// (beside it a double click would close the panel that it lay over)
 window.addEventListener('pointerdown', (e) => {
-  if (performance.now() - answered <= SETTLE_MS && (e.target as Element).matches('.scrim')) e.stopImmediatePropagation()
+  space = false
+  const at = e.target as Element
+  // whoever clicks into a terminal means it
+  if (at.closest('.console-body')) useOnScreen.setState({ keys: -Infinity })
+  // (beside a question a double click would close the panel that it lay over)
+  else if (performance.now() - handedOn() <= SETTLE_MS && at.matches('.scrim')) e.stopImmediatePropagation()
 }, true)
 
 function Confirmation({ c }: { c: ReturnType<typeof useApp.getState>['confirms'][number] }) {
-  const since = answered
+  const since = handedOn()
   const dismiss = () => c.resolve(false)
   const ref = useDialog(dismiss)
   // on Cancel, also for the next one, which has the same frame

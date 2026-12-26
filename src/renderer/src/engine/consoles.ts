@@ -3,6 +3,7 @@ import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult }
 import { agentById } from '@shared/agents'
 import { newLimit } from '@shared/limit'
 import { request, on } from '../lib/api'
+import { shows } from '../lib/onScreen'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { setActivity } from './activity'
@@ -267,8 +268,11 @@ export function showConsole(id: string) {
 /** Put the keyboard in a console's terminal, once it is there (it may be off screen, or just made). */
 export function typeInto(id: string, tries = 10) {
   const el = document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"] .xterm-helper-textarea`)
-  if (el) el.focus({ preventScroll: true })
-  else if (tries) setTimeout(() => typeInto(id, tries - 1), 100)
+  if (el) {
+    // (a second Enter of what brought it here would say yes to what it asks)
+    shows('keys', {})
+    el.focus({ preventScroll: true })
+  } else if (tries) setTimeout(() => typeInto(id, tries - 1), 100)
 }
 
 /** Files dropped on a console: their paths are typed in it, as a terminal does. */

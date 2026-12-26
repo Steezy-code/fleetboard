@@ -183,6 +183,8 @@ test('the quick switcher opens over a terminal, and goes to a file, a session an
   await app.waitFor(() => app.eval((b) => !!document.querySelector(b), box), { label: 'the switcher again' })
   await app.waitFor(() => app.eval((b) => document.activeElement === document.querySelector(b), box), { label: 'typing goes into it, also where it took the place of a panel' })
   await fill(box, fork.data.name)
+  // (sooner it could be the second half of the Enter that opened the file)
+  await sleep(700)
   await press('Enter')
   await app.waitFor(async () => (await state('s.panel')) === null, { label: 'the panel closed' })
   await app.waitFor(() => app.eval((id) => !!document.activeElement?.closest(`[data-node-id="${id}"]`), fork.id), { label: 'the keys in the console' })

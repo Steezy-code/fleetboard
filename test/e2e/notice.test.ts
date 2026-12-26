@@ -168,6 +168,26 @@ test('a picked route types its own words into that console while it is still at 
   assert.deepEqual(app.rendererErrors, [])
 })
 
+test('"Show it" pressed more than once puts the keyboard into that terminal, and says nothing there', { timeout: 120_000 }, async () => {
+  const finn = await stuck('Finn')
+  assert.match(await up('the notice'), /Finn has printed/)
+  await app.eval((sel) => document.querySelector<HTMLElement>(sel)!.focus(), BAR)
+  await new Promise((r) => setTimeout(r, 700))
+  await app.eval(() => [...document.querySelectorAll<HTMLElement>('.notice-card .helm-opt-main')].find((b) => b.textContent!.includes('Show it'))!.focus())
+  const before = typed()
+  // (with its text, without which Enter presses no button)
+  const enter = async () => {
+    for (const type of ['keyDown', 'keyUp']) await (app as any).cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }) })
+  }
+  for (let i = 0; i < 4; i++) await enter().then(() => new Promise((r) => setTimeout(r, 80)))
+  await app.waitFor(() => inTerminal(finn), { label: 'the keyboard in its terminal' })
+  assert.equal(typed(), before)
+  await new Promise((r) => setTimeout(r, 700))
+  await enter()
+  await app.waitFor(() => typed() === `${before}\r`, { label: 'the Enter that is for the agent' })
+  assert.deepEqual(app.rendererErrors, [])
+})
+
 test('"Summarise what it tried" brings Oracle’s card, and only a click on its button sends the step, once', { timeout: 120_000 }, async () => {
   const cleo = await stuck('Cleo')
   assert.match(await up('the notice'), /Cleo has printed/)
@@ -274,13 +294,13 @@ test('a summary without a button is in the way of no key', { timeout: 120_000 },
   assert.deepEqual(app.rendererErrors, [])
 })
 
-test('the digest counts each notice once: Maya’s, which made way and came back three times, Bo’s, Cleo’s and Eva’s', async () => {
+test('the digest counts each notice once: Maya’s, which made way and came back three times, Bo’s, Finn’s, Cleo’s and Eva’s', async () => {
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
   const button = '.drawer [title="Write today’s digest"]'
   await app.waitFor(() => app.eval((sel) => !!document.querySelector(sel), button), { label: 'the button in the Night log' })
   await app.click(button)
   const digest = await app.waitFor(async () => (await app.texts('.docnode .doc-md'))[0], { label: 'the digest on the board' })
-  assert.match(digest, /Oracle pointed something out 4 times\./)
+  assert.match(digest, /Oracle pointed something out 5 times\./)
   assert.deepEqual(app.rendererErrors, [])
 })
 
