@@ -447,6 +447,7 @@ Each of these is marked in the code with a comment that begins with `ponytail:` 
 | `src/renderer/src/nodes/PlanNode.tsx` | Up to 30 days of the Night log are read in one go, at most once a minute. | It is felt: keep the teams' records in a file of their own |
 | `src/shared/types.ts` | Two projects whose paths share their first 200 characters count as one in the Night log. | - |
 | `src/main/usage.ts` | Of a message more than 35 days old only the day is known. | - |
+| `src/main/usage.ts`, logs that are away | Which log counts a shared history is kept in memory while a folder cannot be read. Where the cache is saved and the app started again before it is back, a fork can count its original's. | - |
 | `src/main/sweep.ts` | A network folder that never answers holds up the morning sweep. | It happens: read in a process of its own |
 
 ### Planning, the empty board and tests

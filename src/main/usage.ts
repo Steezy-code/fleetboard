@@ -122,7 +122,14 @@ const zoneNow = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const ZONE = zoneNow()
 
 let cache = new Map<string, FileEntry>()
-/** the logs of a cache file that was thrown away, in its order; nothing else of that file is used */
+/**
+ * The places of logs that are not in the cache, or were not for a while: those of a cache file that was thrown away
+ * (nothing else of it is used), and those that a scan did not find, as where a folder could not be listed or its drive was
+ * away. All come back at once, in folder order, and a fork would have its original's history from then on.
+ *
+ * ponytail: not in the cache file. If one is written while such a folder is away, and the app is started again after that,
+ * the places are lost.
+ */
 let order: string[] = []
 let cacheLoaded = false
 let cacheDirty = false
@@ -573,9 +580,9 @@ async function scan(force = false) {
       for (const f of out) files.push({ agent: r.agent, file: f })
     }
     const live = new Set(files.map((f) => f.file))
-    // eslint-disable-next-line unicorn/no-useless-spread -- a copy, because the loop deletes as it goes
-    for (const k of [...cache.keys()]) if (!live.has(k)) (cache.delete(k), touched())
-    order = order.filter((k) => live.has(k))
+    const before = [...cache.keys()]
+    if (before.some((k) => !live.has(k))) order = [...new Set([...order, ...before])]
+    for (const k of before) if (!live.has(k)) (cache.delete(k), touched())
 
     const todo: { agent: UsageAgent; file: string; mtime: number; size: number }[] = []
     for (const f of files) {
@@ -610,7 +617,7 @@ async function scan(force = false) {
     }
     if (todo.length) {
       if (order.length) {
-        // the logs of the old file first, then the others as they were found
+        // those that have a place first, then the others as they were found
         const found = cache
         cache = new Map([...order, ...found.keys()].flatMap((k) => (found.has(k) ? [[k, found.get(k)!]] : [])))
         generation++

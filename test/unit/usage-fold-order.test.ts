@@ -47,7 +47,12 @@ let starts = 0
 const start = async () => {
   const mod: typeof import('../../src/main/usage') = await import(`../../src/main/usage.ts?order=${++starts}`)
   const on: Record<string, (e: unknown, ...a: any[]) => any> = {}
+  // but for its scan a moment later: the apps of earlier tests are still there, and one whose clock was turned
+  // would save its own cache over that of the test that runs by then
+  const later = globalThis.setTimeout
+  globalThis.setTimeout = (() => {}) as never
   mod.register({ ipc: { handle: (name: string, f: any) => (on[name] = f) }, emit: () => {} } as any)
+  globalThis.setTimeout = later
   return {
     claude: async (force = false) => (await on['usage:tokens']!(null, { force })).agents.claude,
     limits: () => on['usage:limits']!(null, 'claude'),
@@ -288,6 +293,23 @@ test('nor when the original cannot be read at first', async () => {
   }
   ahead = 60_000
   await historyIsTheOriginals(app)
+})
+
+test('nor when the folder with both cannot be listed for a moment, as on a drive that was away', async () => {
+  const { original, fork } = await forked()
+  const app = await start()
+  await historyIsTheOriginals(app)
+  const { readdir } = fs.promises
+  ahead = 60_000
+  try {
+    fs.promises.readdir = (async () => Promise.reject(new Error('away'))) as never
+    assert.equal((await app.claude()).files, 0)
+  } finally {
+    fs.promises.readdir = readdir
+  }
+  ahead = 120_000
+  await historyIsTheOriginals(app)
+  assert.deepEqual(Object.keys(readCache().files), [original, fork])
 })
 
 test('an old cache file of any shape is survived, and nothing in it is shown', async () => {
