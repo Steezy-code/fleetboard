@@ -6,7 +6,7 @@ import { AGENTS, AGENT_ALIASES } from '@shared/agents'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { pauseNotes, type PauseResult } from '@shared/stop'
 import { activeWs, useApp } from '../state/store'
-import { agentLabel, isLive, killConsoles, leftOut, nameKey, nextName, pauseConsoles, resumeAll, runsCommands, sendToConsole, showConsole, spawnConsoles } from '../engine/consoles'
+import { agentLabel, isLive, killConsoles, leftOut, nameKey, nextName, pauseConsoles, resumeAll, runsCommands, sendToConsole, showSoon, spawnConsoles } from '../engine/consoles'
 import { panicStop } from '../engine/panic'
 import { handoff } from '../engine/handoff'
 import { memberOf } from '../engine/fleet'
@@ -920,7 +920,7 @@ export async function runAction(a: Action, made?: Made): Promise<ActionResult> {
       }
       const c = consoles().find((x) => x.id === at[0])
       if (!c) return { ok: false, line: `Couldn't find ${a.target}.` }
-      showConsole(c.id, false)
+      showSoon(c.id)
       return { ok: true, line: `Showing ${c.data.name}` }
     }
     case 'zoom':

@@ -3,7 +3,7 @@ import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult }
 import { agentById } from '@shared/agents'
 import { newLimit } from '@shared/limit'
 import { request, on } from '../lib/api'
-import { shows } from '../lib/onScreen'
+import { covers, shows } from '../lib/onScreen'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { toggleCollapsed } from '../board/fold'
@@ -257,6 +257,7 @@ export function sendToConsole(id: string, text: string, submit = true) {
 
 /** Go to a console, on whichever workspace it is. Without `keys` they stay in the bar, but whoever is in a terminal goes along. */
 export function showConsole(id: string, keys = true) {
+  clearTimeout(going)
   const app = useApp.getState()
   const ws = app.project?.workspaces.find((w) => w.nodes.some((n) => n.id === id))
   if (!ws) return
@@ -276,6 +277,26 @@ export function showConsole(id: string, keys = true) {
   }, 60)
 }
 
+/** When a key last went down in a terminal. */
+let typed = -Infinity
+window.addEventListener('keydown', (e) => {
+  if ((e.target as Element).closest?.('.console-body')) typed = performance.now()
+}, true)
+let going: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Go to a console because a plan or somebody's voice says so: whoever types in a terminal ends the sentence first, as the
+ * rest of it would answer what this one asks. Not any more once the user has gone to something else, or after 5 seconds.
+ * ponytail: the plan's next steps do not wait, so one that starts a console starts it in the workspace that is still open
+ */
+export function showSoon(id: string, selection = useApp.getState().selection, asked = performance.now()) {
+  clearTimeout(going)
+  const now = performance.now()
+  if (useApp.getState().selection !== selection || now - asked > 5000) return
+  if (now - typed < 1000) going = setTimeout(() => showSoon(id, selection, asked), 100)
+  else showConsole(id, false)
+}
+
 let waiting: ReturnType<typeof setTimeout> | undefined
 // whoever clicks has the keys where they want them
 window.addEventListener('pointerdown', () => clearTimeout(waiting), true)
@@ -289,7 +310,7 @@ function typeInto(id: string, tries = 10) {
   if (at?.closest('.console-body') && !at.closest(tile)) at.blur()
   const { panel, confirms } = useApp.getState()
   // what opened meanwhile has them
-  if (panel || confirms.length) return goneTo(() => typeInto(id))
+  if (covers(panel?.name) || confirms.length) return goneTo(() => typeInto(id))
   const el = document.querySelector<HTMLElement>(`${tile} .xterm-helper-textarea`)
   if (el?.checkVisibility({ visibilityProperty: true })) {
     // (a second Enter of what brought it here would say yes to what it asks)

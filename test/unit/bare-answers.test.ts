@@ -38,7 +38,12 @@ const ORACLE: Record<string, object> = {
 }
 const node = { id: 'a', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Maya', agentId: 'claude' } }
 
+/** what was typed for the last one is a while ago */
+let later = 0
+performance.now = () => Date.now() + later
+
 async function put(plan: boolean, oracle: string, inbox: string) {
+  later += 1000
   // (what the last one did to the Inbox is read again on a timer)
   if (log.length) await new Promise((r) => setTimeout(r, 1))
   log.length = ipc.calls.length = ipc.sent.length = 0

@@ -6,7 +6,7 @@ import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
 import { frontItem, openItem, runAction as runInboxAction, sayAnswered } from '../fleet/inboxModel'
-import { settled } from '../lib/onScreen'
+import { SETTLE_MS, settled } from '../lib/onScreen'
 import { forOracle, held, onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
@@ -67,9 +67,14 @@ export function digit(n: number): boolean {
   return true
 }
 
+/** When Enter last sent words. */
+let sentAt = -Infinity
+
 /** Enter in the bar, with what is typed there. */
 export function enter(t: string) {
   if (!t) {
+    // the same Enter once more is for the words, not for a card
+    if (performance.now() - sentAt <= SETTLE_MS) return
     // Oracle's first suggestion, else the Inbox's highlighted answer
     if (held() || !settled()) return
     if (primaryIndex() != null) return void runHelmOption()
@@ -78,6 +83,7 @@ export function enter(t: string) {
     if (item && p >= 0) void runInboxAction(item, p)
     return
   }
+  sentAt = performance.now()
   const { card } = useHelm.getState()
   const oracles = forOracle(t)
   // a question or finished work in front: the words go to that agent
