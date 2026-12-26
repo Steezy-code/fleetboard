@@ -83,9 +83,11 @@ export const PAGE_JS = `'use strict'
   var shown = ''
   var changedAt = 0
   var downAt = 0
-  document.addEventListener('pointerdown', function () { downAt = Date.now() }, true)
+  // all that the page was last drawn from: the same again is not drawn, which would take the focus away
+  var drawn = ''
+  document.addEventListener('pointerdown', function () { downAt = performance.now() }, true)
   function tooSoon(e) {
-    return (e.detail && downAt ? downAt : Date.now()) - changedAt < 600
+    return (e.detail && downAt ? downAt : performance.now()) - changedAt < 600
   }
 
   function el(tag, cls, text) {
@@ -117,6 +119,7 @@ export const PAGE_JS = `'use strict'
       if (busy) return
       if (answers && tooSoon(e)) return toast('This had only just come up, so nothing was sent. Look at it, then tap again.', true)
       busy = true
+      drawn = ''
       var all = main.querySelectorAll('button')
       for (var i = 0; i < all.length; i++) all[i].disabled = true
       Promise.resolve(onClick()).catch(function (e) { toast(String(e), true) }).then(function () { busy = false; refresh() })
@@ -155,8 +158,11 @@ export const PAGE_JS = `'use strict'
   })
 
   function render(s) {
+    var all = JSON.stringify(s)
+    if (all === drawn) return
+    drawn = all
     var now = JSON.stringify([s.ready, s.asks, s.approvals])
-    if (now !== shown) changedAt = Date.now()
+    if (now !== shown) changedAt = performance.now()
     shown = now
     document.getElementById('project').textContent = s.project ? s.project.name : 'Fleetboard'
     var n = s.approvals.length + s.asks.length + (s.ready ? 1 : 0)
@@ -256,7 +262,7 @@ export const PAGE_JS = `'use strict'
   }
 
   function only(text) {
-    shown = ''
+    shown = drawn = ''
     main.textContent = ''
     main.appendChild(el('p', 'empty', text))
   }

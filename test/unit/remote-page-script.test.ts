@@ -36,6 +36,7 @@ test('Pause all on the phone is one tap: it asks nothing, and is offered only wh
         getElementById: (id: string) => byId.get(id) ?? byId.set(id, element(id)).get(id)
       },
       confirm: () => assert.fail('it asked'),
+      performance,
       setTimeout: () => 0,
       clearTimeout() {},
       fetch: async (path: string, o: any) => {
@@ -104,6 +105,7 @@ async function pageFor(ready: Record<string, unknown>): Promise<El> {
     sessionStorage: { setItem() {}, getItem: () => '' },
     document: { hidden: false, getElementById: (id: string) => (byId[id] ??= new El()), createElement: () => new El(), createTextNode: text, addEventListener() {} },
     fetch: async () => ({ status: 200, json: async () => state }),
+    performance,
     setTimeout: () => 0,
     clearTimeout() {}
   })
@@ -121,7 +123,7 @@ async function phone(state: Record<string, any>) {
   let up = true
   const drawn = () => new Promise((r) => setTimeout(r, 5))
   new Script(PAGE_JS).runInNewContext({
-    Date: { now: () => now },
+    performance: { now: () => now },
     location: { hash: '#t', pathname: '/' },
     history: { replaceState() {} },
     sessionStorage: { setItem() {}, getItem: () => '' },
@@ -145,6 +147,7 @@ async function phone(state: Record<string, any>) {
   const button = (label: string) => byId.main!.all('btn').find((b) => b.textContent === label)
   const page = {
     posts,
+    button,
     wait: (ms: number) => void (now += ms),
     /** what the computer says now, and whether it can be reached */
     async redraw(is: Record<string, any> = state, reached = true) {
@@ -214,6 +217,30 @@ test('a card that is back after the phone could not reach the computer is new ag
   assert.deepEqual(await page.up('Allow once', { detail: 0 }), [])
   page.wait(700)
   assert.equal((await page.up('Allow once', { detail: 0 })).length, 1)
+})
+
+test('the phone page is drawn again only where something has changed, or a button was tapped', async () => {
+  const state = { ...base, approvals: [asking('ls')] }
+  const page = await phone(state)
+  const was = page.button('Allow once')
+  await page.redraw(structuredClone(state))
+  assert.equal(page.button('Allow once'), was, 'the focus and what is unfolded stay')
+  // tapped buttons are switched off until the page is drawn again
+  page.wait(700)
+  await page.tap('Allow once')
+  assert.notEqual(page.button('Allow once'), was)
+  const then = page.button('Allow once')
+  await page.redraw({ ...state, consoles: [{ id: 'a', name: 'Maya', status: 'working' }] })
+  assert.notEqual(page.button('Allow once'), then)
+  // and what was there before the phone lost the computer is there again after it
+  await page.redraw(state, false)
+  assert.equal(page.button('Allow once'), undefined)
+  await page.redraw(state)
+  assert.ok(page.button('Allow once'))
+})
+
+test('an answer that main did not take because the console hangs is not said to have been given', () => {
+  assert.match(PAGE_JS, /silent: 'It has not reacted to the last answer yet, so nothing was sent\. If it stays like that, answer in its console on the computer\.'/)
 })
 
 test('Pause all on the phone waits for nothing', async () => {
