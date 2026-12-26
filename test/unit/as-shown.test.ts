@@ -16,6 +16,10 @@ import { ipcMain } from '../support/electron-stub'
 
 process.env.SHELL = '/bin/false'
 const ALL = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'fb-shown-'))
+// the team server that register() starts keeps a connection for ten minutes, and this process with it. Closed before the
+// clean-up, as no hook runs after one that has failed
+let server: http.Server | undefined
+after(() => server?.closeAllConnections())
 // a team's state is saved a moment after it changed
 after(() => new Promise((r) => setTimeout(r, 200)).then(() => fs.rmSync(ALL, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })))
 // not the user's own: the team's timers look in ~/.claude.json for the folders that are trusted
@@ -156,11 +160,9 @@ childProcess.execFile = ((file: string, args: string[], opts: { cwd: string }, t
   return setImmediate(done, code ? Object.assign(new Error('failed'), { code }) : null, out, err)
 }) as never
 // the team server register() starts must not hold this process open
-let server: http.Server | undefined
 const createServer = http.createServer
 http.createServer = ((...a: Parameters<typeof createServer>) => (server = createServer(...a).unref())) as never
 syncBuiltinESMExports()
-after(() => server?.closeAllConnections())
 const saysGh = (t: TestContext, answer: Answer) => {
   asked = []
   gh = answer
@@ -615,7 +617,8 @@ const mends = 'cat %B > %P && echo mended >> %P && cp %P %A'
 test('a merge driver that works in the file itself leaves nothing there before the merge, and takes no edit: for a console, a team and a Lead', async () => {
   const drive = (d: string, how: string) => g(d, 'config', 'merge.lock.driver', how)
   const mend = async (d: string, top: string, merge: () => Promise<string>, says: { conflict: string; edit: string; done: RegExp }) => {
-    commit(top, 'mine', { [LOCK]: 'mine\n' })
+    // named for the folder: within one second the Lead's and the user's would be the same commit, with nothing left to merge
+    commit(top, `mine in ${top}`, { [LOCK]: 'mine\n' })
     put(d, { '.git/info/attributes': '*.lock merge=lock\n' })
     const before = files(top)
     const is = () => [files(top), g(top, 'status', '--porcelain')]
@@ -1504,12 +1507,14 @@ for (const [what, mine, work, make, why = `other${LINK}`] of [
     join(to, path.join(d, 'other~HEAD'))
   }, `other~HEAD${LINK}`]
 ] as [string, Record<string, string>, (top: string) => void, (d: string, to: string) => void, string?][])
-  test(`nothing is written or deleted behind a link ${what}`, windows, async () => {
+  test(`nothing is written or deleted behind a link ${what}`, windows, async (t) => {
     const at = await solo(work, (d) => {
       commit(d, 'mine', mine)
       if (why.startsWith('lib')) pointsTo(d, 'lib', head(d)), g(d, 'commit', '-q', '-m', 'a submodule')
     })
     const to = fs.mkdtempSync(path.join(ALL, 'beside-'))
+    // now, and not with all the rest: Node 22 leaves one by the id of a volume where it is, once the folder behind it is gone
+    t.after(() => fs.rmSync(path.join(at.d, 'other'), { recursive: true, force: true }))
     put(to, { 'own.txt': 'the user’s own' })
     make(at.d, to)
     const own = () => fs.readdirSync(to).map((f) => [f, fs.readFileSync(path.join(to, f), 'utf8'), fs.statSync(path.join(to, f)).ino])
