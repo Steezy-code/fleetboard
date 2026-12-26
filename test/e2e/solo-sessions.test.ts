@@ -390,19 +390,20 @@ test('a commit that comes in by itself takes no click in its first moment, and n
   // nor does "Merge" that becomes "Commit and merge" under the pointer
   const head = git(sb, cwd, 'rev-parse', 'HEAD')
   await app.eval(() => {
+    // not `pressed`: the observer above still goes by that, and would press Merge
     const w = window as any
-    w.pressed = false
+    w.again = false
     const seen = new MutationObserver(() => {
       const button = document.querySelector<HTMLElement>('.modal-foot .btn.primary')
-      if (w.pressed || button?.textContent!.trim() !== 'Commit and merge') return
-      w.pressed = true
+      if (w.again || button?.textContent!.trim() !== 'Commit and merge') return
+      w.again = true
       seen.disconnect()
       setTimeout(() => button.click(), 65)
     })
     seen.observe(document.body, { subtree: true, childList: true, characterData: true })
   })
   fs.writeFileSync(path.join(cwd, 'half.ts'), 'x\n')
-  await app.waitFor(() => app.eval(() => (window as any).pressed), { label: 'the file on screen' })
+  await app.waitFor(() => app.eval(() => (window as any).again), { label: 'the file on screen' })
   await sleep(1000)
   assert.deepEqual([git(sb, cwd, 'rev-parse', 'HEAD'), git(sb, repo, 'rev-parse', 'HEAD')], [head, was], 'nothing is committed')
   fs.rmSync(path.join(cwd, 'half.ts'))
@@ -456,10 +457,11 @@ test('a merge that is refused after that look says why, and Finish follows what 
   await merge('Not merged, and your checkout is as it was: you have work in order.ts that is not committed, ')
   assert.equal(fs.readFileSync(path.join(repo, 'order.ts'), 'utf8'), 'mine\n')
 
-  // you commit it, on another branch
-  git(sb, repo, 'checkout', '-q', '-b', 'side')
+  // you commit it, on another branch: in this order, so that Finish cannot show that branch without the commit
   git(sb, repo, 'add', 'order.ts')
   git(sb, repo, 'commit', '-qm', 'mine')
+  git(sb, repo, 'checkout', '-q', '-b', 'side')
+  git(sb, repo, 'branch', '-qf', main, 'HEAD~1')
   await app.waitFor(async () => (await app.texts('.modal')).some((t) => t.includes(' into side')), { label: 'the branch you are on now' })
   await merge('Not merged: it would end in a conflict in order.ts. Your checkout is as it was. Have the agent merge side into its branch ')
   await shot('finish-conflict')
@@ -504,9 +506,8 @@ test('nothing is merged onto another commit of yours than the one it was shown a
   await looks('answered')
   await app.click('.btn.primary', 'Merge')
   await app.waitFor(async () => (await said()).includes(MOVED), { label: 'the second refusal' })
-  await sleep(1000)
-  await app.click('.btn.primary', 'Merge')
-  await app.waitFor(() => fs.existsSync(path.join(repo, 'onto.ts')), { label: 'the merge' })
+  // refused again for as long as the new look takes
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'onto.ts')) || app.click('.btn.primary', 'Merge').then(() => false), { label: 'the merge' })
   await app.waitFor(() => !fs.existsSync(cwd), { timeout: 30_000, label: 'the worktree gone' })
 })
 
