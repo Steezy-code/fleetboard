@@ -21,9 +21,7 @@ export function useDialog(close: () => void) {
     const key = (e: KeyboardEvent) => {
       if (dialogs.at(-1) !== el) return
       if (e.key === 'Escape') {
-        e.preventDefault(); e.stopImmediatePropagation()
-        // held down it would close one after the other
-        if (!e.repeat) closeRef.current()
+        e.preventDefault(); e.stopImmediatePropagation(); closeRef.current()
       } else if (e.key === 'Tab') {
         const list = controls()
         const first = list[0] ?? el

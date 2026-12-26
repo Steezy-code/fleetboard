@@ -3,7 +3,7 @@ import { create } from 'zustand'
 /**
  * What can be answered: the card in front in the Inbox, Oracle's card, and a plan that waits for "confirm". `front` is
  * the Inbox's as well, folded away or not: only what is typed to an agent goes there also when it is folded away.
- * `panel` is what lies over them: they are on screen anew when it closes.
+ * `panel` is what lies over them, a panel or a question in a window of its own: they are on screen anew when it closes.
  */
 export type Place = 'inbox' | 'oracle' | 'plan' | 'front' | 'panel'
 const PLACES: Place[] = ['inbox', 'oracle', 'plan', 'panel']

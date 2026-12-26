@@ -80,7 +80,7 @@ useInbox.subscribe(() => {
   shows('inbox', cardOf(openItem()))
   shows('front', cardOf(frontItem()))
 })
-useApp.subscribe(({ panel }) => shows('panel', covers(panel?.name) || null))
+useApp.subscribe(({ panel, confirms }) => shows('panel', covers(panel?.name) || confirms.length > 0 || null))
 
 const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()

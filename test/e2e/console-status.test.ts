@@ -148,6 +148,26 @@ const box = (selector: string, text = '') =>
     const r = [...document.querySelectorAll(selector)].find((e) => e.textContent?.includes(text))!.getBoundingClientRect()
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
   }, { selector, text })
+const key = (type: string, key: string, code: number, more = {}) => input('Key', { type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode: code, ...(type === 'keyDown' && code !== 27 ? { text: key === ' ' ? ' ' : '\r' } : {}), ...more })
+const hold = async (name: string, code: number) => {
+  await key('keyDown', name, code)
+  for (let i = 0; i < 20; i++) await key('keyDown', name, code, { autoRepeat: true }).then(() => wait(50))
+  await key('keyUp', name, code)
+}
+/** 130 ms apart, as a person does */
+const twice = async (name: string, code: number) => {
+  for (let i = 0; i < 2; i++) await key('keyDown', name, code).then(() => key('keyUp', name, code)).then(() => wait(130))
+}
+const BAR = '.command-bar .command-input'
+/** With the focus there a question in a window of its own comes up, long enough for an answer. */
+const askOver = async (focus: string) => {
+  await app.eval((focus) => {
+    document.querySelector<HTMLElement>(focus)!.focus()
+    void (window as any).__fleetboard.useApp.getState().confirm({ title: 'Discard it?', body: 'It cannot be undone.', confirm: 'Discard' })
+  }, focus)
+  await app.waitFor(async () => (await app.texts('.modal.confirm')).length, { label: 'the question' })
+  await wait(700)
+}
 const ALLOW = '.it-card .it-actions button'
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const given = () => app.fakeLog((e) => e.event === 'dialog-answer').length
@@ -369,7 +389,6 @@ test('a word answers no question that a panel covers, nor one that a drawer reac
 })
 
 test('two questions in windows of their own, one behind the other: one press, doubled or held, answers the first only', async () => {
-  const key = (type: string, key: string, code: number, more = {}) => input('Key', { type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode: code, ...(type === 'keyDown' && code !== 27 ? { text: key === ' ' ? ' ' : '\r' } : {}), ...more })
   const ask = () => app.eval(() => {
     const w = window as any
     w.said = []
@@ -379,11 +398,6 @@ test('two questions in windows of their own, one behind the other: one press, do
   const said = () => app.eval(() => (window as any).said as [number, boolean][])
   const YES = '.modal.confirm .modal-foot button:last-child'
   const focusYes = () => app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), YES)
-  const hold = async (name: string, code: number) => {
-    await key('keyDown', name, code)
-    for (let i = 0; i < 20; i++) await key('keyDown', name, code, { autoRepeat: true }).then(() => wait(50))
-    await key('keyUp', name, code)
-  }
   const presses: Record<string, [() => Promise<unknown>, boolean]> = {
     'a double click': [async () => { const at = await box(YES); await down(at); await up(at); await wait(120); await down(at, 2); await up(at, 2) }, true],
     'a double click whose second half is held': [async () => { const at = await box(YES); await down(at); await up(at); await wait(120); await down(at, 2); await wait(800); await up(at, 2) }, true],
@@ -408,6 +422,68 @@ test('two questions in windows of their own, one behind the other: one press, do
     assert.deepEqual([(await said())[1], await app.eval(() => document.activeElement?.className)], [[2, true], 'command-input'], 'the focus is back where it was')
     await wait(700)
   }
+})
+
+test('a key that is pressed twice or held on a question in a window of its own goes nowhere after that: not to the card behind it, and not into a terminal', async () => {
+  const id = await twoQuestions()
+  const before = given()
+  const keys = () => app.fakeLog((e) => e.event === 'keys').length
+  const typed = keys()
+  const TERMINAL = `[data-node-id="${id}"] .xterm-helper-textarea`
+  for (const focus of [BAR, TERMINAL])
+    for (const [how, press] of Object.entries({
+      'Enter twice': () => twice('Enter', 13), 'Enter held': () => hold('Enter', 13), 'Space twice': () => twice(' ', 32), 'Space held': () => hold(' ', 32), 'Escape twice': () => twice('Escape', 27), 'Escape held': () => hold('Escape', 27)
+    })) {
+      await askOver(focus)
+      await press()
+      await wait(400)
+      assert.deepEqual(
+        [given() - before, keys() - typed, await app.status(id), (await app.texts('.modal.confirm')).length, await app.eval((s) => document.activeElement === document.querySelector(s), focus), await app.eval((s) => document.querySelector<HTMLInputElement>(s)!.value, BAR)],
+        [0, 0, 'needs-you', 0, true, ''], `${how}, ${focus}`)
+    }
+  // letters go through, and after its moment Enter does as well
+  await askOver(BAR)
+  await key('keyDown', 'Enter', 13)
+  await key('keyUp', 'Enter', 13)
+  await input('Key', { type: 'keyDown', key: 'x', code: 'KeyX', windowsVirtualKeyCode: 88, text: 'x' })
+  assert.equal(await app.eval((s) => document.querySelector<HTMLInputElement>(s)!.value, BAR), 'x')
+  await wait(700)
+  await app.press('Backspace', 'Backspace', 8)
+  await twice('Enter', 13)
+  await front('rm -rf dist')
+  assert.equal(given() - before, 1)
+  // beside it, the second half of a double click does not close the panel that it lay over
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('help'))
+  await askOver(BAR)
+  for (const n of [1, 2]) await down({ x: 6, y: 300 }, n).then(() => up({ x: 6, y: 300 }, n)).then(() => wait(120))
+  assert.deepEqual([(await app.texts('.modal.confirm')).length, await app.eval(() => (window as any).__fleetboard.useApp.getState().panel?.name)], [0, 'help'])
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+  await wait(700)
+  await answerBoth(id)
+})
+
+test('Escape that is held closes one thing', async () => {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  const is = () => app.eval((bar) => {
+    const { panel, focusedNode } = (window as any).__fleetboard.useApp.getState()
+    return [panel?.name ?? '', !!focusedNode, document.querySelector<HTMLInputElement>(bar)!.value]
+  }, BAR)
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), BAR)
+  await (app as any).cdp.send('Input.insertText', { text: 'a goal' })
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('settings'))
+  await app.waitFor(async () => (await app.texts('.modal')).length, { label: 'the panel' })
+  await hold('Escape', 27)
+  assert.deepEqual(await is(), ['', false, 'a goal'])
+  await hold('Escape', 27)
+  assert.deepEqual(await is(), ['', false, ''])
+  await app.eval((id) => ((document.activeElement as HTMLElement).blur(), (window as any).__fleetboard.useApp.setState({ focusedNode: id, panel: { name: 'diagrams' } })), id)
+  await wait(500)
+  await app.eval(() => (document.activeElement as HTMLElement).blur())
+  await hold('Escape', 27)
+  assert.deepEqual(await is(), ['diagrams', false, ''])
+  await app.eval(() => (window as any).__fleetboard.useApp.setState({ panel: null, focusedNode: null }))
+  await app.invoke('pty:kill', id)
 })
 
 test('a stale answer is refused and types nothing', async () => {

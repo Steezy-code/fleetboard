@@ -268,6 +268,29 @@ test('Merge on a detached HEAD is refused, and pressing it twice merges once', a
   assert.equal(git(sb, repo, 'log', '--merges', '--first-parent', '--oneline').split('\n').filter(Boolean).length, 1, 'one merge commit')
 })
 
+test('Enter twice on "Cancel" of "Discard the team’s work?" discards nothing and merges nothing', async () => {
+  const { sb, projectId, repo } = await team({ lead: { tasks: [{ task: 'Write a.txt', owns: ['a.txt'], done_when: 'a.txt exists', name: 'Ada' }], review: false } })
+  await waitReady(projectId)
+  const n = await app!.waitFor(async () => (await app!.texts('.it-card[data-kind="ready"] .it-actions button')).findIndex((t) => t.trim().startsWith('Discard')) + 1, { label: 'the Ready card' })
+  const head = git(sb, repo, 'rev-parse', 'HEAD')
+  await app!.eval(() => document.querySelector<HTMLElement>('.command-bar .command-input')!.focus())
+  await new Promise((r) => setTimeout(r, 800))
+  await app!.press(String(n), `Digit${n}`, 48 + n)
+  await app!.waitFor(async () => (await app!.texts('.modal.confirm')).length, { label: 'the question' })
+  await new Promise((r) => setTimeout(r, 700))
+  const enter = async () => {
+    for (const type of ['keyDown', 'keyUp']) await (app as any).cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
+  }
+  await enter()
+  await new Promise((r) => setTimeout(r, 130))
+  await enter()
+  await new Promise((r) => setTimeout(r, 1500))
+  assert.deepEqual([(await app!.texts('.modal.confirm')).length, git(sb, repo, 'rev-parse', 'HEAD') === head, !!(await fleet(projectId)).ready], [0, true, true])
+  // and then it merges, as the highlighted button says
+  await enter()
+  await app!.waitFor(() => fs.existsSync(path.join(repo, 'a.txt')), { label: 'merged' })
+})
+
 test("Merge is refused on a branch without the commit the team started from, which would bring in history the card never showed", async () => {
   const sb = makeSandbox()
   const repo = makeRepo(sb)

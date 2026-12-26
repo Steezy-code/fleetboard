@@ -385,6 +385,17 @@ test('a word that was said to a panel is not for the card that is there once it 
   assert.equal(useVoice.getState().reply, CHANGED)
 })
 
+test('nor is a key or a word that comes right after a question in a window of its own', async () => {
+  for (const act of [typed(''), typed('1'), said('merge')])
+    assert.equal(await got(false, '', 'ready', () => {
+      useApp.setState({ confirms: [{ id: 'c', title: 'Discard the team’s work?', resolve: () => {} }] } as never)
+      longThere()
+      useApp.setState({ confirms: [] })
+      return act()
+    }), '-')
+  assert.equal(useVoice.getState().reply, CHANGED)
+})
+
 test('"cancel" is for the plan that asks for it, also beside a card with a button of that name', async () => {
   for (const word of ['cancel', 'Cancel it.', 'cancel the plan', 'cancel, please'])
     for (const act of [typed(word), said(word)]) assert.equal(await got(true, '', 'question', () => (buttons('Go on', 'Cancel'), act())), 'cancels plan', word)

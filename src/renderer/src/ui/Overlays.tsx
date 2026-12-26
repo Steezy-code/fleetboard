@@ -34,16 +34,29 @@ export function Overlays() {
   )
 }
 
-/** When the last one was answered. The one right behind it takes nothing in its first moment: a double click is for the first. */
+/** When the last one was answered. What is behind it takes nothing in its first moment, also when that is another one: a double click is for the first. */
 let answered = -Infinity
+/** When the key that is down went down. */
+let pressed = -Infinity
+useApp.subscribe(({ confirms }, { confirms: [was] }) => {
+  if (was && confirms[0] !== was) answered = performance.now()
+})
+// Nobody knows what has the focus then: a card of the Inbox's, or a terminal, where Enter says yes to the agent's question.
+// Caught before all others see it. And Escape that is held down closes one thing, whatever that was.
+window.addEventListener('keydown', (e) => {
+  if (!e.repeat) pressed = performance.now()
+  if (!['Enter', ' ', 'Escape'].includes(e.key) || (pressed - answered > SETTLE_MS && !(e.repeat && e.key === 'Escape'))) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+}, true)
+// (beside it a double click would close the panel that it lay over)
+window.addEventListener('pointerdown', (e) => {
+  if (performance.now() - answered <= SETTLE_MS && (e.target as Element).matches('.scrim')) e.stopImmediatePropagation()
+}, true)
 
 function Confirmation({ c }: { c: ReturnType<typeof useApp.getState>['confirms'][number] }) {
   const since = answered
-  const answer = (ok: boolean) => {
-    answered = performance.now()
-    c.resolve(ok)
-  }
-  const dismiss = () => performance.now() - since > SETTLE_MS && answer(false)
+  const dismiss = () => c.resolve(false)
   const ref = useDialog(dismiss)
   // on Cancel, also for the next one, which has the same frame
   useEffect(() => ref.current?.querySelector('button')?.focus(), [ref, c.id])
@@ -58,10 +71,10 @@ function Confirmation({ c }: { c: ReturnType<typeof useApp.getState>['confirms']
           </div>
         </div>
         <div className="modal-foot" style={{ justifyContent: 'flex-end' }}>
-          <AnswerButton className="btn" since={since} onClick={() => answer(false)}>
+          <AnswerButton className="btn" since={since} onClick={dismiss}>
             Cancel
           </AnswerButton>
-          <AnswerButton className={`btn ${c.danger ? 'danger' : 'primary'}`} since={since} onClick={() => answer(true)}>
+          <AnswerButton className={`btn ${c.danger ? 'danger' : 'primary'}`} since={since} onClick={() => c.resolve(true)}>
             {c.confirm ?? 'Confirm'}
           </AnswerButton>
         </div>
