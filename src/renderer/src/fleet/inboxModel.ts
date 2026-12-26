@@ -8,7 +8,7 @@ import { delivered, useFleet } from '../engine/fleet'
 import { goesAlong } from '../orchestration/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
-import { shows } from '../lib/onScreen'
+import { covers, shows } from '../lib/onScreen'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
 import { ciItems, fixCi, useCi, type CiItem } from '../workbench/ciStore'
@@ -80,6 +80,7 @@ useInbox.subscribe(() => {
   shows('inbox', cardOf(openItem()))
   shows('front', cardOf(frontItem()))
 })
+useApp.subscribe(({ panel }) => shows('panel', covers(panel?.name) || null))
 
 const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()

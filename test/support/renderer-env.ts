@@ -65,6 +65,7 @@ if (!g.window) {
     body: { appendChild() {}, classList: { add() {}, remove() {}, toggle() {} } },
     documentElement: { style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} } },
     activeElement: null,
+    querySelectorAll: () => [],
     // focused, so code that only notifies the OS when the window is in the background stays quiet
     hasFocus: () => true,
     fonts: { ready: Promise.resolve() }

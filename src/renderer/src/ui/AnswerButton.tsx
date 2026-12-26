@@ -3,7 +3,7 @@ import { SETTLE_MS, settled, useOnScreen } from '../lib/onScreen'
 
 /** False in the first moment of something new on screen, when no answer counts yet. */
 function useSettled(): boolean {
-  const at = useOnScreen((s) => Math.max(s.inbox, s.oracle, s.plan))
+  const at = useOnScreen((s) => Math.max(s.inbox, s.oracle, s.plan, s.panel))
   const [old, setOld] = useState(() => (settled() ? at : -1))
   useEffect(() => {
     const t = window.setTimeout(() => setOld(at), at + SETTLE_MS + 1 - performance.now())

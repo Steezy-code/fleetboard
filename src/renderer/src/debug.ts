@@ -9,6 +9,7 @@ import { spawnConsoles, sendToConsole, consoleTail, resolveTargets, killConsoles
 import { synthesize, ttsReady, warmUpTts } from './voice/tts'
 import { useVoice } from './voice/thread'
 import { transcribe, warmUpStt, sttReady } from './voice/stt'
+import { noteListening, runCommand } from './voice/planner'
 import { markdownToHtmlDocument } from './workbench/pdf'
 import { renderMarkdown, sanitizeHtml } from './workbench/markdown'
 import { renderMarkdown as renderDocMarkdown } from './studios/docs/render'
@@ -37,7 +38,8 @@ if ((window as any).fb?.devtools === true) {
     sendToConsole,
     consoleTail,
     resolveTargets,
-    voice: { synthesize, ttsReady, warmUpTts, transcribe, warmUpStt, sttReady, useVoice },
+    // say: as if these words had just been spoken
+    voice: { synthesize, ttsReady, warmUpTts, transcribe, warmUpStt, sttReady, useVoice, say: (text: string) => (noteListening(), runCommand(text, 'voice')) },
     markdown: { renderMarkdown, sanitizeHtml, renderDocMarkdown },
     handoff,
     sendGoal,

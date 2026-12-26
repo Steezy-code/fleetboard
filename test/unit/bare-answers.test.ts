@@ -58,7 +58,7 @@ async function put(plan: boolean, oracle: string, inbox: string) {
   longThere()
 }
 /** All of it has been on screen for a while. */
-const longThere = () => (useOnScreen.setState({ inbox: 0, oracle: 0, plan: 0, front: 0 }), noteListening())
+const longThere = () => (useOnScreen.setState({ inbox: 0, oracle: 0, plan: 0, front: 0, panel: 0 }), noteListening())
 
 /** Who got it, in a word or two. */
 async function got(plan: boolean, oracle: string, inbox: string, act: () => unknown): Promise<string> {
@@ -335,6 +335,54 @@ test('with a dialog open no key and no short word goes to what is behind it', as
         assert.equal(await got(plan, oracle, inbox, open(act)), 'neither', `${plan} ${oracle} ${inbox} ${word}`)
         assert.deepEqual(toasts(), ['Nothing was answered. Click a button in the open question first.'])
       }
+})
+
+test('with a panel open no key and no word goes to the card that it covers: a "merge" is not for the team\'s work behind Finish', async () => {
+  const behind = (name: string, act: () => unknown) => async () => {
+    useApp.setState({ panel: { name } } as never)
+    longThere()
+    await act()
+    for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r))
+    if (useApp.getState().panel?.name === name) useApp.setState({ panel: null })
+  }
+  const WORDS: Record<string, string[]> = {
+    question: ['yes', 'no', 'allow', 'always allow', 'deny', 'Option 1.', 'the second one', 'next'],
+    ready: ['merge', 'Merge it, please.', 'view diff', 'discard', 'Option 1.', 'next'],
+    charter: ['confirm', 'dismiss', 'close it', 'Option 2.'],
+    'red CI': ['fix it', 'details', 'close it']
+  }
+  const CLOSE_IT = 'Nothing was answered. Close the open panel first.'
+  for (const name of ['finish', 'fleetDiff', 'settings', 'help']) {
+    for (const [inbox, words] of Object.entries(WORDS))
+      for (const act of [typed(''), typed('1'), ...words.map(said)]) {
+        assert.equal(await got(false, '', inbox, behind(name, act)), 'neither', `${name} ${inbox} ${act}`)
+        assert.deepEqual(toasts(), [CLOSE_IT])
+      }
+    for (const word of ['yes', 'the first one', 'no', 'cancel', 'close it']) {
+      assert.equal(await got(false, 'routes', 'nothing', behind(name, said(word))), 'neither', word)
+      assert.deepEqual(toasts(), [CLOSE_IT])
+    }
+  }
+  // a plan has words of its own
+  for (const [oracle, inbox] of [['', 'nothing'], ['', 'ready'], ['routes', 'question']] as const) {
+    assert.equal(await got(true, oracle, inbox, behind('finish', said('confirm'))), 'plan')
+    assert.equal(await got(true, oracle, inbox, behind('finish', said('cancel'))), 'cancels plan')
+  }
+  assert.equal(await got(true, '', 'ready', behind('finish', said('merge'))), 'neither')
+  assert.equal(await got(true, 'routes', 'nothing', behind('finish', said('close it'))), 'neither')
+  // no button of the panel's own is pressed by a word, and one that stands beside the cards is in nobody's way
+  assert.equal(await got(false, '', 'nothing', behind('finish', said('merge'))), 'asks Oracle')
+  assert.equal(await got(false, '', 'ready', behind('diagrams', said('merge'))), 'Merge')
+})
+
+test('a word that was said to a panel is not for the card that is there once it has closed', async () => {
+  assert.equal(await got(false, '', 'ready', () => {
+    useApp.setState({ panel: { name: 'finish' } } as never)
+    longThere()
+    useApp.setState({ panel: null })
+    return said('merge')()
+  }), '-')
+  assert.equal(useVoice.getState().reply, CHANGED)
 })
 
 test('"cancel" is for the plan that asks for it, also beside a card with a button of that name', async () => {

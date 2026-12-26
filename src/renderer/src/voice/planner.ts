@@ -38,7 +38,7 @@ import {
 import { setVoice, showReply, useThread, useVoice } from './thread'
 import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, takesAnswer, useHelm, wordsOf } from './helm/helm'
 import { cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
-import { settled } from '../lib/onScreen'
+import { covers, settled } from '../lib/onScreen'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -777,10 +777,27 @@ export function inboxPick(said: string): number | 'next' | null {
   return null
 }
 
-/** Said in the caption, unless that is behind a dialog, or has the plan and no room for a reply. */
+/**
+ * Whether the Inbox's card or Oracle's is behind something, where nobody can read what an answer would be for. A drawer
+ * and the panel for diagrams stand beside them, but reach over them in a small window, and where a console fills the
+ * screen: then it goes by the middle of the card.
+ */
+function covered(): boolean {
+  const { panel, drawer } = useApp.getState()
+  if (covers(panel?.name)) return true
+  if (!panel && !drawer) return false
+  return ['.inbox-tray', '.helm-card'].some((what) => {
+    // (of two Inboxes the last one is over the console that fills the screen)
+    const card = [...document.querySelectorAll(what)].at(-1)
+    const r = card?.getBoundingClientRect()
+    return !!card && !!r && !card.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+  })
+}
+
+/** Said in the caption, unless that is behind a dialog or a panel, or has the plan and no room for a reply. */
 function tell(line: string) {
   const app = useApp.getState()
-  if (!app.confirms.length && !useVoice.getState().pending) showReply(line)
+  if (!app.confirms.length && !covered() && !useVoice.getState().pending) showReply(line)
   else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
 }
 
@@ -789,6 +806,7 @@ function unanswered() {
   tell(`Nothing was answered. ${
     useApp.getState().confirms.length ? 'Click a button in the open question first.'
     : useVoice.getState().pending ? 'Say “confirm” or “cancel” for the plan, or click a button.'
+    : covered() ? 'Close the open panel first.'
     : `Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`}`)
 }
 
@@ -796,11 +814,12 @@ function unanswered() {
  * An empty Enter, a number, a yes or a button's name that comes with two things in front it could be for: a plan that
  * waits, a card of Oracle's with a button, the Inbox's card. It answers neither, and the user is told what to do.
  * A plan takes no key and no number at all, and a yes only where nothing else is in front. What counts is what
- * is on the screen, so a plan that is too old to run holds them as well. A dialog comes before all of them.
+ * is on the screen, so a plan that is too old to run holds them as well. A dialog comes before all of them, and a card
+ * that is covered takes none.
  */
 export function held(yes = false): boolean {
   const others = [takesAnswer(useHelm.getState()), openItem()].filter(Boolean).length
-  if (!useApp.getState().confirms.length && (useVoice.getState().pending ? yes && !others : others < 2)) return false
+  if (!useApp.getState().confirms.length && (useVoice.getState().pending ? yes && !others : others < (covered() ? 1 : 2))) return false
   unanswered()
   return true
 }
@@ -866,6 +885,9 @@ export async function runCommand(raw: string, source: Source) {
   const yes = YES.test(light) || CONFIRM_RE.test(light)
   const bare = yes || NUMBER.test(words) || pick === 'step' || typeof inbox === 'number'
   if (app.confirms.length && (bare || pick === 'dismiss' || CLOSE.test(words) || (pending && ONLY_CANCEL.test(light)))) return unanswered()
+
+  // what is covered takes no answer, by whatever name. The plan does all the same, by the words that it asks for
+  if (covered() && (pick !== null || inbox !== null || (CLOSE.test(words) && openItem())) && !(pending && (CONFIRM_RE.test(light) || CANCEL_RE.test(light)))) return unanswered()
 
   // 1. words that close are for Oracle's card, then for the Inbox's, and never for a plan that waits
   if (pick === 'dismiss' && !CANCEL_RE.test(light)) return closeCard()

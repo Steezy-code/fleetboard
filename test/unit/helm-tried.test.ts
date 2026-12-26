@@ -183,11 +183,12 @@ test('a card with routes takes a number as it is typed or transcribed, and closi
   }
   assert.deepEqual(ipc.callsTo('cli:run'), [], 'and Oracle is not asked')
   let cancelled = 0
+  // (the panel that the last one opened would cover the card)
+  useApp.setState({ panel: null })
   routes()
   useVoice.setState({ cancelThinking: () => void cancelled++ })
   await runCommand('close it', 'typed')
   assert.deepEqual([useHelm.getState().card, cancelled], [null, 0])
-  useApp.setState({ panel: null })
 })
 
 test('while its button is in view a spoken pick answers nothing in the Inbox, which is said, and goes to nobody else', async (t) => {
