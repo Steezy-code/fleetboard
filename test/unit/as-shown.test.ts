@@ -220,6 +220,7 @@ await team('halves', (top) => {
   g(top, 'rm', '-q', '-r', 'x')
   commit(top, 'work', { 'a.txt': 'theirs\n', x: 'theirs\n' })
 }, { mine: (d) => commit(d, 'before', { 'a.txt': 'a\n', 'x/gone.txt': 'g\n', 'x/held/m.txt': 'm\n', 'x/z.txt': 'z\n' }), project: '' })
+await team('amid', work, { mine: submodule, project: '' })
 for (const id of ['drives', 'squashed', 'late']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 /** the worktree of a worker in that team */
 const ada = await fleet.createWorktree(teams.get('reports')!.top, ALL, 'reports', 'reports-ada', 'fleet/reports-ada')
@@ -472,7 +473,9 @@ test('a merge that git could not finish after all is taken back, and it is said 
   assert.match(await undo(), /^Not undone, and your checkout is as it was: /)
   assert.deepEqual([head(crew.d), g(crew.d, 'status', '--porcelain')], [merged, ''])
   const lock = path.join(crew.d, '.git', 'index.lock')
-  watching = (args) => void (args.includes('--merge') && fs.writeFileSync(lock, ''))
+  watching = (args) => {
+    if (args.includes('revert')) watching = () => fs.writeFileSync(lock, '')
+  }
   assert.match(await undo(), /^Not undone, and what git had begun is still staged in your checkout: it could not be taken back \([\s\S]*index\.lock[\s\S]*\)\. Run "git reset --merge" there yourself\. The Undo failed with: /)
   watching = null
   fs.rmSync(lock)
@@ -480,7 +483,7 @@ test('a merge that git could not finish after all is taken back, and it is said 
   // what the user has staged is theirs, and git starts nothing over it
   put(crew.d, { 'own.txt': 'own' })
   g(crew.d, 'add', 'own.txt')
-  assert.equal(await undo(), overWork('own.txt'))
+  assert.equal(await undo(), overWork('own.txt', true))
   assert.equal(g(crew.d, 'status', '--porcelain'), 'A  own.txt')
   g(crew.d, 'rm', '-q', '-f', 'own.txt')
   g(crew.d, 'config', '--unset', 'commit.gpgsign')
@@ -619,7 +622,7 @@ async function onlyHere(top: string, does: () => Promise<string>, not: string, .
 // git takes a junction for a folder, on Windows alone
 const windows = { skip: process.platform !== 'win32' && 'Windows only' }
 const LINK = ' is a link to another folder, and git could change or delete files there. Move the link aside, then try again.'
-const notCommitted = (what: string) => `you have work in ${what} that is not committed, and git does not merge over it. Commit it or move it aside, then try again.`
+const notCommitted = (what: string, staged = false) => `you have work in ${what} that is not committed, and git does not merge over it. Commit it${staged ? ', or unstage it and' : ' or'} move it aside, then try again.`
 /** `other` in the folder is a link to elsewhere, with the same files in it, so git sees no change. `does` is refused, and nothing changes there. */
 async function noLink(top: string, does: () => Promise<string>, not: string) {
   const [at, to, aside] = [path.join(top, 'other'), fs.mkdtempSync(path.join(ALL, 'beside-')), path.join(fs.mkdtempSync(path.join(ALL, 'aside-')), 'other')]
@@ -724,18 +727,18 @@ test('a merge writes to the folder of its repository or not at all, whatever cor
 })
 
 /** A merge into the user's branch of what `make` commits on another, and the Undo of it. */
-const undoOf = (make: (d: string) => void) => {
-  const { d } = teams.get('back')!
+const undoOf = (make: (d: string) => void, id = 'back') => {
+  const { d } = teams.get(id)!
   g(d, 'checkout', '-q', '-b', 'side')
   make(d)
   g(d, 'checkout', '-q', 'main')
   g(d, 'merge', '-q', '--no-ff', '-m', 'merged', 'side')
   g(d, 'branch', '-q', '-D', 'side')
-  return { d, undo: async () => (await fleet.revertMerge('back', head(d))).error ?? '' }
+  return { d, undo: async () => (await fleet.revertMerge(id, head(d))).error ?? '' }
 }
 
 /** What an Undo says over work in these files. Whoever commits it has no Undo any more. */
-const overWork = (what: string) => `Not undone: you have work in ${what} that is not committed, and git does not undo a merge over it. Move it aside, then try again. Do not commit it: Undo works only while the merge is the last commit.`
+const overWork = (what: string, staged = false) => `Not undone: you have work in ${what} that is not committed, and git does not undo a merge over it. ${staged ? 'Unstage it and move' : 'Move'} it aside, then try again. Do not commit it: Undo works only while the merge is the last commit.`
 
 test('an Undo over what is not committed is refused before git starts it, and nobody is told to commit it', async () => {
   const { d, undo } = undoOf((d) => commit(d, 'work', { 'app/a.ts': 'theirs\n', 'infra/new.tf': 'n' }))
@@ -747,7 +750,7 @@ test('an Undo over what is not committed is refused before git starts it, and no
   g(d, 'checkout', '-q', '--', 'app')
   // git undoes nothing over what is staged, wherever it is
   g(d, 'add', 'infra')
-  assert.equal(await undo(), overWork('infra/prod.tf'))
+  assert.equal(await undo(), overWork('infra/prod.tf', true))
   assert.equal(started, 0)
   g(d, 'reset', '-q')
   assert.equal(await undo(), '')
@@ -810,6 +813,73 @@ test('an Undo that fails while git writes is taken back, but for what someone ha
   assert.deepEqual(files(d), { ...before, ...mine })
   for (const f of ['own.txt', 'later/own.txt', 'app/.env']) fs.rmSync(path.join(d, f))
   g(d, 'checkout', '-q', '--', 'infra')
+})
+
+test('what someone stages while an Undo or a merge is taken back stays, and that is taken back all the same; a submodule is none of it', async (t) => {
+  t.after(() => (watching = null))
+  const { d, merge } = await teamOf('amid')
+  commit(d, 'more', { 'held/m.txt': 'm\n', 'a.txt': 'a\n', 'gone.txt': 'gone\n', 'keep.txt': 'k\n' })
+  const { undo } = undoOf((d) => {
+    g(d, 'rm', '-q', 'gone.txt')
+    // git would take the last name for a pattern too, which fits o.txt
+    commit(d, 'work', { 'held/m.txt': 'theirs\n', 'a.txt': 'theirs\n', 'in/new.txt': 'new\n', '[own].txt': 'new\n' })
+    // another commit of the submodule, which stays at the one that it has
+    pointsTo(d, 'sub', head(d))
+    g(d, 'commit', '-q', '-m', 'the submodule')
+  }, 'amid')
+  put(d, { 'sub/s': 'an edit' })
+  const merged = files(d)
+  const at = head(d)
+  const mine = { 'keep.txt': 'staged\n', 'o.txt': 'staged\n' }
+  const stage = () => {
+    watching = null
+    put(d, mine)
+    g(d, 'add', 'keep.txt', 'o.txt')
+  }
+  const back = (args: string[]) => void (args.includes('--merge') && stage())
+  const stopped = (args: string[]) => {
+    if (args.includes('revert') || args.includes('--no-ff')) watching = stage
+  }
+  const tried = async (when: string, go = undo) => {
+    assert.match(await go(), /^Not (undone|merged), and your checkout is as it was: /, when)
+    assert.deepEqual([watching, head(d), fs.existsSync(path.join(d, '.git', 'MERGE_HEAD'))], [null, at, false], when)
+    assert.deepEqual([files(d), g(d, 'diff', '--cached', '--name-status'), g(d, 'diff-files', '--name-only')], [{ ...merged, ...mine }, 'M\tkeep.txt\nA\to.txt', 'sub'], when)
+    g(d, 'reset', '-q')
+    g(d, 'checkout', '-q', '--', 'keep.txt')
+    fs.rmSync(path.join(d, 'o.txt'))
+  }
+  // all is written then, and staged
+  g(d, 'config', 'gpg.program', 'no-such-program')
+  g(d, 'config', 'commit.gpgsign', 'true')
+  for (const [when, then] of [['no signature, staged right after', stopped], ['no signature, staged as it is taken back', back]] as const) {
+    watching = then
+    await tried(when)
+    watching = then
+    await tried(`a merge, ${when}`, merge)
+  }
+  // one file cannot be put back. It is named, and the merge is over: the next commit would count as one that has it all
+  const sign = path.join(d, '.git', 'sign').replaceAll('\\', '/')
+  fs.writeFileSync(sign, `#!/bin/sh\nfor i in $(seq 300); do [ -f '${sign}.now' ] && exit 1; sleep 0.1; done\nexit 1\n`, { mode: 0o755 })
+  g(d, 'config', 'gpg.program', sign)
+  const held = path.join(d, 'app', 'a.ts')
+  const going = merge()
+  for (let n = 0; n < 400 && fs.readFileSync(held, 'utf8') !== 'b\n'; n++) await new Promise((r) => setTimeout(r, 50))
+  const open = await hold(t, held)
+  fs.writeFileSync(`${sign}.now`, '')
+  const said = await going
+  await open()
+  assert.match(said, /^Not merged, and .*app\/a\.ts/)
+  assert.deepEqual([fs.existsSync(path.join(d, '.git', 'MERGE_HEAD')), g(d, 'diff', '--cached', '--name-only')], [false, ''], said)
+  g(d, 'checkout', '-q', '--', 'app')
+  g(d, 'config', '--unset', 'commit.gpgsign')
+  const release = await hold(t, path.join(d, 'held', 'm.txt'))
+  for (const [when, then] of [['held, staged right after', stopped], ['held, staged as it is taken back', back]] as const) {
+    watching = then
+    await tried(when)
+  }
+  await release()
+  assert.equal(await undo(), '')
+  assert.deepEqual([fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), fs.readFileSync(path.join(d, 'sub', 's'), 'utf8')], ['a\n', 'an edit'])
 })
 
 test('a merge that fails while git writes says which new file it has left behind', async (t) => {
@@ -1073,7 +1143,7 @@ for (const [what, mine, work, make, why = `other${LINK}`] of [
     put(d, { x: '' })
     g(d, 'add', '-N', 'x')
     fs.rmSync(path.join(d, 'x'))
-  }, notCommitted('x')],
+  }, notCommitted('x', true)],
   ['where git has a file of its name', { other: 'mine' }, theirs({ 'n.txt': 'n' }), (d, to) => {
     fs.rmSync(path.join(d, 'other'))
     join(to, path.join(d, 'other'))
@@ -1083,7 +1153,7 @@ for (const [what, mine, work, make, why = `other${LINK}`] of [
     g(d, 'rm', '-rq', 'other')
     pointsTo(d, 'other', head(d))
     join(to, path.join(d, 'other'))
-  }, notCommitted('other')],
+  }, notCommitted('other', true)],
   ['that is made by the id of a volume', {}, anew, (d, to) => join(byVolume(to), path.join(d, 'other'))],
   ['where a file was moved to since', {}, theirs({ 'old/f': 'a file with some text\nby an agent\n' }), (d, to) => {
     join(to, path.join(d, 'other'))
@@ -1210,7 +1280,7 @@ test('a merge over what is not committed is refused before git starts it, and al
   fs.rmSync(path.join(at.d, 'n.txt'))
   // git merges over nothing that is staged, wherever it is
   g(at.d, 'add', 'infra')
-  assert.equal(await at.merge(p), `Not merged, and your checkout is as it was: ${notCommitted('infra/prod.tf')}`)
+  assert.equal(await at.merge(p), `Not merged, and your checkout is as it was: ${notCommitted('infra/prod.tf', true)}`)
   assert.equal(started, 0)
   g(at.d, 'reset', '-q')
   fs.utimesSync(path.join(at.d, 'app', 'a.ts'), 1, 1)
