@@ -381,7 +381,9 @@ async function workerFlow(brief) {
     process.exit(sc.crash === true ? 1 : sc.crash)
   }
   if (sc.bash) {
+    hangMs = sc.hangMs ?? 0
     const ok = await permission('Bash', sc.bash)
+    for (const next of sc.thenBash ?? []) await permission('Bash', next, undefined, false)
     transcript(`● Bash(${sc.bash})\n  ⎿  ${ok ? 'Done' : 'User rejected'}`)
   }
   const owns = /You own: (.+?)\.(?:\s|$)/.exec(brief)?.[1]?.split(", ") ?? []

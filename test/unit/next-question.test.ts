@@ -44,6 +44,12 @@ async function draw(what: string) {
   session().screen.write(what)
   await session().screen.flush()
 }
+/** It gets a new size, and the Windows console draws its screen anew by itself, whatever its CLI does. */
+async function resize(cols: number, rows: number, redrawn: string) {
+  ptys.resize('a', cols, rows)
+  mock.timers.setTime(Date.now() + 3)
+  await draw(redrawn)
+}
 /** main looks at every console, as it does each 700 ms, and the window reads the questions of the ones that ask */
 async function look(afterMs = 700) {
   mock.timers.setTime(Date.now() + afterMs)
@@ -66,6 +72,7 @@ beforeEach(async () => {
   next = null
   const proc = {
     pid: 4,
+    resize() {},
     write: (d: string) => {
       typed.push(d)
       if (d === '\r' && next !== null) void draw(next)
@@ -172,8 +179,9 @@ test('a team rule answers the first question: the one right behind it comes up t
   assert.equal(card(), 'rm -rf build')
 })
 
-test('the same question twice in a row is asked twice, and one whose answer did not arrive comes back', async () => {
+test('the same question twice in a row is asked twice, and one whose answer did not arrive comes back: main cannot tell them apart, and takes the next answer after 15 seconds', async () => {
   for (const drawn of [dialog('ls -la'), null]) {
+    typed = []
     await draw(dialog('ls -la'))
     await look(5000)
     assert.equal(card(), 'ls -la')
@@ -184,6 +192,12 @@ test('the same question twice in a row is asked twice, and one whose answer did 
     assert.equal(frontItem(), null)
     await look(2500)
     assert.equal(card(), 'ls -la')
+    assert.deepEqual(await ptys.answer('a', approval()!.options[0]!.answer), { ok: false, reason: 'silent' })
+    await look(13_000)
+    assert.deepEqual(await ptys.answer('a', approval()!.options[0]!.answer), { ok: true })
+    assert.deepEqual(typed, ['\r', '\r'])
+    await draw(WORKING)
+    await look(700)
   }
 })
 
@@ -250,6 +264,55 @@ for (const [how, act] of Object.entries(HOW).filter(([how]) => how !== 'its own 
     assert.equal(typed.length, 3)
   })
 
+// What the Windows console was seen to draw for a program that hung: the question whole, cut off at the top so that it
+// reads as another one, or not to be read as one at all.
+const CUT = `\x1b[2J\x1b[H ls -la\r\n${'╌'.repeat(60)}\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. Yes, and don't ask again for this command\r\n   3. No`
+const NONE = '\x1b[2J\x1b[H ask again for this command\r\n   3. No\r\n\r\n Esc to cancel'
+const SIZES: [string, number, number, string][] = [['larger', 100, 48, dialog('ls -la')], ['so narrow that its question is cut off', 60, 24, CUT], ['too small for a question', 20, 5, NONE], ['as it was', 80, 24, dialog('ls -la')]]
+
+for (const [how, act] of Object.entries(HOW).filter(([how]) => how !== 'its own terminal'))
+  test(`a new size, a title and nothing else while it hangs are no reaction: ${how} does not answer a second time`, async () => {
+    await look()
+    mock.timers.setTime(Date.now() + 700)
+    await act()
+    await settle()
+    await look(2500)
+    for (const [size, cols, rows, redrawn] of SIZES) {
+      await resize(cols, rows, redrawn)
+      await look(700)
+      await look(700)
+      if (card()) await act()
+      // (cut off it can only be refused, which would be a no to the next one)
+      else if (approval()) assert.deepEqual(await ptys.answer('a', approval()!.options[0]!.answer), { ok: false, reason: 'silent' }, size)
+      await settle()
+      assert.deepEqual(typed, ['\r'], size)
+    }
+    await draw('\x1b]0;a title that another program in this console sets\x07')
+    await look(700)
+    await act()
+    await settle()
+    assert.deepEqual(typed, ['\r'], 'a title')
+    await draw(dialog('rm -rf build'))
+    await look(700)
+    mock.timers.setTime(Date.now() + 700)
+    await act()
+    await settle()
+    assert.deepEqual(typed, ['\r', '\r'], 'it goes on')
+  })
+
+test('no message is typed into a console that hangs after an answer when a new size cuts its question off', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  await look(2500)
+  await resize(20, 5, NONE)
+  await look(700)
+  assert.equal(ptys.screen('a')?.prompt, null)
+  assert.deepEqual([useApp.getState().statuses.a, ptys.readyForInput('a'), await ptys.say('a', '1')], ['working', false, false])
+  assert.deepEqual(typed, ['\r'])
+})
+
 test('what is typed into the console itself goes in, whether it hangs or not', async () => {
   await look()
   mock.timers.setTime(Date.now() + 700)
@@ -292,7 +355,8 @@ test('a message for a console that hangs after an answer waits, also between its
   await new Promise((r) => setTimeout(r, 350))
 })
 
-test('a team rule never presses again in a console that has printed nothing since its answer: the card is there, and stays for the user', async () => {
+/** Maya is in a team whose rule allows `ls -la`. */
+function ruled() {
   const member = { id: 'a', name: 'Maya', role: 'worker', leadId: 'lead', agentId: 'claude', projectId: 'p', cwd: home, status: 'working', createdAt: Date.now() }
   useFleet.setState({ state: { projectId: 'p', projectPath: home, members: { a: member }, tasks: [], messages: [], asks: [], ready: null } } as never)
   useTeamRules.setState({ rules: [{ leadId: 'lead', command: 'ls -la', fingerprint: 'f' }] } as never)
@@ -301,6 +365,114 @@ test('a team rule never presses again in a console that has printed nothing sinc
     await new Promise((r) => setTimeout(r, 10))
     return ptys.answer('a', answer, command)
   })
+}
+
+test('a team rule answers again only once the question has been off the screen: not for a new size, a title or a line of another program', async () => {
+  ruled()
+  await look()
+  assert.deepEqual(typed, ['\r'], 'the rule answered')
+  await look(2500)
+  const line = `${dialog('ls -la')}\r\nserver: listening`
+  for (const [what, act] of [
+    ...[...SIZES, ...SIZES].map(([size, cols, rows, redrawn]) => [size, () => resize(cols, rows, redrawn)] as const),
+    ['a title', () => draw('\x1b]0;a title\x07')],
+    ['the first line after a while', () => draw(line)]
+  ] as const) {
+    // also where main looks while the size is new and nothing is drawn yet
+    const drawn = act()
+    ;(ptys as any).refreshStatuses()
+    await drawn
+    for (const ms of [100, 700, 1500, 1500, 20_000]) await look(ms)
+    assert.deepEqual(typed, ['\r'], what)
+  }
+  assert.equal(card(), 'ls -la', 'the user has it')
+  await draw(WORKING)
+  await look(700)
+  await draw(dialog('ls -la'))
+  await look(2500)
+  assert.deepEqual(typed, ['\r', '\r'], 'asked anew')
+})
+
+test('a console that gets a new size right after an answer, as when it is opened, is no slower: its next question is answered at once', async () => {
+  ruled()
+  // the CLI goes on before the new size, or while the console draws it
+  for (const before of [true, false]) {
+    typed = []
+    await draw(dialog('git status'))
+    await look(5000)
+    mock.timers.setTime(Date.now() + 700)
+    press(frontItem()!, 0)
+    await settle()
+    mock.timers.setTime(Date.now() + 30)
+    if (before) await draw(WORKING)
+    await resize(before ? 100 : 80, 40, WORKING)
+    await look(100)
+    await look(700)
+    await draw(dialog('ls -la'))
+    await look(700)
+    assert.deepEqual(typed, ['\r', '\r'], 'the rule')
+    await draw(dialog('npm publish'))
+    await look(700)
+    mock.timers.setTime(Date.now() + 700)
+    press(frontItem()!, 0)
+    await settle()
+    assert.deepEqual(typed, ['\r', '\r', '\r'], 'the user')
+    await draw(WORKING)
+    await look(700)
+  }
+})
+
+test('a CLI that draws the same question once more after the key and then hangs has not reacted: neither the user nor a rule answers it again', async () => {
+  for (const rule of [false, true]) {
+    if (rule) ruled()
+    typed = []
+    await draw(dialog('ls -la'))
+    await look(5000)
+    mock.timers.setTime(Date.now() + 700)
+    if (!rule) press(frontItem()!, 0)
+    await settle()
+    assert.deepEqual(typed, ['\r'])
+    mock.timers.setTime(Date.now() + 23)
+    await draw(dialog('ls -la'))
+    for (const ms of [2500, 800, 9000]) {
+      await look(ms)
+      // (a line of another program in that console is no reaction either)
+      await draw(`${dialog('ls -la')}\r\nserver: listening`)
+      assert.equal(card(), 'ls -la')
+      assert.deepEqual(await ptys.answer('a', approval()!.options[0]!.answer), { ok: false, reason: 'silent' })
+    }
+    await look(20_000)
+    assert.deepEqual(typed, ['\r'], 'the rule has no 15 seconds')
+    if (!rule) assert.deepEqual(await ptys.answer('a', { option: 'Yes' }), { ok: true }, 'the user has')
+    await draw(WORKING)
+    await look(700)
+  }
+})
+
+for (const hooks of [true, false])
+  test(`ten questions right behind each other, ${hooks ? 'each reported by a hook' : 'without a hook'}: every one takes its answer as soon as its card does, also where the console is opened in between`, async () => {
+    const commands = Array.from({ length: 10 }, (_, i) => `npm run step-${i}`)
+    if (hooks) ptys.hook('a', 'PermissionRequest', {})
+    await draw(dialog(commands[0]!))
+    for (const [i, command] of commands.entries()) {
+      next = null
+      await look(40)
+      assert.equal(card(), command)
+      if (i === 3 || i === 6) await resize(80, 24 + i, dialog(command))
+      mock.timers.setTime(Date.now() + 610)
+      typed = []
+      press(frontItem()!, 0)
+      await settle()
+      assert.deepEqual(typed, ['\r'], command)
+      mock.timers.setTime(Date.now() + 30)
+      if (hooks) ptys.hook('a', 'PermissionRequest', {})
+      await draw(i < 9 ? dialog(commands[i + 1]!) : WORKING)
+      if (i === 4) await resize(80, 40, dialog(commands[5]!))
+    }
+  })
+
+test('a team rule never presses again in a console that has printed nothing since its answer: the card is there, and stays for the user', async () => {
+  ruled()
   await look()
   assert.deepEqual(typed, ['\r'], 'the rule answered')
   await look(2500)

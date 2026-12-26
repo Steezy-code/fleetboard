@@ -224,6 +224,8 @@ test('a console that hangs after an answer: its question comes back, and nothing
   await app.waitFor(async () => (await app.status(id)) === 'working', { label: 'answered' })
   await app.waitFor(async () => (await app.status(id)) === 'needs-you', { label: 'the question is back' })
   await front('ls -la')
+  // the Windows console draws its screen anew for a new size, also while the CLI hangs
+  await app.eval((id) => (window as any).fb.send('pty:resize', id, 90, 40), id)
   await wait(700)
   await enter()
   const says = await app.waitFor(async () => (await app.texts('.toast')).find((t) => /has not reacted/.test(t)), { label: 'why it was not sent' })

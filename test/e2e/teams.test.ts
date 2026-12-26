@@ -418,6 +418,25 @@ test('"Allow for the team" answers every worker asking for that same command, an
   assert.equal(log.filter((e: any) => e.kind === 'prompt.answer' && e.detail?.by === 'rule').length, 1, 'one asked you, the other was answered by the rule')
 })
 
+test('a rule of the team does not answer a second time in a console that hangs when it is opened full screen: the next question is for you', async () => {
+  // (on Windows the console draws its screen anew by itself for the new size, and that is no reaction of the agent's)
+  await team({ ...TWO_WORKERS, lead: { ...TWO_WORKERS.lead, review: false }, workers: { Ada: { bash: 'npm test', thenBash: ['rm -rf dist'], hangMs: 11_000 }, Bo: { delayMs: 120_000 } } })
+  const cards = () => app!.texts('.it-card[data-kind="approval"]')
+  const card = (command: string) => app!.waitFor(async () => (await cards()).find((t) => t.includes(command) && t.includes('Allow once')), { label: `the card for ${command}`, timeout: 30_000 })
+  const of = (event: string) => app!.fakeLog((e) => e.event === event && e.name === 'Ada')
+  await card('npm test')
+  const entered = () => of('keys').filter((e) => e.data.includes('\r')).length
+  const before = entered()
+  await app!.click('.it-card[data-kind="approval"] .it-actions button', 'Allow for the team')
+  await app!.waitFor(async () => !(await cards()).length, { label: 'answered' })
+  await card('npm test')
+  await app!.click('.it-card button[title="Open the console full screen"]')
+  await card('rm -rf dist')
+  await new Promise((r) => setTimeout(r, 3500))
+  await card('rm -rf dist')
+  assert.deepEqual([of('dialog-answer').length, entered() - before], [1, 1])
+})
+
 for (const resume of [true, false]) {
 test(`a team survives an app restart (${resume ? 'conversations resumed' : 'started fresh'}): members are re-briefed and the work finishes`, async () => {
   const sb = makeSandbox()
