@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import type { TokenLimit } from '@shared/limit'
 import type { ConsoleStatus } from '@shared/types'
 import { fmtTokens } from '../../continuity/format'
-import { consoleTail, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
+import { consoleTail, isLive, isShell, leftOut, pauseConsoles, showConsole } from '../../engine/consoles'
 import { activeLead, delivered, useFleet } from '../../engine/fleet'
 import { stopHolds } from '../../engine/panic'
 import { openItem, useInbox } from '../../fleet/inboxModel'
@@ -246,6 +246,8 @@ async function askNow(id: string, name: string, text: string, done = `Asked ${na
     return toast(`${name} is asking you something, so nothing was typed. Answer that first.`, 'warn')
   }
   if (!typed && statuses[id] === 'paused') return toast(`${name} is paused, so nothing was sent.`, 'warn')
+  // it was answered a moment ago (main/pty.ts asking)
+  if (!typed && isLive(id) && statuses[id] !== 'exited' && statuses[id] !== 'done') return toast(`${name} could not take that just now, so nothing was sent. Try again in a moment.`, 'warn')
   if (delivered(typed, name)) toast(done, 'ok')
 }
 

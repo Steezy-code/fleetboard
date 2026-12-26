@@ -303,8 +303,20 @@ test('"Asked Maya" is said only when main typed the words: she may have ended wh
   await stuck(t)
   later(t)
   ipc.handle('pty:say', () => false)
+  const { live } = useApp.getState()
+  useApp.setState({ live: {} })
   await pick(0)
   assert.deepEqual(toasts(), ['Maya is not running, so nothing was sent.'])
+  useApp.setState({ toasts: [], live })
+})
+
+test('a console that was answered a moment ago takes no words yet, and is not said to have ended', async (t) => {
+  await stuck(t)
+  later(t)
+  ipc.handle('pty:say', () => false)
+  useApp.setState({ live: { ...useApp.getState().live, a: true } })
+  await pick(0)
+  assert.deepEqual(toasts(), ['Maya could not take that just now, so nothing was sent. Try again in a moment.'])
   useApp.setState({ toasts: [] })
 })
 
