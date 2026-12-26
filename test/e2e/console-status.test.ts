@@ -162,8 +162,7 @@ async function twoQuestions() {
   return id
 }
 async function answerBoth(id: string) {
-  while ((await app.status(id)) === 'needs-you') await app.click(ALLOW, 'Allow once').then(() => wait(700), () => {})
-  await app.waitStatus(id, 'idle')
+  await app.waitFor(async () => (await app.status(id)) === 'idle' || app.click(ALLOW, 'Allow once').then(() => false, () => false), { label: 'both answered' })
 }
 
 test('a double click on a card that is folded away opens it, and allows nothing', async () => {
