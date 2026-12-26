@@ -10,7 +10,7 @@ function fixture(){
  const manager=Object.create(PtyManager.prototype) as any
  const writes:string[]=[]
  let lines:string[]=[]
- const session={agentId:'freebuff',bracketed:true,tracker:{status:'idle',input(){}},screen:{async flush(){},view(){return {lines,cursorX:0,cursorY:0,alt:true,cursorHidden:true,cols:100}}},proc:{write(data:string){writes.push(data)}}}
+ const session={agentId:'freebuff',bracketed:true,tracker:{status:'idle',input(){},justAnswered:()=>false},screen:{async flush(){},view(){return {lines,cursorX:0,cursorY:0,alt:true,cursorHidden:true,cols:100}}},proc:{write(data:string){writes.push(data)}}}
  manager.sessions=new Map([['test',session]])
  return {manager,session,writes,question(){lines=['Do you trust the contents of this folder?','1. Yes, I trust this folder','2. No, exit']}}
 }
