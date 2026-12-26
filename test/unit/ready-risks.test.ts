@@ -12,7 +12,7 @@ process.env.FLEETBOARD_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-')
 process.env.GIT_CONFIG_NOSYSTEM = '1'
 process.env.GIT_CONFIG_GLOBAL = path.join(process.env.FLEETBOARD_HOME, 'none')
 const { shownDiff, readyRisks } = await import('../../src/main/fleet')
-const { COMMITS_UNREAD, RISKS_PARTIAL } = await import('../../src/shared/mergeReview')
+const { COMMITS_UNREAD, RISKS_PARTIAL, SCRIPTS_UNREAD } = await import('../../src/shared/mergeReview')
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-risks-repo-'))
 const env: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
@@ -85,6 +85,17 @@ test('a script in the middle of a long package.json is seen for what it is', asy
   put('package.json', manifest('true', 10))
   const { risks } = await readyRisks(repo, from, commit(), [])
   assert.deepEqual(risks.map((r) => [r.flag, r.file]), [['check-definition-changed', 'package.json']])
+})
+
+test('a package.json that is too long to be read whole counts as one with other scripts, and the card is told that nobody read them', async () => {
+  const from = sh('rev-parse', 'HEAD')
+  const long = (deps: number) => put('package.json', JSON.stringify({ ...JSON.parse(manifest('vitest', deps)), files: Array.from({ length: 17 }, () => 'x'.repeat(1 << 20)) }, null, 2))
+  long(9)
+  const was = commit()
+  long(10)
+  const { risks, risksUnread } = await readyRisks(repo, was, commit(), [])
+  assert.deepEqual([risks.map((r) => [r.flag, r.file]), risksUnread], [[['check-definition-changed', 'package.json']], [SCRIPTS_UNREAD]])
+  sh('reset', '-q', '--hard', from)
 })
 
 test('when git cannot give the patch, the counts still raise what they can and the card is told', async () => {

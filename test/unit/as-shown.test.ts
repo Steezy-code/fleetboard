@@ -453,7 +453,7 @@ test('a merge that would end in a conflict is not started: an edit that is not c
   const names = 'gone.txt, mine.txt, moved.txt, theirs.txt'
   const at = await solo(clash, clashing, '')
   const p = await at.look()
-  await refused(at.d, () => at.merge(p), `Not merged: it would end in a conflict in ${names}. Your checkout is as it was. Have the agent merge main into its branch and settle that there, then look again.`)
+  await refused(at.d, async () => at.merge(await at.look()), `Not merged: it would end in a conflict in ${names}. Your checkout is as it was. Have the agent merge main into its branch and settle that there, then look again.`)
   assert.equal(await at.merge(p), '')
 
   const crew = teams.get('clash')!
@@ -640,8 +640,7 @@ test('a merge driver that works in the file itself leaves nothing there before t
     assert.equal(g(top, 'status', '--porcelain'), '')
   }
   const at = await solo((top) => commit(top, 'work', { [LOCK]: 'theirs\n' }), locked, '')
-  const p = await at.look()
-  await mend(at.d, at.d, () => at.merge(p), {
+  await mend(at.d, at.d, async () => at.merge(await at.look()), {
     conflict: `Not merged: it would end in a conflict in ${LOCK}. Your checkout is as it was. Have the agent merge main into its branch and settle that there, then look again.`,
     edit: `Not merged, and your checkout is as it was: ${notCommitted(LOCK)}`,
     done: /^$/
@@ -1074,6 +1073,31 @@ test('what someone stages while an Undo or a merge is taken back stays, and that
   await release()
   assert.equal(await undo(), '')
   assert.deepEqual([fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), fs.readFileSync(path.join(d, 'sub', 's'), 'utf8')], ['a\n', 'an edit'])
+})
+
+test('an Undo that is not signed names a file that someone has staged anew by then; one that git has not begun names none', async (t) => {
+  t.after(() => (watching = null))
+  const only = 'only.txt'
+  commit(teams.get('back')!.d, 'more', { [only]: 'o\n' })
+  const { d, undo } = undoOf((d) => commit(d, 'work', { [only]: 'theirs\n' }))
+  const is = () => [head(d), fs.readFileSync(path.join(d, only), 'utf8'), g(d, 'diff', '--cached', '--name-only')]
+  const at = head(d)
+  g(d, 'config', 'gpg.program', 'no-such-program')
+  g(d, 'config', 'commit.gpgsign', 'true')
+  ended = () => (put(d, { [only]: 'mine\n' }), g(d, 'add', only))
+  assert.match(await undo(), /^Not undone, and git stopped while it was writing\. only\.txt is not as in the last commit: look at it, and put it back with "git restore"\. The Undo failed with: /)
+  assert.deepEqual(is(), [at, 'mine\n', only])
+  g(d, 'reset', '-q', '--', only)
+  g(d, 'checkout', '-q', '--', only)
+  g(d, 'config', '--unset', 'commit.gpgsign')
+
+  // it is the user's, and nothing of git's is in the way: no word of putting it back
+  watching = (args) => void (args.includes('revert') && put(d, { [only]: 'mine\n' }))
+  assert.match(await undo(), /^Not undone, and your checkout is as it was: /)
+  watching = null
+  assert.deepEqual(is(), [at, 'mine\n', ''])
+  g(d, 'checkout', '-q', '--', only)
+  assert.equal(await undo(), '')
 })
 
 test('what someone stages while a merge waits for its signature stays, also in a file of the merge, or where the merge changes no file', async (t) => {
@@ -1571,7 +1595,7 @@ test('a merge over what is not committed is refused before git starts it, and al
   assert.deepEqual([started, fs.readFileSync(path.join(at.d, 'infra', 'prod.tf'), 'utf8')], [1, 'mine, and not in the way\n'])
   // what is in already is merged again as ever, also with something staged
   g(at.d, 'add', 'infra')
-  assert.equal(await at.merge(p), '')
+  assert.equal(await at.merge(await at.look()), '')
 })
 
 test('nor is it started for a Lead or from a card', async () => {

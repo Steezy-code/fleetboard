@@ -431,6 +431,9 @@ export const RISKS_PARTIAL = 'The diff could not be read in full, so secrets and
 /** The same where only the look at each commit by itself could not be had. */
 export const COMMITS_UNREAD = 'The commits could not be read one by one, so a secret that a later commit took out again was not looked for.'
 
+/** The same where a package.json was seen only in part, which counts as other scripts (changesChecks). */
+export const SCRIPTS_UNREAD = 'A package.json could not be read whole, so it is listed as if its scripts had changed.'
+
 /** The same for single files: everything else was looked through. */
 export const notRead = (files: PatchFile[]): string[] => {
   // by name, so that the same files always read the same (turnedUp)

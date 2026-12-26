@@ -8,7 +8,7 @@ import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetS
 import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, MAX_ENTRIES, namedEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { COMMITS_UNREAD, excludedBy, notRead, patchCommits, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
+import { COMMITS_UNREAD, excludedBy, notRead, patchCommits, patchFiles, riskFlags, RISKS_PARTIAL, SCRIPTS_UNREAD, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor, tuneArgs } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -941,12 +941,14 @@ export async function readyRisks(cwd: string, base: string, head: string, stat: 
   if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksUnread: [RISKS_PARTIAL] }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
+  const unread: string[] = []
   if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
     const whole = await patch('diff', '-U1000000', range, '--', ':(top,glob)**/package.json')
-    if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
+    if (whole.code !== 0) unread.push(SCRIPTS_UNREAD)
+    else for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
   }
   const commits = log.code === 0 ? patchCommits(log.stdout) : []
-  return { risks: riskFlags(files, commits), risksUnread: [...(log.code === 0 ? [] : [COMMITS_UNREAD]), ...notRead([...files, ...commits.flatMap((c) => c.files)])] }
+  return { risks: riskFlags(files, commits), risksUnread: [...unread, ...(log.code === 0 ? [] : [COMMITS_UNREAD]), ...notRead([...files, ...commits.flatMap((c) => c.files)])] }
 }
 
 /** `docs\x`, `docs./x` and `docs:x` are in docs to Windows, and git writes there where core.protectNTFS is off. */
@@ -2423,7 +2425,9 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     const why = r.err.slice(0, 600) || r.out.slice(0, 600)
-    const left = await putBack(s.projectPath, d.tree, true)
+    // git writes this once all the files are written, so the commit is what failed. A refusal before that leaves none
+    const written = fs.existsSync(path.resolve(s.projectPath, (await git(s.projectPath, ['rev-parse', '--git-path', 'MERGE_MSG'])).out))
+    const left = await putBack(s.projectPath, d.tree, true, written)
     return { ok: false, error: left ? `Not undone, and ${left} The Undo failed with: ${why}` : `Not undone, and your checkout is as it was: ${why}` }
   }
   // the log says that it was merged, so it has to say this too
