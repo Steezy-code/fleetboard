@@ -13,6 +13,9 @@ import { ipcMain } from '../support/electron-stub'
 
 process.env.SHELL = '/bin/false'
 const ALL = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'fb-lfs-'))
+// before the clean-up, as no hook runs after one that has failed: a connection holds this process for ten minutes
+let server: http.Server | undefined
+after(() => server?.closeAllConnections())
 after(() => fs.rmSync(ALL, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 // not the user's own: the team's timers look in ~/.claude.json for the folders that are trusted
 process.env.HOME = process.env.USERPROFILE = path.join(ALL, 'home')
@@ -162,9 +165,7 @@ const teams = skip ? [] : await Promise.all(['one', 'twice', 'again', 'discard',
 const teamOf = (id: string) => teams.find((x) => x.id === id)!
 // the team server register() starts must not hold this process open
 const createServer = http.createServer
-let server: http.Server | undefined
 http.createServer = ((...a: Parameters<typeof createServer>) => (server = createServer(...a).unref())) as never
-after(() => server?.closeAllConnections())
 syncBuiltinESMExports()
 await fleet.register({ ipc: ipcMain, emit, settings: () => ({ names: [] }), ptys: { onExit: () => {}, onSpawn: () => {}, stop: async () => {}, status: () => null, isStarting: () => false, readyForInput: () => false, lastOutput: () => null, screen: () => null } } as any)
 after(fleet.stopFleetTicks)

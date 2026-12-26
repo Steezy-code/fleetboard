@@ -44,6 +44,9 @@ fs.writeFileSync(stateFileFor('m'), JSON.stringify(merging))
 
 // and one that brings in a file that the user has here too
 const unsure = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-delivery-unsure-'))
+// before the clean-up, as no hook runs after one that has failed: a connection holds this process for ten minutes
+let server: http.Server | undefined
+after(() => server?.closeAllConnections())
 after(() => fs.rmSync(unsure, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 {
   const u = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd: unsure, encoding: 'utf8' }).trim()
@@ -69,10 +72,7 @@ fs.writeFileSync(stateFileFor('l'), JSON.stringify(lost))
 
 // the team server register() starts is left running by the app's quit; it must not hold this process open
 const createServer = http.createServer
-let server: http.Server | undefined
 mock.method(http, 'createServer', (...a: Parameters<typeof createServer>) => (server = createServer(...a).unref()))
-// nor may a connection to it
-after(() => server?.closeAllConnections())
 
 const handlers = new Map<string, (...a: any[]) => any>()
 // a dismissed member's console can still be shutting down, so it counts as running here

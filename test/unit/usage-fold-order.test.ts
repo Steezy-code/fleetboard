@@ -47,7 +47,12 @@ let starts = 0
 const start = async () => {
   const mod: typeof import('../../src/main/usage') = await import(`../../src/main/usage.ts?order=${++starts}`)
   const on: Record<string, (e: unknown, ...a: any[]) => any> = {}
+  // but for its scan a moment later: the apps of earlier tests are still there, and one whose clock was turned
+  // would save its own cache over that of the test that runs by then
+  const later = globalThis.setTimeout
+  globalThis.setTimeout = (() => {}) as never
   mod.register({ ipc: { handle: (name: string, f: any) => (on[name] = f) }, emit: () => {} } as any)
+  globalThis.setTimeout = later
   return {
     claude: async (force = false) => (await on['usage:tokens']!(null, { force })).agents.claude,
     limits: () => on['usage:limits']!(null, 'claude'),
