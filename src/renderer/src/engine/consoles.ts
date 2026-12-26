@@ -6,6 +6,7 @@ import { request, on } from '../lib/api'
 import { shows } from '../lib/onScreen'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
+import { toggleCollapsed } from '../board/fold'
 import { setActivity } from './activity'
 
 // Console lifecycle shared by the board, the composer, the orchestrator, voice and loops.
@@ -253,26 +254,46 @@ export function sendToConsole(id: string, text: string, submit = true) {
   window.fb.send('pty:paste', id, text.trim(), submit)
 }
 
-/** Go to a console, on whichever workspace it is. */
-export function showConsole(id: string) {
+/** Go to a console, on whichever workspace it is. Without `keys` they stay in the bar, but whoever is in a terminal goes along. */
+export function showConsole(id: string, keys = true) {
   const app = useApp.getState()
   const ws = app.project?.workspaces.find((w) => w.nodes.some((n) => n.id === id))
   if (!ws) return
   if (ws.id !== app.project?.activeWorkspaceId) app.switchWorkspace(ws.id)
   setTimeout(() => {
-    useApp.getState().focusItem(id)
-    typeInto(id)
+    const app = useApp.getState()
+    if (app.focusedNode !== id) {
+      // another one that fills the screen would stay in front of it, and in a folded group it is hidden
+      if (app.focusedNode) app.exitFocus()
+      const ws = activeWs()
+      const group = ws?.nodes.find((n) => n.id === id)?.groupId
+      if (group && ws?.groups.find((g) => g.id === group)?.collapsed) toggleCollapsed(group)
+      app.focusItem(id)
+    }
+    if (keys || document.activeElement?.closest('.console-body')) typeInto(id)
   }, 60)
 }
 
-/** Put the keyboard in a console's terminal, once it is there (it may be just made) and drawn (off screen nothing takes the focus). */
-export function typeInto(id: string, tries = 10) {
-  const el = document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"] .xterm-helper-textarea`)
-  if (el?.checkVisibility()) {
+let waiting: ReturnType<typeof setTimeout> | undefined
+// whoever clicks has the keys where they want them
+window.addEventListener('pointerdown', () => clearTimeout(waiting), true)
+
+/** Put the keyboard in a console's terminal, once it is there (it may be just made) and drawn (off screen or folded away nothing takes the focus). */
+function typeInto(id: string, tries = 10) {
+  clearTimeout(waiting)
+  const tile = `[data-node-id="${CSS.escape(id)}"]`
+  const at = document.activeElement as HTMLElement | null
+  // also when it never gets them: an Enter would say yes to what the other one asks
+  if (at?.closest('.console-body') && !at.closest(tile)) at.blur()
+  const { panel, confirms } = useApp.getState()
+  // what opened meanwhile has them
+  if (panel || confirms.length) return
+  const el = document.querySelector<HTMLElement>(`${tile} .xterm-helper-textarea`)
+  if (el?.checkVisibility({ visibilityProperty: true })) {
     // (a second Enter of what brought it here would say yes to what it asks)
     shows('keys', {})
     el.focus({ preventScroll: true })
-  } else if (tries) setTimeout(() => typeInto(id, tries - 1), 100)
+  } else if (tries) waiting = setTimeout(() => typeInto(id, tries - 1), 100)
 }
 
 /** Files dropped on a console: their paths are typed in it, as a terminal does. */

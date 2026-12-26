@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { agentById } from '@shared/agents'
 import { allConsoles, useApp } from '../state/store'
-import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
+import { isLive, isShell, showConsole, spawnConsoles } from '../engine/consoles'
 import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
@@ -55,11 +55,7 @@ export const draftInBar = (text: string, team = false) => useHelm.setState((s) =
 export function startOne(prompt?: string, keys = false, agentId = useApp.getState().settings.defaultAgent) {
   const { newTune } = useApp.getState().settings
   const [id] = spawnConsoles({ agentId, initialPrompt: prompt || undefined, ...(agentById(agentId)?.tune && newTune) })
-  if (!id) return
-  setTimeout(() => {
-    useApp.getState().focusItem(id)
-    if (keys) typeInto(id)
-  }, 60)
+  if (id) showConsole(id, keys)
   return id
 }
 
@@ -137,8 +133,7 @@ export function runSlash(text: string): boolean {
     else {
       void tellClaude(text)
       // many of them answer with a menu in the terminal
-      app.focusItem(id)
-      typeInto(id)
+      showConsole(id)
     }
     return true
   }
