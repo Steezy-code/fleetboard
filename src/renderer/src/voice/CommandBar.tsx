@@ -6,7 +6,7 @@ import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentColor, agentLabel } from '../engine/consoles'
 import { STATUS_TEXT } from '../orchestration/fleet'
 import { nameOf, norm } from './actions'
-import { barConsole, digit, enter, runSlash, switchBar, useBar, useToTeam } from './bar'
+import { barConsole, digit, enter, switchBar, useBar, useToTeam } from './bar'
 import { ModelPicker } from './ModelPicker'
 import { slashOptions } from './slash'
 import { cancelPending, runCommand } from './planner'
@@ -262,8 +262,7 @@ export function CommandInput({
   const accept = (o: MentionOption) => {
     if (o.slash) {
       setText('')
-      useBar.setState({ once: false })
-      return void runSlash(`/${o.token}`)
+      return enter(`/${o.token}`)
     }
     const before = text.slice(0, caret).replace(/@([\p{L}\p{M}\p{N}_.-]*)$/u, `@${o.token} `)
     const after = text.slice(caret).replace(/^\S*\s?/, '')

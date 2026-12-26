@@ -280,7 +280,7 @@ test('a stuck console is asked in its own terminal at once, also one of a team, 
 test('a console that asks something by the time of the pick is shown, and the user is told that nothing was typed', async (t) => {
   let shown = 0
   Object.assign(globalThis, { CSS: { escape: (s: string) => s } })
-  document.querySelector = (() => ({ focus: () => shown++ })) as never
+  document.querySelector = (() => ({ checkVisibility: () => true, focus: () => shown++ })) as never
   for (const ask of [() => ipc.handle('pty:prompt', () => ({ question: 'Run rm -rf build?', options: [] })), () => useApp.getState().setStatus('a', 'needs-you')]) {
     await stuck(t)
     later(t)

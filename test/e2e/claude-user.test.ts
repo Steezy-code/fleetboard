@@ -27,7 +27,10 @@ const bar = async (text: string, enter = true) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, text)
     el.dispatchEvent(new Event('input', { bubbles: true }))
   }, { sel: BAR, text })
-  if (enter) await press(BAR, 'Enter')
+  if (!enter) return
+  // the key of its last letter: without one between them, a second Enter would be the first one once more (Overlays.tsx)
+  await press(BAR, text.slice(-1))
+  await press(BAR, 'Enter')
 }
 const starts = () => app.fakeLog((e) => e.event === 'start')
 const prompts = () => app.fakeLog((e) => e.event === 'prompt').map((e) => e.prompt as string)

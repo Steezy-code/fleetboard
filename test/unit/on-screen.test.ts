@@ -159,6 +159,8 @@ test('with the computer’s clock set back an answer counts as before', (t) => {
   noteListening()
   for (const act of [typed(''), () => digit(1), click('Allow'), said('yes')]) act()
   assert.deepEqual(log, ['Allow', 'Allow', 'Allow', 'Allow'])
+  // (the window's own clock never goes back, and in the other tests it is this one)
+  wait(3_600_000)
 })
 
 for (const [what, { before, change, ways, does }] of Object.entries(CHANGES))

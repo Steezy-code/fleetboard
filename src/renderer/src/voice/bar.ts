@@ -1,12 +1,12 @@
 import { create } from 'zustand'
 import { agentById } from '@shared/agents'
 import { allConsoles, useApp } from '../state/store'
-import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
+import { isLive, isShell, showConsole, spawnConsoles } from '../engine/consoles'
 import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
 import { frontItem, openItem, runAction as runInboxAction, sayAnswered } from '../fleet/inboxModel'
-import { settled } from '../lib/onScreen'
+import { SETTLE_MS, settled } from '../lib/onScreen'
 import { forOracle, held, onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
@@ -55,11 +55,7 @@ export const draftInBar = (text: string, team = false) => useHelm.setState((s) =
 export function startOne(prompt?: string, keys = false, agentId = useApp.getState().settings.defaultAgent) {
   const { newTune } = useApp.getState().settings
   const [id] = spawnConsoles({ agentId, initialPrompt: prompt || undefined, ...(agentById(agentId)?.tune && newTune) })
-  if (!id) return
-  setTimeout(() => {
-    useApp.getState().focusItem(id)
-    if (keys) typeInto(id)
-  }, 60)
+  if (id) showConsole(id, keys)
   return id
 }
 
@@ -71,9 +67,14 @@ export function digit(n: number): boolean {
   return true
 }
 
+/** When Enter last sent words. */
+let sentAt = -Infinity
+
 /** Enter in the bar, with what is typed there. */
 export function enter(t: string) {
   if (!t) {
+    // the same Enter once more is for the words, not for a card
+    if (performance.now() - sentAt <= SETTLE_MS) return
     // Oracle's first suggestion, else the Inbox's highlighted answer
     if (held() || !settled()) return
     if (primaryIndex() != null) return void runHelmOption()
@@ -82,6 +83,7 @@ export function enter(t: string) {
     if (item && p >= 0) void runInboxAction(item, p)
     return
   }
+  sentAt = performance.now()
   const { card } = useHelm.getState()
   const oracles = forOracle(t)
   // a question or finished work in front: the words go to that agent
@@ -137,8 +139,7 @@ export function runSlash(text: string): boolean {
     else {
       void tellClaude(text)
       // many of them answer with a menu in the terminal
-      app.focusItem(id)
-      typeInto(id)
+      showConsole(id)
     }
     return true
   }

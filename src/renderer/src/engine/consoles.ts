@@ -3,9 +3,11 @@ import { NOTHING_PAUSED, pauseNotes, type Doubt, type Freeze, type PauseResult }
 import { agentById } from '@shared/agents'
 import { newLimit } from '@shared/limit'
 import { request, on } from '../lib/api'
-import { shows } from '../lib/onScreen'
+import { covers, shows } from '../lib/onScreen'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
+import { toggleCollapsed } from '../board/fold'
+import { goneTo } from '../ui/useDialog'
 import { setActivity } from './activity'
 
 // Console lifecycle shared by the board, the composer, the orchestrator, voice and loops.
@@ -253,26 +255,68 @@ export function sendToConsole(id: string, text: string, submit = true) {
   window.fb.send('pty:paste', id, text.trim(), submit)
 }
 
-/** Go to a console, on whichever workspace it is. */
-export function showConsole(id: string) {
+/** Go to a console, on whichever workspace it is. Without `keys` they stay in the bar, but whoever is in a terminal goes along. */
+export function showConsole(id: string, keys = true) {
+  clearTimeout(going)
   const app = useApp.getState()
   const ws = app.project?.workspaces.find((w) => w.nodes.some((n) => n.id === id))
   if (!ws) return
   if (ws.id !== app.project?.activeWorkspaceId) app.switchWorkspace(ws.id)
   setTimeout(() => {
-    useApp.getState().focusItem(id)
-    typeInto(id)
+    const app = useApp.getState()
+    if (app.focusedNode !== id) {
+      // another one that fills the screen would stay in front of it, and in a folded group it is hidden
+      if (app.focusedNode) app.exitFocus()
+      const ws = activeWs()
+      const group = ws?.nodes.find((n) => n.id === id)?.groupId
+      if (group && ws?.groups.find((g) => g.id === group)?.collapsed) toggleCollapsed(group)
+      app.focusItem(id)
+    }
+    if (keys || document.activeElement?.closest('.console-body')) typeInto(id)
+    else goneTo(() => typeInto(id))
   }, 60)
 }
 
-/** Put the keyboard in a console's terminal, once it is there (it may be off screen, or just made). */
-export function typeInto(id: string, tries = 10) {
-  const el = document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"] .xterm-helper-textarea`)
-  if (el) {
+/** When a key last went down in a terminal. */
+let typed = -Infinity
+window.addEventListener('keydown', (e) => {
+  if ((e.target as Element).closest?.('.console-body')) typed = performance.now()
+}, true)
+let going: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Go to a console because a plan or somebody's voice says so: whoever types in a terminal ends the sentence first, as the
+ * rest of it would answer what this one asks. Not any more once the user has gone to something else, or after 5 seconds.
+ * ponytail: the plan's next steps do not wait, so one that starts a console starts it in the workspace that is still open
+ */
+export function showSoon(id: string, selection = useApp.getState().selection, asked = performance.now()) {
+  clearTimeout(going)
+  const now = performance.now()
+  if (useApp.getState().selection !== selection || now - asked > 5000) return
+  if (now - typed < 1000) going = setTimeout(() => showSoon(id, selection, asked), 100)
+  else showConsole(id, false)
+}
+
+let waiting: ReturnType<typeof setTimeout> | undefined
+// whoever clicks has the keys where they want them
+window.addEventListener('pointerdown', () => clearTimeout(waiting), true)
+
+/** Put the keyboard in a console's terminal, once it is there (it may be just made) and drawn (off screen or folded away nothing takes the focus). */
+function typeInto(id: string, tries = 10) {
+  clearTimeout(waiting)
+  const tile = `[data-node-id="${CSS.escape(id)}"]`
+  const at = document.activeElement as HTMLElement | null
+  // also when it never gets them: an Enter would say yes to what the other one asks
+  if (at?.closest('.console-body') && !at.closest(tile)) at.blur()
+  const { panel, confirms } = useApp.getState()
+  // what opened meanwhile has them
+  if (covers(panel?.name) || confirms.length) return goneTo(() => typeInto(id))
+  const el = document.querySelector<HTMLElement>(`${tile} .xterm-helper-textarea`)
+  if (el?.checkVisibility({ visibilityProperty: true })) {
     // (a second Enter of what brought it here would say yes to what it asks)
     shows('keys', {})
     el.focus({ preventScroll: true })
-  } else if (tries) setTimeout(() => typeInto(id, tries - 1), 100)
+  } else if (tries) waiting = setTimeout(() => typeInto(id, tries - 1), 100)
 }
 
 /** Files dropped on a console: their paths are typed in it, as a terminal does. */
