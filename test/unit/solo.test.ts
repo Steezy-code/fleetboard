@@ -227,7 +227,7 @@ test('a merge that cannot be made leaves the checkout as it was', async () => {
   assert.equal(fs.readFileSync(path.join(repo, 'keep', '.env'), 'utf8'), 'KEY=mine')
   fs.rmSync(path.join(repo, 'keep'), { recursive: true })
   commit(repo, 'app/a.txt', 'mine')
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /^Error: Not merged: it would end in a conflict in app\/a\.txt\. Nothing was changed\. /)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /^Error: Not merged: it would end in a conflict in app\/a\.txt\. Your checkout is as it was\. /)
   assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'mine')
   assert.equal(g(repo, 'status', '--porcelain'), '')
 })

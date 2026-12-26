@@ -440,6 +440,40 @@ test('a look that lands while the files are committed is not taken for one of th
   await app.waitFor(canMerge, { label: 'a look that has the commit' })
 })
 
+test('a merge that is refused after that look says why, and Finish follows what you and the agent do about it', async () => {
+  const { cwd } = await toFinish('order.ts')
+  const main = git(sb, repo, 'branch', '--show-current')
+  const merge = async (why: string) => {
+    await app.waitFor(canMerge, { label: 'a look that is up to date' })
+    await app.click('.btn.primary', 'Merge')
+    await app.waitFor(async () => (await said()).some((t) => t.startsWith(why)), { label: why })
+  }
+  fs.writeFileSync(path.join(repo, 'order.ts'), 'mine\n')
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await said()).includes(NEW('order.ts')), { label: 'what the commit brought' })
+  await merge('Not merged, and your checkout is as it was: you have work in order.ts that is not committed, ')
+  assert.equal(fs.readFileSync(path.join(repo, 'order.ts'), 'utf8'), 'mine\n')
+
+  // you commit it, on another branch
+  git(sb, repo, 'checkout', '-q', '-b', 'side')
+  git(sb, repo, 'add', 'order.ts')
+  git(sb, repo, 'commit', '-qm', 'mine')
+  await app.waitFor(async () => (await app.texts('.modal')).some((t) => t.includes(' into side')), { label: 'the branch you are on now' })
+  await merge('Not merged: it would end in a conflict in order.ts. Your checkout is as it was. Have the agent merge side into its branch ')
+  await shot('finish-conflict')
+
+  assert.throws(() => git(sb, cwd, 'merge', '-q', 'side'))
+  fs.writeFileSync(path.join(cwd, 'order.ts'), 'both\n')
+  git(sb, cwd, 'commit', '-qam', 'settled')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('3 commits')), { label: 'what the agent did' })
+  await app.waitFor(canMerge, { label: 'a look that has it' })
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => app.eval(() => !document.querySelector('.modal')), { timeout: 30_000, label: 'merged' })
+  assert.equal(git(sb, repo, 'show', 'side:order.ts'), 'both')
+  await app.waitFor(() => !fs.existsSync(cwd), { timeout: 30_000, label: 'the worktree gone' })
+  git(sb, repo, 'checkout', '-q', main)
+})
+
 test('Finish closed while it reads says all the same that nothing is merged', async () => {
   const { id, cwd, was } = await toFinish('late.ts')
   const name = (await nodes()).find((n) => n.id === id).data.name

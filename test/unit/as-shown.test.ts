@@ -453,7 +453,7 @@ test('a merge that would end in a conflict is not started: an edit that is not c
   const names = 'gone.txt, mine.txt, moved.txt, theirs.txt'
   const at = await solo(clash, clashing, '')
   const p = await at.look()
-  await refused(at.d, () => at.merge(p), `Not merged: it would end in a conflict in ${names}. Nothing was changed. Have the agent merge main into its branch and settle that there, then look again.`)
+  await refused(at.d, () => at.merge(p), `Not merged: it would end in a conflict in ${names}. Your checkout is as it was. Have the agent merge main into its branch and settle that there, then look again.`)
   assert.equal(await at.merge(p), '')
 
   const crew = teams.get('clash')!
@@ -476,7 +476,7 @@ test('a merge that would end in a conflict is not started: an edit that is not c
   fs.rmSync(path.join(crew.top, 'theirs.txt'))
   assert.match(await lead(), /^Merged Worker's work /)
   await teamOf('clash')
-  await refused(crew.d, crew.merge, `Not merged: it would end in a conflict in ${names}. Nothing was changed. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`)
+  await refused(crew.d, crew.merge, `Not merged: it would end in a conflict in ${names}. Your checkout is as it was. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`)
   assert.equal(await crew.merge(), '')
 })
 
@@ -642,7 +642,7 @@ test('a merge driver that works in the file itself leaves nothing there before t
   const at = await solo((top) => commit(top, 'work', { [LOCK]: 'theirs\n' }), locked, '')
   const p = await at.look()
   await mend(at.d, at.d, () => at.merge(p), {
-    conflict: `Not merged: it would end in a conflict in ${LOCK}. Nothing was changed. Have the agent merge main into its branch and settle that there, then look again.`,
+    conflict: `Not merged: it would end in a conflict in ${LOCK}. Your checkout is as it was. Have the agent merge main into its branch and settle that there, then look again.`,
     edit: `Not merged, and your checkout is as it was: ${notCommitted(LOCK)}`,
     done: /^$/
   })
@@ -659,7 +659,7 @@ test('a merge driver that works in the file itself leaves nothing there before t
   })
   await teamOf('locks')
   await mend(crew.d, crew.d, crew.merge, {
-    conflict: `Not merged: it would end in a conflict in ${LOCK}. Nothing was changed. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`,
+    conflict: `Not merged: it would end in a conflict in ${LOCK}. Your checkout is as it was. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`,
     edit: `Not merged: ${notCommitted(LOCK)} The work stays on ${crew.branch}.`,
     done: /^$/
   })

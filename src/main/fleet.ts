@@ -789,7 +789,7 @@ export async function foretold(cwd: string, commit: string, { tree, driven }: To
 export const wouldOverwrite = (files: string[]) => `it would overwrite ${files.slice(0, 5).join(', ')}${andMore(files)}, which git does not track here. Move ${files.length === 1 ? 'it' : 'them'} aside, then`
 
 /** Where a merge would end in a conflict, as a sentence for the user says it. Git does not always name a file. */
-export const inConflict = (files: string[]) => `it would end in a conflict${files.length ? ` in ${files.slice(0, 5).join(', ')}${andMore(files)}` : ''}. Nothing was changed.`
+export const inConflict = (files: string[]) => `it would end in a conflict${files.length ? ` in ${files.slice(0, 5).join(', ')}${andMore(files)}` : ''}. Your checkout is as it was.`
 
 /** What a merge does to a checkout. */
 export interface Touches {

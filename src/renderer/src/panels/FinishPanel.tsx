@@ -49,6 +49,8 @@ export default function FinishPanel({ id }: { id?: string }) {
   const node = allConsoles().find((c) => c.id === id)
   const cwd = node?.data.soloBranch ? node.data.cwd : ''
   const status = useGitStatus(cwd)
+  /** the checkout it is merged into: a commit there, or another branch, makes what is shown another one */
+  const { status: mine } = useGitStatus(project?.path)
   // the link to the project's own node_modules is not work
   const files = (status.status?.files ?? []).filter((f) => !(LINKED_DIRS as readonly string[]).includes(f.path.replace(/\/$/, '')))
   const [seen, setSeen] = useState<SoloPreview | null>(null)
@@ -108,7 +110,7 @@ export default function FinishPanel({ id }: { id?: string }) {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [read, status.version, again])
+  }, [read, status.version, mine?.branch, mine?.oid, again])
 
   if (!at || !node) return <Modal title="Finish worktree"><div className="empty">Open this from a console that has its own worktree.</div></Modal>
 
