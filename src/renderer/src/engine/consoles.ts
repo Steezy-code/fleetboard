@@ -265,10 +265,10 @@ export function showConsole(id: string) {
   }, 60)
 }
 
-/** Put the keyboard in a console's terminal, once it is there (it may be off screen, or just made). */
+/** Put the keyboard in a console's terminal, once it is there (it may be just made) and drawn (off screen nothing takes the focus). */
 export function typeInto(id: string, tries = 10) {
   const el = document.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"] .xterm-helper-textarea`)
-  if (el) {
+  if (el?.checkVisibility()) {
     // (a second Enter of what brought it here would say yes to what it asks)
     shows('keys', {})
     el.focus({ preventScroll: true })

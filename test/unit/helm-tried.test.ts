@@ -439,7 +439,7 @@ test('one that has become a shell since gets no step at the click either, and no
 
 test('at the click its console is looked at again: one that asks something, is paused or has ended gets nothing', async (t) => {
   Object.assign(globalThis, { CSS: { escape: (s: string) => s } })
-  document.querySelector = (() => ({ focus: () => {} })) as never
+  document.querySelector = (() => ({ checkVisibility: () => true, focus: () => {} })) as never
   const now: [() => void, string][] = [
     [() => ipc.handle('pty:prompt', () => ({ question: 'Run rm -rf build?', options: [] })), 'Maya is asking you something, so nothing was typed. Answer that first.'],
     [() => useApp.setState({ statuses: { a: 'paused' } }), 'Maya is paused, so nothing was sent.'],
