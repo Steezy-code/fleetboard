@@ -304,6 +304,40 @@ const looks = (how: 'answered' | 'refused' | 'held' | 'newest' | 'elsewhere') =>
     })
   } 0`)
 
+/** What you do while main is at what `ask` asks of it on this channel: Escape closes the panel, and a file is opened and typed in. Then main answers. */
+async function meanwhile(channel: string, ask: () => Promise<unknown>) {
+  await app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const real = all.get('${channel}')
+    globalThis.go = null
+    all.set('${channel}', async (...args) => {
+      all.set('${channel}', real)
+      const answer = await real(...args)
+      await new Promise((r) => (globalThis.go = r))
+      return answer
+    })
+  } 0`)
+  await ask()
+  await app.waitFor(() => app.evalMain('!!go'), { timeout: 30_000, label: `${channel}, held` })
+  await app.press('Escape', 'Escape', 27)
+  await app.waitFor(async () => (await state('s.panel')) === null, { label: 'the panel closed' })
+  await app.eval((p) => (window as any).__fleetboard.useApp.getState().openPanel('code', { path: p }), path.join(repo, 'README.md'))
+  await app.waitFor(async () => (await typed())?.startsWith('# demo'), { label: 'the file open' })
+  await app.eval(() => document.querySelector<HTMLElement>('.modal textarea')!.focus())
+  await fill('.modal textarea', TYPED)
+  // the key of its last letter: without one between them, the next Escape could be this one once more (Overlays.tsx)
+  await press(TYPED.at(-1)!)
+  await app.evalMain('go()')
+}
+const TYPED = 'not saved yet'
+const typed = () => app.eval(() => document.querySelector<HTMLTextAreaElement>('.modal textarea')?.value)
+/** what was opened and typed meanwhile is as it was, and has the keys */
+const stillThere = async () => {
+  assert.equal(await typed(), TYPED)
+  assert.ok(await app.eval(() => document.activeElement === document.querySelector('.modal textarea')), 'the keys')
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+}
+
 test('a file that is committed on the way to the merge is looked through, and the merge waits once for what turns up', async () => {
   const { cwd, was } = await toFinish('mail.ts')
   await fill('[aria-label="Commit message"]', 'Send mail')
@@ -530,6 +564,47 @@ test('Finish closed while it reads says all the same that nothing is merged', as
   assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
 })
 
+test('what you open while Finish merges stays open, with what you typed in it, and you are told of the merge', async () => {
+  const { cwd, branch, was } = await toFinish('under.ts')
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(canMerge, { label: 'the panel, waiting' })
+  await meanwhile('solo:merge', () => app.click('.btn.primary', 'Merge'))
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.startsWith(`Merged ${branch} into `)), { timeout: 30_000, label: 'the toast' })
+  await shot('finish-behind')
+  assert.notEqual(git(sb, repo, 'rev-parse', 'HEAD'), was)
+  assert.ok(!fs.existsSync(cwd), 'the worktree is gone')
+  await stillThere()
+})
+
+test('what you open while a new console gets its worktree, or while the digest is written, stays open too', async () => {
+  const before = (await nodes()).map((n) => n.id)
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('spawn', { agentId: 'claude' }))
+  await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Give each console its own git worktree"]')), { label: 'the spawn panel' })
+  await app.click('[aria-label="Give each console its own git worktree"]')
+  await meanwhile('solo:create', () => app.click('.modal-foot .btn.primary', 'Start'))
+  await app.waitFor(async () => (await nodes()).some((n) => !before.includes(n.id)), { label: 'the console' })
+  await sleep(500)
+  await stillThere()
+
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('journal'))
+  await app.waitFor(() => app.eval(() => !!document.querySelector('.drawer [title="Write today’s digest"]')), { label: 'the Night log' })
+  await app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const real = all.get('usage:tokens')
+    all.set('usage:tokens', async (...args) => {
+      all.set('usage:tokens', real)
+      await new Promise((r) => setTimeout(r, 1500))
+      return real(...args)
+    })
+  } 0`)
+  await app.click('.drawer [title="Write today’s digest"]')
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openDrawer('git'))
+  await app.waitFor(() => state<boolean>('s.project.workspaces.some((w) => w.nodes.some((n) => n.data?.digest))'), { label: 'the digest' })
+  await sleep(300)
+  assert.equal(await state('s.drawer?.name'), 'git')
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closeDrawer())
+})
+
 test('a pull request waits the same way, and then pushes the commit that was shown', async (t) => {
   // see pathWithoutAgents: the real one would be started, and asked for a pull request
   const gh = programFile('gh', { PATH: await app.evalMain<string>('process.env.PATH') })
@@ -561,8 +636,10 @@ test('a pull request waits the same way, and then pushes the commit that was sho
   const shown = git(sb, cwd, 'rev-parse', 'HEAD')
   await looks('held')
   git(sb, cwd, 'commit', '-q', '--allow-empty', '-m', 'Not seen by anyone')
-  await app.click('.modal-foot .btn', 'Open draft PR')
+  await meanwhile('solo:pr', () => app.click('.modal-foot .btn', 'Open draft PR'))
   await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('The branch is pushed and has its pull request.')), { label: 'the pull request' })
+  await sleep(300)
+  await stillThere()
   await looks('answered')
   assert.equal(pushed(), `refs/heads/${branch} ${shown}`, 'that commit, on its branch, and nothing else')
   assert.deepEqual(pulls().map((a) => a.slice(0, 7)), [['pr', 'create', '--draft', '--base', git(sb, repo, 'branch', '--show-current'), '--head', branch]])
@@ -577,6 +654,18 @@ test('a team lead starts with the model and effort set for its role', async () =
   const s = await app.waitFor(() => starts().find((e) => e.role === 'lead'), { timeout: 30_000, label: 'the lead started' })
   assert.match(s.args.join(' '), /--model opus/)
   assert.match(s.args.join(' '), /--effort max/)
+})
+
+test('a playbook closes only its own form once its Lead has started', async () => {
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('presets', { playbook: 'hotfix', inputs: { bug: 'the heron is slow' } }))
+  await app.waitFor(async () => (await app.texts('.pb-form .btn.primary')).length, { label: 'the form' })
+  await meanwhile('fleet:startLead', async () => {
+    await app.click('.pb-form .btn.primary', 'Run playbook')
+    await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard.useCharter.getState().pending), { timeout: 60_000, label: 'the charter' })
+    await app.eval(() => (window as any).__fleetboard.useCharter.getState().confirm())
+  })
+  await sleep(1000)
+  await stillThere()
 })
 
 test('nothing went wrong in the window on the way', () => assert.deepEqual(app.rendererErrors, []))

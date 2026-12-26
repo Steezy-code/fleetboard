@@ -64,6 +64,7 @@ export default function SpawnPanel({ agentId: initial, count: initialCount }: { 
         : { autoApprove: yolo })
     }
     let ids: string[]
+    const mine = useApp.getState().panel
     setBusy(true)
     try {
       ids = isolated ? await spawnIsolated(opts) : spawnConsoles(opts)
@@ -74,7 +75,8 @@ export default function SpawnPanel({ agentId: initial, count: initialCount }: { 
       setBusy(false)
     }
     const [first] = ids
-    useApp.getState().closePanel()
+    // git takes a while for a worktree: what was opened meanwhile stays
+    if (useApp.getState().panel === mine) useApp.getState().closePanel()
     if (first) count === 1 ? showConsole(first) : setTimeout(() => useApp.getState().fitAll(), 60)
   }
 
