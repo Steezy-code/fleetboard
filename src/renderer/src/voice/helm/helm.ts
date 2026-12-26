@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import { coerceCharter } from '@shared/charter'
 import { allConsoles, useApp } from '../../state/store'
 import { extractJson, runCli, uid } from '../../lib/api'
+import { shows } from '../../lib/onScreen'
 import { activeLead, sendGoal } from '../../engine/fleet'
 import { playbookById } from '../../playbooks/catalog'
 import { runPlaybook } from '../../playbooks/run'
@@ -77,6 +78,8 @@ interface HelmState {
 }
 
 export const useHelm = create<HelmState>(() => ({ card: null, tried: null, thinking: false, draft: null }))
+// (a card whose route has run is the same card)
+useHelm.subscribe(({ card, tried }) => shows('oracle', card?.id ?? tried))
 
 export const dismissHelm = () => useHelm.setState({ card: null, tried: null })
 

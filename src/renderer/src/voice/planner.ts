@@ -37,7 +37,8 @@ import {
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
 import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, takesAnswer, useHelm, wordsOf } from './helm/helm'
-import { cardOf, cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { settled } from '../lib/onScreen'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -776,14 +777,19 @@ export function inboxPick(said: string): number | 'next' | null {
   return null
 }
 
+/** Said in the caption, unless that is behind a dialog, or has the plan and no room for a reply. */
+function tell(line: string) {
+  const app = useApp.getState()
+  if (!app.confirms.length && !useVoice.getState().pending) showReply(line)
+  else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
+}
+
 /** Tells the user what to do where a bare answer went to nobody. */
 function unanswered() {
-  const app = useApp.getState()
-  const dialog = app.confirms.length > 0
-  // (the caption is behind a dialog, or has the plan and no room for a reply)
-  const line = `Nothing was answered. ${dialog ? 'Click a button in the open question first.' : 'Say “confirm” or “cancel” for the plan, or click a button.'}`
-  if (!dialog && !useVoice.getState().pending) showReply(`Nothing was answered. Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`)
-  else if (!app.toasts.some((t) => t.text === line)) app.toast(line, 'warn')
+  tell(`Nothing was answered. ${
+    useApp.getState().confirms.length ? 'Click a button in the open question first.'
+    : useVoice.getState().pending ? 'Say “confirm” or “cancel” for the plan, or click a button.'
+    : `Close Oracle's ${useHelm.getState().tried ? 'summary first, or click its' : 'card first, or click a'} button.`}`)
 }
 
 /**
@@ -808,9 +814,9 @@ export function forOracle(text: string): boolean {
   return (!!useVoice.getState().pending && (CONFIRM_RE.test(words) || ONLY_CANCEL.test(words))) || (!!useHelm.getState().tried && CLOSE.test(words))
 }
 
-/** Push-to-talk began: remember which Inbox card, and which question on it, the user is looking at as they speak. */
+/** Push-to-talk began: what the user says is about what is on screen now. */
 export function noteListening() {
-  setVoice({ heardFront: cardOf(openItem()) })
+  setVoice({ heardAt: Date.now() })
 }
 
 /** Entry point for the command bar, the chat drawer and push-to-talk. */
@@ -838,10 +844,11 @@ export async function runCommand(raw: string, source: Source) {
   const pick = pickHelmOption(words)
   const inbox = inboxPick(words)
   const { pending } = useVoice.getState()
-  // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the front, the
+  // Transcribing takes a moment, and what is in front can change meanwhile (a new charter takes the front, the
   // prompt is answered elsewhere): a "yes" said to one approval must not approve the next, nor run what is left
-  const moved = source === 'voice' && cardOf(openItem()) !== useVoice.getState().heardFront
-  const sayMoved = () => showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
+  const began = source === 'voice' ? useVoice.getState().heardAt : Date.now()
+  const moved = !settled(began)
+  const sayMoved = () => tell('What was in front has just changed, so nothing was answered.')
   const answer = (i: number) => {
     const f = openItem()
     if (!f || moved) return sayMoved()
@@ -878,7 +885,7 @@ export async function runCommand(raw: string, source: Source) {
   // 3. a plan that waits
   if (pending) {
     if (CANCEL_RE.test(light)) return cancelPending()
-    if (CONFIRM_RE.test(light)) return confirmPending()
+    if (CONFIRM_RE.test(light)) return settled(began, ['plan']) ? confirmPending() : sayMoved()
     setVoice({ pending: null })
     thread().add('system', 'Previous plan dropped.')
   }

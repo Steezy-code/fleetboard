@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { completionMotion } from '../ui/completionMotion'
 import { useMotion } from '../ui/motion'
+import { AnswerButton } from '../ui/AnswerButton'
 import { arrivedKeys, eventDuration } from '@shared/motion'
 import { request, errorText } from '../lib/api'
 import { useApp } from '../state/store'
@@ -21,7 +22,7 @@ import { VersionChip } from '../chrome/VersionChip'
 import { CharterCard } from './CharterCard'
 import { takesAnswer, useHelm } from '../voice/helm/helm'
 import { useVoice } from '../voice/thread'
-import { ago, cycleFront, frontItem, headOf, openConsole, press, readyBlocked, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
+import { ago, cycleFront, frontItem, headOf, openConsole, readyBlocked, runAction, setFront, toggleFolded, toggleInbox, useInbox, type InboxItem } from './inboxModel'
 
 // The Inbox, docked on top of the command bar: the front item in full, the rest a click (or Ctrl+I)
 // away. Number keys, Tab and Enter in the bar answer it (CommandBar.tsx); voice too (planner.ts).
@@ -198,9 +199,9 @@ export function InboxTray({ floating }: { floating?: boolean }) {
           {item.kind !== 'ask' && (
             <div className="it-actions">
               {item.actions.map((a, i) => (
-                <button key={a.label} className={`btn sm ${a.primary ? 'primary' : a.tone === 'deny' ? 'ghost' : ''}`} data-key={i < 9 ? i + 1 : undefined} onClick={() => press(item, i)}>
+                <AnswerButton key={a.label} className={`btn sm ${a.primary ? 'primary' : a.tone === 'deny' ? 'ghost' : ''}`} data-key={i < 9 ? i + 1 : undefined} onClick={() => runAction(item, i)}>
                   {a.label}
-                </button>
+                </AnswerButton>
               ))}
             </div>
           )}
@@ -360,13 +361,13 @@ export function Body({ item }: { item: InboxItem }) {
           <div className="it-q">{a.question}</div>
           <div className="it-opts">
             {a.options.map((o, i) => (
-              <button key={o} className={`it-opt ${a.recommended === i ? 'rec' : ''}`} onClick={() => press(item, i)}>
+              <AnswerButton key={o} className={`it-opt ${a.recommended === i ? 'rec' : ''}`} onClick={() => runAction(item, i)}>
                 <span className="it-opt-top" data-key={i + 1}>
                   {o}
                   {a.recommended === i && <span className="it-rec">{item.who} suggests</span>}
                 </span>
                 {a.notes?.[i] && <span className="it-opt-note">{a.notes[i]}</span>}
-              </button>
+              </AnswerButton>
             ))}
           </div>
         </>

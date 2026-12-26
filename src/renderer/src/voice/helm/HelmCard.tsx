@@ -7,6 +7,7 @@ import { playbookById } from '../../playbooks/catalog'
 import { PlaybookIcon } from '../../playbooks/PlaybooksView'
 import { useAboveBar } from '../Caption'
 import { useVoice } from '../thread'
+import { AnswerButton } from '../../ui/AnswerButton'
 import { shownText } from '@shared/ansi'
 import { describeAll, inFull } from '../actions'
 import { sendStep } from './notice'
@@ -153,12 +154,12 @@ function TriedParts({ doing, failed, tried, next, to }: Tried) {
       </dl>
       {to && (
         <div className="helm-opt">
-          <button className="helm-opt-main" onClick={() => void sendStep()}>
+          <AnswerButton className="helm-opt-main" onClick={sendStep}>
             <span className="helm-opt-icon">
               <Send size={14} />
             </span>
             <span className="helm-opt-label">Send this to {to.name}</span>
-          </button>
+          </AnswerButton>
         </div>
       )}
     </>
@@ -180,7 +181,7 @@ function OptionRow({ o, i, primary, enter, ran }: { o: HelmOption; i: number; pr
   const editable = o.kind === 'team' || o.kind === 'send'
   return (
     <div className={`helm-opt ${primary ? 'primary' : ''} ${ran ? 'ran' : ''}`}>
-      <button className="helm-opt-main" disabled={ran} title={title} onClick={() => runHelmOption(i)}>
+      <AnswerButton className="helm-opt-main" disabled={ran} title={title} onClick={() => runHelmOption(i)}>
         <span className="helm-opt-icon">{ran ? <Check size={14} /> : <KindIcon o={o} />}</span>
         <span className="helm-opt-text">
           <span className="helm-opt-label">
@@ -195,7 +196,7 @@ function OptionRow({ o, i, primary, enter, ran }: { o: HelmOption; i: number; pr
             <CornerDownLeft size={12} />
           </span>
         )}
-      </button>
+      </AnswerButton>
       {editable && !ran && (
         <button className="icon-btn helm-edit" title="Edit in the command bar" onClick={() => editHelmOption(i)}>
           <Pencil size={12} />

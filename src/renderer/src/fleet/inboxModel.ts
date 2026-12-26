@@ -8,6 +8,7 @@ import { delivered, useFleet } from '../engine/fleet'
 import { goesAlong } from '../orchestration/fleet'
 import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
+import { shows } from '../lib/onScreen'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
 import { ciItems, fixCi, useCi, type CiItem } from '../workbench/ciStore'
@@ -71,11 +72,11 @@ interface InboxUi {
    * if that turns out to be the wrong default.
    */
   folded: boolean
-  /** when the front item came into view: number keys and Enter wait a moment, so a new card is never answered by a key meant for something else */
-  shownAt: number
 }
 
-export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false, shownAt: 0 }))
+export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false }))
+// a new question is never answered by a key or a word that was meant for what was there before (lib/onScreen.ts)
+useInbox.subscribe(() => shows('inbox', cardOf(openItem())))
 
 const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()
@@ -86,21 +87,30 @@ const seen = (key: string, asks?: Approval | null) => {
   return was.at
 }
 
+const flat = (s = '') => s.replace(/\s+/g, ' ').trim()
 /**
- * Whether it is one question, drawn again: its lines break elsewhere in a console of another width, and more or less
- * of a long text can be in view. Not so for a command, which is read whole or not at all: a longer one is another one.
- *
- * ponytail: two in a row that read the same are one here, and to main (seenOf). Compare what the console printed
- * before them as well, if a "Continue?" that comes twice is ever answered by a key for the first.
+ * Whether a console waits with the same question as before, as far as that can be told: more or less of a long text can
+ * be in view. Not so for a command, which is read whole or not at all: a longer one is another one. Only for how long
+ * it has waited, and never for an answer (cardOf).
  */
 function sameQuestion(a: Approval, b: Approval): boolean {
-  const flat = (s = '') => s.replace(/\s+/g, ' ').trim()
   const [x, y] = [a, b].map((q) => flat(q.command ?? q.detail)) as [string, string]
   return flat(a.title) === flat(b.title) && (x === y || (!a.command && !b.command && !!x && !!y && (x.includes(y) || y.includes(x))))
 }
 
-/** Which card this is, and which question on it: what a key, a click or a spoken word is compared with. */
-export const cardOf = (i: InboxItem | null | undefined) => (i ? `${i.key} ${i.since}` : null)
+/**
+ * All that an answer to this card goes by: which card it is, the question in full, and its buttons. Only where the lines
+ * break makes no difference, which another width of the console changes. In doubt it is a new question: a moment more
+ * costs nothing, an answer to what nobody has read does.
+ *
+ * ponytail: two in a row that read the same are one here, and to main (seenOf), unless the console went on in between.
+ * Compare what it printed before them as well, if a "Continue?" that comes twice is ever answered by a key for the first.
+ */
+function cardOf(i: InboxItem | null): string | null {
+  if (!i) return null
+  const asks = i.kind === 'approval' ? i.approval : null
+  return JSON.stringify([i.key, i.since, ...[asks?.title, asks?.detail, asks?.command].map(flat), ...i.actions.map((a) => a.label)])
+}
 
 export function frontItem(): InboxItem | null {
   const { items, front } = useInbox.getState()
@@ -117,7 +127,7 @@ export function frontIndex(): number {
 }
 
 export function setFront(key: string) {
-  if (useInbox.getState().front !== key) useInbox.setState({ front: key, shownAt: Date.now() })
+  if (useInbox.getState().front !== key) useInbox.setState({ front: key })
 }
 
 export function cycleFront(dir: 1 | -1) {
@@ -132,12 +142,6 @@ export const toggleInbox = () => useInbox.setState((s) => ({ open: !s.open }))
 
 /** Fold the card away to its header, or bring it back. Folding also closes the list under it. */
 export const toggleFolded = () => useInbox.setState((s) => (s.folded ? { folded: false } : { folded: true, open: false }))
-
-/** A key or Enter can answer the front card, or Oracle's, only once it has been on screen a moment. */
-export const settled = (since = useInbox.getState().shownAt) => Date.now() - since > 600
-
-/** One of its buttons is pressed, by a key or a click. In its first moment that was meant for what was there before. */
-export const press = (item: InboxItem, i: number) => void (settled() && runAction(item, i))
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
@@ -612,12 +616,9 @@ function build() {
   // already there: it is what you came back to, and it is only ever there right as you do
   const welcome = !arrived && away && !dismissed.has(away.key) && !before.some((i) => i.key === away.key) ? away.key : null
   const keepFront = !arrived && !welcome && list.some((i) => i.key === front)
-  // the next question of a console comes up in the place of the one before
-  const [was, is] = [before, list].map((l) => cardOf(l.find((i) => i.key === front)))
   useInbox.setState({
     items: list,
     front: arrived?.key ?? welcome ?? (keepFront ? front : (list[0]?.key ?? null)),
-    ...(keepFront && is === was ? {} : { shownAt: Date.now() }),
     ...(arrived ? { folded: false } : {})
   })
 }

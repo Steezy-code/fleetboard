@@ -137,6 +137,105 @@ test('wherever the first question is answered, the one right behind it comes up 
   assert.deepEqual(app.rendererErrors, [])
 })
 
+// ---------------------------------------------------------------- with a real mouse and real keys
+
+const input = (kind: 'Mouse' | 'Key', params: object) => (app as any).cdp.send(`Input.dispatch${kind}Event`, params)
+type Point = { x: number; y: number }
+const down = (at: Point, clickCount = 1) => input('Mouse', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount })
+const up = (at: Point, clickCount = 1) => input('Mouse', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount })
+const box = (selector: string, text = '') =>
+  app.eval(({ selector, text }) => {
+    const r = [...document.querySelectorAll(selector)].find((e) => e.textContent?.includes(text))!.getBoundingClientRect()
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }
+  }, { selector, text })
+const ALLOW = '.it-card .it-actions button'
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const given = () => app.fakeLog((e) => e.event === 'dialog-answer').length
+const front = (command: string) => app.waitFor(() => app.eval((command) => (window as any).__fleetboard.useInbox.getState().items[0]?.approval?.command === command && document.querySelector('.it-card')?.textContent?.includes(command), command), { label: `the card for ${command}` })
+/** A console with one question right behind the other: the first is up, and long enough for an answer. */
+async function twoQuestions() {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  await send(id, 'clean up')
+  await front('ls -la')
+  await wait(800)
+  return id
+}
+async function answerBoth(id: string) {
+  while ((await app.status(id)) === 'needs-you') await app.click(ALLOW, 'Allow once').then(() => wait(700), () => {})
+  await app.waitStatus(id, 'idle')
+}
+
+test('a double click on a card that is folded away opens it, and allows nothing', async () => {
+  const id = await twoQuestions()
+  const allow = await box(ALLOW, 'Allow once')
+  await app.click('.it-top button[title="Fold the card away"]')
+  await wait(800)
+  const line = await box('.it-card.folded .it-head')
+  // where the button will be, on the line
+  const at = { x: allow.x, y: (Math.max(allow.top, line.top) + Math.min(allow.bottom, line.bottom)) / 2 }
+  assert.ok(at.y > allow.top && at.y < allow.bottom && at.y > line.top && at.y < line.bottom, 'the second click is on the button')
+  const before = given()
+  await down(at)
+  await up(at)
+  await wait(120)
+  await down(at, 2)
+  await up(at, 2)
+  await wait(900)
+  assert.equal(await app.eval(() => !!document.querySelector('.it-card.folded')), false, 'it is open')
+  assert.deepEqual([given() - before, await app.status(id)], [0, 'needs-you'])
+  await answerBoth(id)
+})
+
+test('a button that went down for one question, and an Enter that is held, do not answer the next', async () => {
+  const enter = (type: string, more = {}) => input('Key', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', ...more })
+  // Enter is held where the focus is; the mouse is held on the button while the first is answered in the console itself
+  for (const focus of ['.command-bar .command-input', ALLOW, null]) {
+    const id = await twoQuestions()
+    const before = given()
+    const at = await box(ALLOW, 'Allow once')
+    if (focus) {
+      await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), focus)
+      await enter('keyDown')
+    } else {
+      await down(at)
+      await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+    }
+    await front('rm -rf dist')
+    for (let i = 0; i < 25; i++) {
+      if (focus) await enter('keyDown', { autoRepeat: true })
+      await wait(60)
+    }
+    await (focus ? enter('keyUp') : up(at))
+    await wait(300)
+    assert.deepEqual([given() - before, await app.status(id)], [1, 'needs-you'], focus ?? 'the mouse')
+    await answerBoth(id)
+  }
+})
+
+test('for a moment the buttons of a new question look as if they take nothing yet: they stay where they are, and keep the focus', async () => {
+  const id = await twoQuestions()
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  const look = () => app.eval((s) => {
+    const all = [...document.querySelectorAll<HTMLElement>(s)]
+    return { off: all.map((b) => b.getAttribute('aria-disabled')), opacity: Number(getComputedStyle(all[0]!).opacity), at: all.map((b) => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round).join() }), focus: document.activeElement === all[0] }
+  }, ALLOW)
+  const ready = await look()
+  assert.deepEqual([ready.off, ready.opacity, ready.focus], [['false', 'false', 'false'], 1, true])
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  await wait(200)
+  const fresh = await look()
+  if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'not-ready.png'))
+  assert.deepEqual([fresh.off, fresh.opacity < 0.7, fresh.focus], [['true', 'true', 'true'], true, true])
+  await wait(700)
+  const after = await look()
+  if (process.env.E2E_SHOTS) await app.screenshot(path.join(process.env.E2E_SHOTS, 'ready.png'))
+  assert.deepEqual([after.off, after.opacity, after.focus, after.at], [ready.off, 1, true, fresh.at])
+  await answerBoth(id)
+  assert.deepEqual(app.rendererErrors, [])
+})
+
 test('a stale answer is refused and types nothing', async () => {
   const id = await spawnClaude()
   await app.waitStatus(id, 'idle')

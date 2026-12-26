@@ -17,7 +17,8 @@ const { useApp } = await import('@/state/store')
 const { useFleet } = await import('@/engine/fleet')
 const { wireConsoleEvents } = await import('@/engine/consoles')
 const { useTeamRules } = await import('@/fleet/teamRules')
-const { frontItem, press, readQuestions, refreshInbox, useInbox } = await import('@/fleet/inboxModel')
+const { frontItem, readQuestions, refreshInbox, runAction, useInbox } = await import('@/fleet/inboxModel')
+const { settled } = await import('@/lib/onScreen')
 const { digit, enter } = await import('@/voice/bar')
 const { noteListening, runCommand } = await import('@/voice/planner')
 
@@ -25,6 +26,7 @@ const ptys = new PtyManager(() => ({ isDestroyed: () => false, send: (channel: s
 clearInterval((ptys as any).tick)
 after(() => fs.rmSync(home, { recursive: true, force: true }))
 
+const press = (item: Parameters<typeof runAction>[0], i: number) => void (settled() && runAction(item, i))
 const settle = () => new Promise((r) => setTimeout(r, 40))
 const node = { id: 'a', type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: 'Maya', agentId: 'claude' } }
 /** what was typed into the console, and every status that the window was told */

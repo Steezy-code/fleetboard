@@ -5,6 +5,7 @@
 // Main keeps what a stop paused (main/stop.ts), so this runs the real one behind the window's channels,
 // over consoles that are only a status.
 import { ipc } from '../support/renderer-env'
+import '../support/long-there'
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

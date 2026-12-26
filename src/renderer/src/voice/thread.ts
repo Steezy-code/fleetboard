@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { uid } from '../lib/api'
 import { useApp } from '../state/store'
 import type { Action } from './actions'
+import { shows } from '../lib/onScreen'
 
 // Two small stores for the voice area:
 //  - useThread: every command, plan and reply (persisted to project extras 'thread', last 100)
@@ -109,10 +110,10 @@ interface VoiceState {
   /** cancels the running planner call */
   cancelThinking: (() => void) | null
   /**
-   * The Inbox card in front when push-to-talk began (cardOf): a spoken "allow" is about what that card asked, and only
-   * answers it if it is still the one in front once the words are transcribed (planner runCommand)
+   * When push-to-talk began: a spoken "allow" is about what was on screen then, and answers it only if that is still
+   * there once the words are transcribed (planner runCommand)
    */
-  heardFront: string | null
+  heardAt: number
 }
 
 export const useVoice = create<VoiceState>(() => ({
@@ -126,8 +127,9 @@ export const useVoice = create<VoiceState>(() => ({
   pending: null,
   download: null,
   cancelThinking: null,
-  heardFront: null
+  heardAt: 0
 }))
+useVoice.subscribe(({ pending }) => shows('plan', pending))
 
 export const setVoice = (patch: Partial<VoiceState>) => useVoice.setState(patch)
 

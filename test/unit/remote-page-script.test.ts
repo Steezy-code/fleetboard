@@ -169,11 +169,13 @@ async function phone(state: Record<string, any>) {
 }
 
 const base = { project: { id: 'p', name: 'P' }, consoles: [{ id: 'a', name: 'Maya', status: 'needs-you' }], approvals: [], asks: [], ready: null }
-const asking = (command: string) => ({ consoleId: 'a', name: 'Maya', title: 'Do you want to proceed?', detail: command, options: [{ label: 'Allow once', tone: 'allow', answer: { option: 'Yes', seen: command } }] })
+const asking = (command: string, ...more: string[]) => ({ consoleId: 'a', name: 'Maya', title: 'Do you want to proceed?', detail: command, options: [...more, 'Allow once'].map((label) => ({ label, tone: 'allow', answer: { option: label, seen: command } })) })
 const lead = (id: string, question: string) => ({ id, from: 'Lead', question, options: ['Yes'] })
 const done = (head: string) => ({ lead: 'Ada', goal: 'g', summary: 's', verification: 'unobserved', branch: 'fleet/x', commits: 1, files: 1, head })
 const CARDS: Record<string, { button: string; first: object; second: object; sent: RegExp }> = {
   'a question of a console': { button: 'Allow once', first: { ...base, approvals: [asking('ls')] }, second: { ...base, approvals: [asking('rm -rf build')] }, sent: /answer .*rm -rf build/ },
+  'a question that grew': { button: 'Allow once', first: { ...base, approvals: [asking('src/a.ts')] }, second: { ...base, approvals: [asking('src/a.tsx')] }, sent: /answer .*a\.tsx/ },
+  'a question with other buttons': { button: 'Allow once', first: { ...base, approvals: [asking('ls', 'Always')] }, second: { ...base, approvals: [asking('ls')] }, sent: /answer .*Allow once/ },
   'a question of the Lead': { button: 'Yes', first: { ...base, asks: [lead('1', 'Staging?')] }, second: { ...base, asks: [lead('2', 'Production?')] }, sent: /ask .*"2"/ },
   'the Ready card': { button: 'Merge into my checkout', first: { ...base, ready: done('aaa') }, second: { ...base, ready: done('bbb') }, sent: /merge .*bbb/ },
   'a card that another one moved down': { button: 'Yes', first: { ...base, asks: [lead('2', 'Production?')] }, second: { ...base, ready: done('aaa'), asks: [lead('2', 'Production?')] }, sent: /ask .*"2"/ }

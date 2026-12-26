@@ -41,7 +41,7 @@ beforeEach(() => {
   useFleet.setState({ state: null })
   // the real confirm waits on a dialog nobody is here to answer, and Discard asks for one
   useApp.setState({ project: project as any, statuses: {}, live: {}, toast: () => {}, confirm: async () => false } as any)
-  useInbox.setState({ items: [], front: null, open: false, folded: false, shownAt: 0 })
+  useInbox.setState({ items: [], front: null, open: false, folded: false })
   ipc.handle('usage:spentIn', () => ({}))
   ipc.handle('fleet:userMessage', () => true)
   ipc.handle('fleet:mergeReady', () => ({ ok: true }))

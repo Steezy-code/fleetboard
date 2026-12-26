@@ -138,6 +138,13 @@ button {
   opacity: 0.45;
   pointer-events: none;
 }
+/* the first moment of a new question, when no answer counts yet (AnswerButton.tsx) */
+button[aria-disabled] {
+  transition: opacity 0.12s, background 0.12s, border-color 0.12s, transform 0.08s;
+}
+button[aria-disabled='true'] {
+  opacity: 0.5;
+}
 .icon-btn {
   width: 28px;
   height: 28px;

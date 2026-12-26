@@ -5,7 +5,8 @@ import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
 import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
-import { frontItem, openItem, press, sayAnswered, settled } from '../fleet/inboxModel'
+import { frontItem, openItem, runAction as runInboxAction, sayAnswered } from '../fleet/inboxModel'
+import { settled } from '../lib/onScreen'
 import { forOracle, held, onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
@@ -66,7 +67,7 @@ export function startOne(prompt?: string, keys = false, agentId = useApp.getStat
 export function digit(n: number): boolean {
   const f = openItem()
   if (!f?.actions[n - 1]) return false
-  if (!held()) press(f, n - 1)
+  if (!held() && settled()) void runInboxAction(f, n - 1)
   return true
 }
 
@@ -74,15 +75,11 @@ export function digit(n: number): boolean {
 export function enter(t: string) {
   if (!t) {
     // Oracle's first suggestion, else the Inbox's highlighted answer
-    if (held()) return
-    const { card } = useHelm.getState()
-    if (card && primaryIndex(card) != null) {
-      if (settled(card.at)) void runHelmOption()
-      return
-    }
+    if (held() || !settled()) return
+    if (primaryIndex() != null) return void runHelmOption()
     const item = openItem()
     const p = item?.actions.findIndex((a) => a.primary) ?? -1
-    if (item && p >= 0) press(item, p)
+    if (item && p >= 0) void runInboxAction(item, p)
     return
   }
   const { card } = useHelm.getState()
@@ -92,6 +89,11 @@ export function enter(t: string) {
   // "/data" can be the answer to it: then only a command known here is one
   if ((!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return useBar.setState({ once: false })
   if (f?.replyTo && isReply(t)) {
+    // written while something else was in front
+    if (!settled()) {
+      draftInBar(t)
+      return useApp.getState().toast('What is in front has just changed, so nothing was sent. Press Enter again to send it there.', 'warn')
+    }
     useThread.getState().add('user', `→ ${f.replyTo.label}: ${t}`, 'typed', t)
     const sent = Promise.resolve(f.replyTo.send(t))
     // only a reply that leaves at once is reported as sent: a charter is edited in front of you,

@@ -6,10 +6,11 @@ import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
 const { useThread, useVoice } = await import('@/voice/thread')
-const { showHelm, useHelm } = await import('@/voice/helm/helm')
+const { useHelm } = await import('@/voice/helm/helm')
 const { useNotice } = await import('@/voice/helm/notice')
 const { noteListening, runCommand } = await import('@/voice/planner')
-const { frontItem, press, readQuestions, useInbox } = await import('@/fleet/inboxModel')
+const { frontItem, readQuestions, runAction, useInbox } = await import('@/fleet/inboxModel')
+const { settled, useOnScreen } = await import('@/lib/onScreen')
 const { digit, enter } = await import('@/voice/bar')
 
 const log: string[] = []
@@ -51,11 +52,13 @@ async function put(plan: boolean, oracle: string, inbox: string) {
   useThread.setState({ entries: [] })
   useHelm.setState({ card: null, tried: null, ...ORACLE[oracle] } as never)
   useNotice.setState({ up: oracle === 'notice' ? { signal: { key: 'k', kind: 'stuck', consoleIds: ['a'], detail: 'd' }, routes: [], at: 0 } : null } as never)
-  useInbox.setState({ items: INBOX[inbox] ? [{ key: 'k', who: 'Rowan', sub: '', since: 0, ...INBOX[inbox] }] : [], front: 'k', folded: false, shownAt: 0 } as never)
+  useInbox.setState({ items: INBOX[inbox] ? [{ key: 'k', who: 'Rowan', sub: '', since: 0, ...INBOX[inbox] }] : [], front: 'k', folded: false } as never)
   const waits = { id: 'plan', actions: [{ type: 'openPanel', name: 'loops' }], steps: ['open loops'], prompt: 'Confirm?', projectId: 'p', workspaceId: 'w', at: Date.now() }
   useVoice.setState({ phase: 'idle', reply: '', captionUntil: 0, cancelThinking: null, pending: plan ? waits : null } as never)
-  noteListening()
+  longThere()
 }
+/** All of it has been on screen for a while. */
+const longThere = () => (useOnScreen.setState({ inbox: 0, oracle: 0, plan: 0 }), noteListening())
 
 /** Who got it, in a word or two. */
 async function got(plan: boolean, oracle: string, inbox: string, act: () => unknown): Promise<string> {
@@ -163,15 +166,15 @@ const toasts = () => useApp.getState().toasts.map((t) => t.text)
 /** the Inbox's card in front, with these buttons */
 const buttons = (...labels: string[]) => {
   useInbox.setState({ items: [{ key: 'k', kind: 'approval', actions: labels.map((l) => button(l)) }], front: 'k' } as never)
-  noteListening()
+  longThere()
 }
 
 test('a card that is folded away is not in front: no key and no short word answers what is not in view', async () => {
   for (const [oracle, word, is] of [['', '', '-'], ['', '1', 'to Maya'], ['', 'allow', 'asks Oracle'], ['routes', '', 'route 1'], ['routes', '1', 'route 1']] as const) {
     const act = word === 'allow' ? said(word) : typed(word)
-    assert.equal(await got(false, oracle, 'question', () => (useInbox.setState({ folded: true }), act())), is, `${oracle} ${word}`)
+    assert.equal(await got(false, oracle, 'question', () => (useInbox.setState({ folded: true }), longThere(), act())), is, `${oracle} ${word}`)
   }
-  assert.equal(await got(true, '', 'question', () => (useInbox.setState({ folded: true }), noteListening(), said('yes')())), 'plan')
+  assert.equal(await got(true, '', 'question', () => (useInbox.setState({ folded: true }), longThere(), said('yes')())), 'plan')
 })
 
 test('typed beside an agent that would get it, only a plain yes or no is for the plan', async () => {
@@ -181,7 +184,7 @@ test('typed beside an agent that would get it, only a plain yes or no is for the
 })
 
 test('a plan that is on the screen for longer than a minute runs no more, and holds Enter like any other', async () => {
-  const old = (act: () => unknown) => () => (useVoice.setState((s) => ({ pending: { ...s.pending!, at: Date.now() - 60_000 } })), act())
+  const old = (act: () => unknown) => () => (useVoice.setState((s) => ({ pending: { ...s.pending!, at: Date.now() - 60_000 } })), longThere(), act())
   assert.equal(await got(true, '', 'ready', old(typed(''))), 'neither')
   for (const act of [typed('confirm'), said('confirm')]) {
     assert.equal(await got(true, '', 'ready', old(act)), 'DROPS PLAN')
@@ -202,18 +205,19 @@ test('a button of the Inbox is said by its number or by all of its words, digits
   ] as const) assert.equal(await got(false, '', 'nothing', () => (buttons('Use port 8080', 'Fix it', 'Use port 80'), said(word)())), is, word)
 })
 
-const CHANGED = 'The card in front changed while you spoke, so nothing was answered.'
+const CHANGED = 'What was in front has just changed, so nothing was answered.'
 
 test('a spoken "close it" does not close a card that came to the front while it was said', async () => {
-  assert.equal(await got(false, '', 'charter', () => (useVoice.setState({ heardFront: 'another' }), said('close it')())), '-')
+  assert.equal(await got(false, '', 'charter', () => (useVoice.setState({ heardAt: 0 }), said('close it')())), '-')
   assert.equal(useVoice.getState().reply, CHANGED)
 })
 
 test('a spoken answer to a card that is gone by then does not go on to a route or a plan', async () => {
-  const gone = (word: string) => () => (noteListening(), useInbox.setState({ items: [], front: null }), said(word)())
+  const gone = (word: string) => () => (longThere(), useInbox.setState({ items: [], front: null }), said(word)())
   for (const [plan, oracle, word] of [[false, 'routes', 'yes'], [false, 'routes', 'option one'], [true, '', 'yes'], [false, '', 'yes']] as const) {
     assert.equal(await got(plan, oracle, 'question', gone(word)), '-', `${plan} ${oracle} ${word}`)
-    assert.equal(useVoice.getState().reply, CHANGED)
+    // (a plan has the caption)
+    assert.equal(plan ? toasts().at(-1) : useVoice.getState().reply, CHANGED)
   }
   // the word that a plan asks for is for the plan, whatever else went away
   assert.equal(await got(true, '', 'question', gone('confirm')), 'plan')
@@ -254,7 +258,7 @@ async function maya(run: (next: (prompt: object | null, afterMs: number) => Prom
 }
 const { toast } = useApp.getState()
 const wait = (ms: number) => mock.timers.setTime((clock += ms))
-const PRESSES: Record<string, () => unknown> = { Enter: () => enter(''), 1: () => digit(1), 'a click': () => press(frontItem()!, 0) }
+const PRESSES: Record<string, () => unknown> = { Enter: () => enter(''), 1: () => digit(1), 'a click': () => settled() && runAction(frontItem()!, 0) }
 
 /** the second is another question, however alike they look */
 const PAIRS: [string, object | null, object][] = [
@@ -293,24 +297,33 @@ for (const [name, first, second] of PAIRS) {
   }))
 }
 
-test('a question that is drawn again, or shows more of its text, is the same one: it keeps its time and takes an answer at once', () => maya(async (next, answered) => {
-  for (const drawn of [
-    [runs('npm run build --if-present'), runs('npm run build', '--if-present'), null, runs('npm run build --if-present')],
-    [edits('a.ts', '+ one'), edits('a.ts', '+ one', '+ two'), edits('a.ts', '+ one', '+ two', '+ three'), edits('+ one'), edits('a.ts', '+ one', '+ two')]
-  ]) {
-    await next(drawn[0]!, 1500)
-    const { since } = frontItem()!
+test('a question that is only drawn again is the same one: it keeps its time and takes an answer at once', () => maya(async (next, answered) => {
+  const drawn = [runs('npm run build --if-present'), runs('npm run build', '--if-present')]
+  await next(drawn[0]!, 1500)
+  wait(700)
+  const { since } = frontItem()!
+  noteListening()
+  // (as often as it is read, for longer than anybody looks at it)
+  for (const again of [...drawn, ...drawn, ...drawn]) {
+    await next(again, 100)
+    assert.equal(frontItem()!.since, since)
+    const before = answered()
+    for (const act of Object.values(PRESSES)) act()
+    await said('yes')()
+    assert.equal(answered(), before + 4)
+  }
+}))
+
+test('one that shows more of its text, or less, or was not there for a reading, has waited since it was asked, and takes no answer at once', () => maya(async (next, answered) => {
+  await next(edits('a.ts', '+ one'), 1500)
+  const { since } = frontItem()!
+  for (const again of [edits('a.ts', '+ one', '+ two'), edits('a.ts', '+ one', '+ two', '+ three'), edits('+ one'), edits('a.ts', '+ one', '+ two'), null, edits('a.ts', '+ one', '+ two')]) {
     noteListening()
-    // (as often as it is read, for longer than anybody looks at it)
-    for (const again of [...drawn, ...drawn, ...drawn]) {
-      await next(again, 700)
-      assert.deepEqual([frontItem()!.since, useInbox.getState().shownAt], [since, since])
-      const before = answered()
-      if (!again) continue
-      for (const act of Object.values(PRESSES)) act()
-      await said('yes')()
-      assert.equal(answered(), before + 4)
-    }
+    await next(again, 700)
+    // (without its question the card has only the button that opens the console)
+    if (!again) continue
+    for (const act of [...Object.values(PRESSES), said('yes')]) await act()
+    assert.deepEqual([frontItem()!.since, answered()], [since, 0])
   }
 }))
 
@@ -330,14 +343,4 @@ test('"cancel" is for the plan that asks for it, also beside a card with a butto
   // all of a longer name is that button's
   assert.equal(await got(true, '', 'question', () => (buttons('Go on', 'Cancel merge'), said('cancel merge')())), 'neither')
   assert.equal(await got(true, '', 'question', () => (buttons('Confirm merge'), said('confirm merge')())), 'neither')
-})
-
-test('Enter runs a route of Oracle’s only once it has been there for a moment, as it answers a card of the Inbox', async () => {
-  const fresh = (ms: number) => () => (useHelm.setState((s) => ({ card: { ...s.card!, at: Date.now() - ms } })), typed('')())
-  assert.equal(await got(false, 'routes', 'nothing', fresh(0)), '-')
-  assert.equal(await got(false, 'routes', 'nothing', fresh(700)), 'route 1')
-  await put(false, '', 'nothing')
-  showHelm({ reply: 'Hm', options: [panel('memory')], auto: null } as never, 'r', 'typed')
-  await typed('')()
-  assert.ok(useHelm.getState().card, 'a card that has just come up takes no Enter')
 })

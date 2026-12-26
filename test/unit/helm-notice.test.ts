@@ -455,7 +455,7 @@ test('it does not come while something else is in front, nor stay when something
     ['a drawer', () => useApp.setState({ drawer: { name: 'ci' } }), () => useApp.setState({ drawer: null })],
     ['a console on the full screen', () => useApp.setState({ focusedNode: 'b' }), () => useApp.setState({ focusedNode: null })],
     ['a dialog', () => useApp.setState({ confirms: [{} as never] }), () => useApp.setState({ confirms: [] })],
-    ['an Inbox card', () => useInbox.setState({ items: [{ key: 'k', kind: 'ask' } as never] }), () => useInbox.setState({ items: [] })],
+    ['an Inbox card', () => useInbox.setState({ items: [{ key: 'k', kind: 'ask', actions: [] } as never] }), () => useInbox.setState({ items: [] })],
     ['a plan to confirm', () => useVoice.setState({ pending: {} as never }), () => useVoice.setState({ pending: null })],
     ['a listening voice', () => useVoice.setState({ phase: 'listening' }), () => useVoice.setState({ phase: 'idle' })],
     ['a thinking Oracle', () => useHelm.setState({ thinking: true }), () => useHelm.setState({ thinking: false })],
@@ -477,7 +477,7 @@ test('it does not come while something else is in front, nor stay when something
 
 test('an Inbox that is folded away is not in front', async (t) => {
   await stuck(t)
-  useInbox.setState({ items: [{ key: 'k', kind: 'notice' } as never], folded: true })
+  useInbox.setState({ items: [{ key: 'k', kind: 'notice', actions: [] } as never], folded: true })
   assert.ok(card())
   useInbox.setState({ folded: false })
   assert.equal(card(), null)

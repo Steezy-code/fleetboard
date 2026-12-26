@@ -294,6 +294,11 @@ export function CommandInput({
 
   /** Tab / Shift+Tab, Ctrl+I and number keys drive the Inbox tray from the bar. */
   const inboxKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // a number that is held down has answered once, and is not typed after that
+    if (primary && e.repeat && !text && /^[1-9]$/.test(e.key)) {
+      e.preventDefault()
+      return true
+    }
     if (!primary || !useInbox.getState().items.length) return false
     if (e.key === 'Tab') {
       e.preventDefault()
@@ -359,7 +364,8 @@ export function CommandInput({
           }
           if (e.key === 'Enter') {
             e.preventDefault()
-            submit()
+            // held down it would answer one question after the other
+            if (!e.repeat) submit()
           } else if (e.key === 'Escape') {
             if (text) {
               e.preventDefault()

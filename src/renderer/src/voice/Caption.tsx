@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { useVoice } from './thread'
 import { cancelPending, confirmPending } from './planner'
 import { useMotionReveal } from '../ui/motion'
+import { AnswerButton } from '../ui/AnswerButton'
 
 /** How far above the window's lower edge a box sits that is to be just above the command bar, also when that grows under it: the Inbox is on top of it. */
 export function useAboveBar(up: boolean): number {
@@ -69,9 +70,9 @@ export function Caption() {
           )}
           <div className="vc-prompt">{pending.prompt}</div>
           <div className="vc-actions">
-            <button className="btn primary" onClick={() => confirmPending()}>
+            <AnswerButton className="btn primary" onClick={confirmPending}>
               Confirm
-            </button>
+            </AnswerButton>
             <button className="btn" onClick={() => cancelPending()}>
               Cancel
             </button>
