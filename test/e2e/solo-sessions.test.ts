@@ -181,9 +181,20 @@ test('the quick switcher opens over a terminal, and goes to a file, a session an
   await app.waitFor(async () => (await state('s.panel?.name')) === 'code', { label: 'the file open' })
   await press('K', { ctrlKey: true, shiftKey: true })
   await app.waitFor(() => app.eval((b) => !!document.querySelector(b), box), { label: 'the switcher again' })
+  await app.waitFor(() => app.eval((b) => document.activeElement === document.querySelector(b), box), { label: 'typing goes into it, also where it took the place of a panel' })
   await fill(box, fork.data.name)
   await press('Enter')
   await app.waitFor(async () => (await state('s.panel')) === null, { label: 'the panel closed' })
+  await app.waitFor(() => app.eval((id) => !!document.activeElement?.closest(`[data-node-id="${id}"]`), fork.id), { label: 'the keys in the console' })
+  for (const panel of ['settings', 'help']) {
+    await app.eval((name) => (window as any).__fleetboard.useApp.getState().openPanel(name), panel)
+    await app.waitFor(async () => (await app.texts('.modal')).length, { label: panel })
+    await press('K', { ctrlKey: true, shiftKey: true })
+    await app.waitFor(() => app.eval((b) => !!document.querySelector(b), box), { label: 'the switcher' })
+    await sleep(200)
+    assert.ok(await app.eval((b) => document.activeElement === document.querySelector(b), box), panel)
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+  }
 })
 
 test('a console moves to a window of its own and back, with its keys and screen', async () => {

@@ -47,6 +47,7 @@ export default function SwitcherPanel() {
   const [files, setFiles] = useState<TreeEntry[]>([])
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const list = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLInputElement>(null)
   const root = project?.path
 
   useEffect(() => {
@@ -78,6 +79,9 @@ export default function SwitcherPanel() {
   const shown = useMemo(() => rank(targets, query), [targets, query])
   const active = Math.min(at, shown.length - 1)
 
+  // again, once the dialog is there: a panel whose place this takes has the focus back in itself until then
+  useEffect(() => box.current?.focus(), [])
+
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [active, shown])
@@ -91,6 +95,7 @@ export default function SwitcherPanel() {
   return (
     <Modal title="Go to" icon={<Search size={17} />} width={620} height="60vh">
       <input
+        ref={box}
         className="input"
         style={{ width: '100%', marginBottom: 8 }}
         autoFocus
