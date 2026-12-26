@@ -19,7 +19,7 @@ import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
 import { DRIVEN, endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs, workTree, type GitOpts } from './run'
 import { append as journal, answered } from './journal'
-import { homeOf, linkPath } from './platform'
+import { homeOf, linkPath, removeTree } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
 import { findTask, guessTask } from './plan'
 import { geminiTeamHome, geminiTrusts, removeGeminiTeamHome } from './gemini-home'
@@ -2235,7 +2235,9 @@ async function putBack(cwd: string, tree: string, undo = false, written = false)
   } catch (e) {
     return `what git had begun could not be taken back (${(e as Error).message}). Look at what "git status" names in your checkout.`
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+    try {
+      removeTree(dir)
+    } catch {} // a copy that stays in the temp folder is no reason not to say what is left of the user's work
   }
   const say = (isNew: boolean, what: (them: string) => string) => {
     const names = left.filter((f) => f.isNew === isNew).map((f) => f.name)

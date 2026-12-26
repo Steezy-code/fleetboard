@@ -987,8 +987,19 @@ test('an Undo that fails while git writes is taken back, but for what someone ha
 
   // someone writes to these right after git has stopped
   ended = () => put(d, { 'z.txt': 'newer\n', 'gone.txt': 'newer\n' })
+  // and the folder with the copy of the index cannot be removed, which changes nothing about what is said
+  const { rmdirSync } = fs
+  let kept = ''
+  const busy = t.mock.method(fs, 'rmdirSync', (p: string) => {
+    if (!path.basename(p).startsWith('fb-index-')) return rmdirSync(p)
+    kept = p
+    throw Object.assign(new Error(`EBUSY: resource busy or locked, '${p}'`), { code: 'EBUSY' })
+  })
   const other = await undo()
+  busy.mock.restore()
   await release()
+  assert.ok(kept, 'the folder was held')
+  fs.rmdirSync(kept)
   assert.match(other, /^Not undone, and git stopped while it was writing\. z\.txt is not as in the last commit: look at it, and put it back with "git restore"\. gone\.txt is new: move it aside before you try again\. The Undo failed with: [\s\S]*held\/m\.txt/)
   assert.deepEqual(files(d), { ...merged, 'z.txt': 'newer\n', 'gone.txt': 'newer\n' })
   g(d, 'restore', 'z.txt')
