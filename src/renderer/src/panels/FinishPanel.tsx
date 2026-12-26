@@ -11,6 +11,7 @@ import { WorthALook } from '../fleet/WorthALook'
 import { DiffLines, ReviewBar } from '../workbench/DiffView'
 import { git, refreshGit, useGitStatus } from '../workbench/gitStore'
 import { sameFolder } from '../workbench/paths'
+import { AnswerButton } from '../ui/AnswerButton'
 import { Modal, Switch } from '../ui/Modal'
 
 /** After the panel's own commit: why `now` is not what was on screen with just that commit on top of it, or ''. */
@@ -50,6 +51,9 @@ export default function FinishPanel({ id }: { id?: string }) {
   // the link to the project's own node_modules is not work
   const files = (status.status?.files ?? []).filter((f) => !(LINKED_DIRS as readonly string[]).includes(f.path.replace(/\/$/, '')))
   const [seen, setSeen] = useState<SoloPreview | null>(null)
+  /** what the two buttons take (the commit, from where to where), and from when on that is on screen: a click for what was there before does not count */
+  const takes = useRef('')
+  const [since, setSince] = useState(-Infinity)
   /** committed, and nobody has looked since */
   const [stale, setStale] = useState(false)
   const [again, setAgain] = useState(0)
@@ -78,6 +82,9 @@ export default function FinishPanel({ id }: { id?: string }) {
     if (n > looks.current.shown) {
       looks.current.shown = n
       setSeen(p)
+      const now = p ? [p.head, p.branch, p.into].join('\n') : ''
+      if (now !== takes.current) setSince(performance.now())
+      takes.current = now
       setStale(false)
       const mine = failed.current
       failed.current = ''
@@ -196,12 +203,12 @@ export default function FinishPanel({ id }: { id?: string }) {
             <Switch title="After merging, close the console and delete the worktree" on={tidy} onChange={setTidy} /> After merging, close the console and delete the worktree
           </label>
           <span className="spacer" />
-          <button className="btn" disabled={blocked || !!seen?.unread} onClick={() => finish('pr')}>
+          <AnswerButton className="btn" since={since} disabled={blocked || !!seen?.unread} onClick={() => finish('pr')}>
             <GitPullRequest size={13} /> {files.length ? 'Commit and open draft PR' : 'Open draft PR'}
-          </button>
-          <button className="btn primary" disabled={blocked} onClick={() => finish('merge')}>
+          </AnswerButton>
+          <AnswerButton className="btn primary" since={since} disabled={blocked} onClick={() => finish('merge')}>
             <GitMerge size={13} /> {files.length ? 'Commit and merge' : 'Merge'}
-          </button>
+          </AnswerButton>
         </>
       }
     >

@@ -347,6 +347,37 @@ test('what stopped a look is said until a look works, also where that is one for
   await looks('answered')
 })
 
+test('a commit that comes in by itself takes no click in its first moment, and nothing else costs one', async () => {
+  const { cwd, was } = await toFinish('swap.ts')
+  await sleep(700)
+  // presses Merge as soon as the panel shows what is in the commit, and keeps what the button says of itself
+  await app.eval(() => {
+    const w = window as any
+    w.held = []
+    const seen = new MutationObserver(() => {
+      const button = document.querySelector<HTMLElement>('.modal-foot .btn.primary')
+      if (!button) return seen.disconnect()
+      const is = button.getAttribute('aria-disabled')
+      if (is !== w.held.at(-1)) w.held.push(is)
+      if (!w.pressed && button.textContent!.trim() === 'Merge' && document.querySelector('.it-claim.risk')) (w.pressed = true), setTimeout(() => button.click(), 65)
+    })
+    seen.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+  })
+  fs.writeFileSync(path.join(cwd, 'more.ts'), 'x\n')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('2 files')), { label: 'the change' })
+  await sleep(1000)
+  assert.deepEqual((await app.eval(() => (window as any).held)).filter((h: string) => h === 'true'), [], 'the commit is the same')
+  git(sb, cwd, 'add', '-A', '--', 'swap.ts', 'more.ts')
+  git(sb, cwd, 'commit', '-qm', 'The agent goes on')
+  await app.waitFor(() => app.eval(() => (window as any).pressed), { label: 'the commit on screen' })
+  await app.waitFor(() => app.eval(() => (window as any).held.at(-1) === 'false'), { label: 'the moment is over' })
+  assert.deepEqual((await app.eval(() => (window as any).held)).slice(-2), ['true', 'false'], 'dimmed meanwhile')
+  assert.deepEqual([await app.texts('.it-claim.risk'), git(sb, repo, 'rev-parse', 'HEAD')], [['swap.ts\nadds what looks like an AWS key'], was], 'nothing is merged')
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'swap.ts')), { label: 'the merge' })
+  await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
+})
+
 test('a look that lands while the files are committed is not taken for one of the commit', async () => {
   const { cwd, was } = await toFinish('race.ts')
   await looks('held')
