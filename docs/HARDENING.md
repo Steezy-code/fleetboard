@@ -386,6 +386,81 @@ Settings → Data offers timestamped snapshot selection, a preview, export/impor
 
 Portable JSON contains board content and path references, not app settings or profile directories. Import and restore bind the board to the open repository, keep saved documents and project memory while clearing automation/workspace metadata and console account/command overrides, and make every console wait for a click. Newer schemas, invalid geometry and duplicate IDs are rejected. Assets are not bundled: images and external file references must be copied separately. Recovery does not roll back repository files or revive a running team.
 
+## Deliberate shortcuts
+
+Each of these is marked in the code with a comment that begins with `ponytail:` and says the same in more words (`git grep -n "ponytail:"`). These are the ones that the work on trust, speed and a proactive Oracle added in December 2026. "Come back when" is what would make the longer way worth it. A dash means that the comment names nothing, so nobody will notice by themselves.
+
+### Merging, worktrees and git
+
+| Where | What stays open | Come back when |
+|---|---|---|
+| `src/main/fleet.ts`, new worktree | An app that ends between making a worktree and filling it leaves a folder without files, and its branch. The sweep keeps both. | Somebody has such folders: `git worktree remove --force` takes them away |
+| `src/main/fleet.ts`, merge drivers | What a driver writes into other files stays there, and what somebody writes into the driver's own file while it runs does not. With two common commits, a file that you have renamed can reach a driver by its new name, unasked. | - |
+| `src/main/fleet.ts`, before a push | What `origin` has is what git last saw there, so commits pushed from elsewhere since are counted as yours. | The number misleads: then the server has to be asked each time |
+| `src/main/fleet.ts`, submodules | A commit in a submodule that no branch, tag or stash has, and that is not checked out, is not seen. | Such work gets lost: the reflog would name it |
+| `src/main/fleet.ts`, links | Links are looked for once, so a junction made between the look and the merge gets past. | git itself refuses to write through a junction |
+| `src/main/fleet.ts`, files behind links | A merge that fails while it writes puts files behind a junction back as well. | The same |
+| `src/main/fleet.ts`, a team's card on another branch | Files are compared by name, so a further change in a file that the card shows is not noticed. | It misleads somebody: compare the two patches |
+| `src/main/run.ts`, dangerous git settings | It is a list of what is known to be dangerous, and a new git can add a key. | After each upgrade of git or git-lfs: look through `git help config` |
+| `src/main/run.ts`, hooks | One more git before every such call, some 35 ms on Windows. | - |
+| `src/main/run.ts`, which `.git` | One that is taken away for just that moment, in a project inside another repository, has the outer folder named. | git tells what it found in the call that writes |
+| `src/main/run.ts`, a `.git` file above | One in the folder above that names this repository passes, and the Git card writes there. | - |
+| `src/main/run.ts`, time limits | A program that cannot be ended is not waited for, and Windows keeps its folder. | - |
+| `src/main/run.ts`, LFS | Without git-lfs on the PATH a push goes on without a word. Files whose line in `.gitattributes` the commit does not have, or in a submodule, are not looked for. | Somebody misses such files: look for the pointers in what is pushed |
+| `src/main/run.ts`, LFS in large commits | A commit of more than two million files is not pushed. | - |
+| `src/shared/mergeReview.ts`, claimed files | Comparing them has a limit, at some 8,000 files against 100 patterns. What was not compared counts as outside. | A real merge gets there: compare folders first |
+
+### Consoles, answers and stopping
+
+| Where | What stays open | Come back when |
+|---|---|---|
+| `src/main/goal.ts` | A check gets no variables that are named like a secret. It can still reach the network and read files. | A sandbox of the operating system can be asked for |
+| `src/main/platform.ts` | A batch file that adds much to its command line can still go over the limit of Windows. | - |
+| `src/main/pty.ts`, closed consoles | About 1.4 MB stay for each closed console on Windows until the app quits. | There is a cheap way to know that nothing runs in it |
+| `src/main/pty.ts`, failed starts | A start that fails inside node-pty keeps a thread. | - |
+| `src/main/pty.ts`, consoles that end together | Those that end by themselves at the same moment can still crash the app on Windows. | node-pty 1.2.0 is out of beta |
+| `src/main/pty.ts`, ending a tree | Its number can go to another program in the 0.2 to 0.7 seconds before `taskkill` looks it up. | Node or node-pty can end a program by its handle |
+| `src/main/status.ts`, team rules | A command that is asked again before the first question was seen to go is left to you. | - |
+| `src/main/status.ts`, the same question again | Its card takes an answer only after 15 seconds, where the first was never seen to go. | - |
+| `src/main/suspend.ts`, macOS and Linux | The time a program was started is not compared, so another one with the number of a stopped job would be continued. | It happens: compare field 22 of `/proc/<pid>/stat`, or `lstart` |
+| `src/main/suspend.ts`, Windows | Of a tree that keeps growing, what it started last runs on. | A native module for Windows job objects is worth it |
+| `src/renderer/src/engine/consoles.ts`, plans | The next steps of a plan do not wait for "go to …" while you type. | - |
+| `src/renderer/src/engine/consoles.ts`, after a reload | The bar of the emergency stop does not count a closed console that still runs. The stop itself pauses it. | - |
+| `src/renderer/src/fleet/inboxModel.ts` | Two questions in a row that read the same count as one. | A "Continue?" that comes twice is answered by one key |
+| `src/renderer/src/voice/planner.ts`, "tell maya, …" | One name that nothing ends is read as part of the message. | - |
+| `src/renderer/src/voice/planner.ts`, closing | After a start or a message that failed a plan closes nobody, also not a console that has nothing to do with it. | - |
+| `src/renderer/src/voice/actions.ts` | An ungroup is not followed, so a later step for that team means who was in it. | - |
+
+### Oracle, the Inbox and the Night log
+
+| Where | What stays open | Come back when |
+|---|---|---|
+| `src/renderer/src/voice/helm/notice.ts`, thresholds | They are fixed. | Somebody asks for settings |
+| `src/renderer/src/voice/helm/notice.ts`, errors | An agent that gets from five errors to three to one is called stuck too. | - |
+| `src/renderer/src/voice/helm/notice.ts`, "Not now" | It is kept in memory, so the half hour starts again with the app. | - |
+| `src/renderer/src/voice/helm/notice.ts`, how much is read | 12,000 characters of each console. | - |
+| `src/renderer/src/voice/helm/noticeScreen.ts`, numbers | Failures that differ only in a number look like one error coming back. | - |
+| `src/renderer/src/voice/helm/noticeScreen.ts`, spinners | A CLI that swaps the words beside its spinner looks as if it had something new. | - |
+| `src/renderer/src/voice/helm/noticeScreen.ts`, the last 200 lines | An error that arrives as another leaves them is not counted. | - |
+| `src/renderer/src/voice/helm/tried.ts` | 12,000 characters, since a command line on Windows takes 32,767. | - |
+| `src/renderer/src/fleet/away.ts` | More than 5,000 entries of one kind count as 5,000. | - |
+| `src/renderer/src/nodes/PlanNode.tsx` | Up to 30 days of the Night log are read in one go, at most once a minute. | It is felt: keep the teams' records in a file of their own |
+| `src/shared/types.ts` | Two projects whose paths share their first 200 characters count as one in the Night log. | - |
+| `src/main/usage.ts` | Of a message more than 35 days old only the day is known. | - |
+| `src/main/sweep.ts` | A network folder that never answers holds up the morning sweep. | It happens: read in a process of its own |
+
+### Planning, the empty board and tests
+
+| Where | What stays open | Come back when |
+|---|---|---|
+| `src/shared/fleet.ts` | Two patterns that overlap only in part, such as `src/a*` and `src/*.ts`, are not pointed out. | Leads turn out to plan in patterns: compare them over `git ls-files` |
+| `src/shared/live.ts` | Beyond the first 200 files of a worker, two workers on the same file go unseen. | - |
+| `src/renderer/src/chrome/EmptyBoard.tsx` | A key in the few milliseconds before the install line is typed stands before it. Nothing runs without your Enter. | - |
+| `src/renderer/src/chrome/readiness.ts` | Which shell an install line is for goes by how the line ends. | A third kind of line comes: it needs a field of its own |
+| `scripts/test-unit.mjs`, the limit | A test that never ends is stopped after ten minutes, and a newer Node has no limit for a whole file. | - |
+| `scripts/test-unit.mjs`, Ctrl+C | A run that is ended leaves its temp folder behind. | - |
+| `test/e2e/harness.ts` | A test of pull requests has to look for a `gh.exe` before it starts. | - |
+
 ## Review and local validation
 
 The final review checked stale-commit evidence, worktree changes during checks, generated phone JavaScript, nested-dialog focus, recovery save ordering, import side effects, live-console/team protection, and offscreen terminal continuity. Regression tests cover these boundaries. A generated-script syntax error and dropping passive saved documents during import were found and fixed during review.
