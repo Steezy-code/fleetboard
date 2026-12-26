@@ -77,6 +77,16 @@ export const PAGE_JS = `'use strict'
   var busy = false
   var timer = null
   var dead = false
+  // An answer counts for what was there when the finger came down, and not in the first moment of something new:
+  // the page is drawn again while it is read, and the next question has its buttons where the last one had them.
+  // The computer cannot tell: such a tap is on a button of the new question, and names it.
+  var shown = ''
+  var changedAt = 0
+  var downAt = 0
+  document.addEventListener('pointerdown', function () { downAt = Date.now() }, true)
+  function tooSoon(e) {
+    return (e.detail && downAt ? downAt : Date.now()) - changedAt < 600
+  }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag)
@@ -101,10 +111,11 @@ export const PAGE_JS = `'use strict'
       return r.json().catch(function () { return {} }).then(function (j) { j.httpStatus = r.status; return j })
     })
   }
-  function button(label, cls, onClick) {
+  function button(label, cls, onClick, answers) {
     var b = el('button', 'btn' + (cls ? ' ' + cls : ''), label)
-    b.addEventListener('click', function () {
+    b.addEventListener('click', function (e) {
       if (busy) return
+      if (answers && tooSoon(e)) return toast('This had only just come up, so nothing was sent. Look at it, then tap again.', true)
       busy = true
       var all = main.querySelectorAll('button')
       for (var i = 0; i < all.length; i++) all[i].disabled = true
@@ -144,6 +155,9 @@ export const PAGE_JS = `'use strict'
   })
 
   function render(s) {
+    var now = JSON.stringify([s.ready, s.asks, s.approvals])
+    if (now !== shown) changedAt = Date.now()
+    shown = now
     document.getElementById('project').textContent = s.project ? s.project.name : 'Fleetboard'
     var n = s.approvals.length + s.asks.length + (s.ready ? 1 : 0)
     document.getElementById('count').textContent = n ? String(n) : ''
@@ -194,7 +208,7 @@ export const PAGE_JS = `'use strict'
       } else acts.appendChild(button('Merge into my checkout', 'primary', function () {
         if (!confirm('Merge ' + (r.branch || 'the work') + ' into your checkout on the computer?')) return
         return api('/api/merge', { projectId: s.project.id, confirm: true, head: r.head || '' }).then(function (x) { x.ok ? toast('Merged' + (x.into ? ' into ' + x.into : '') + '.') : toast('Merge failed: ' + (x.error || ''), true) })
-      }))
+      }, true))
       card.appendChild(acts)
       main.appendChild(card)
     })(s.ready)
@@ -207,7 +221,7 @@ export const PAGE_JS = `'use strict'
       a.options.forEach(function (o, i) {
         acts.appendChild(button(o, i === 0 ? 'primary' : '', function () {
           return api('/api/ask', { askId: a.id, answer: o }).then(function (r) { r.ok ? toast('Answered.') : toast('Already answered.', true) })
-        }))
+        }, true))
       })
       card.appendChild(acts)
       main.appendChild(card)
@@ -221,7 +235,7 @@ export const PAGE_JS = `'use strict'
       if (a.why) card.appendChild(el('div', 'muted', a.why))
       var acts = el('div', 'actions')
       a.options.forEach(function (o) {
-        acts.appendChild(button(o.label, o.tone === 'allow' ? 'primary' : o.tone === 'deny' ? 'ghost' : '', function () { return answer(a.consoleId, o.answer) }))
+        acts.appendChild(button(o.label, o.tone === 'allow' ? 'primary' : o.tone === 'deny' ? 'ghost' : '', function () { return answer(a.consoleId, o.answer) }, true))
       })
       if (!a.options.length) acts.appendChild(el('span', 'muted', 'Answer this one at the computer.'))
       acts.appendChild(button('Screen', 'ghost', function () { showTail({ id: a.consoleId, name: a.name }) }))
@@ -241,22 +255,22 @@ export const PAGE_JS = `'use strict'
     })
   }
 
+  function only(text) {
+    shown = ''
+    main.textContent = ''
+    main.appendChild(el('p', 'empty', text))
+  }
   function refresh() {
-    if (!token) {
-      main.textContent = ''
-      main.appendChild(el('p', 'empty', 'Open the link from Fleetboard (Settings → Phone Inbox) on this phone.'))
-      return
-    }
+    if (!token) return only('Open the link from Fleetboard (Settings → Phone Inbox) on this phone.')
     api('/api/state').then(function (s) {
       // a link that no longer works stops asking: every try counts against this address
-      if (s.httpStatus === 401) { dead = true; clearTimeout(timer); main.textContent = ''; main.appendChild(el('p', 'empty', 'This link is no longer valid. Get a new one in Fleetboard (Settings → Phone Inbox).')); return }
-      if (s.httpStatus === 429) { main.textContent = ''; main.appendChild(el('p', 'empty', 'Too many attempts from this address. Wait a minute.')); return }
+      if (s.httpStatus === 401) { dead = true; clearTimeout(timer); return only('This link is no longer valid. Get a new one in Fleetboard (Settings → Phone Inbox).') }
+      if (s.httpStatus === 429) return only('Too many attempts from this address. Wait a minute.')
       if (s.httpStatus !== 200) return
       if (!busy) render(s)
     }).catch(function () {
       document.getElementById('count').textContent = ''
-      main.textContent = ''
-      main.appendChild(el('p', 'empty', 'Can’t reach Fleetboard. Is the computer awake and on the same network?'))
+      only('Can’t reach Fleetboard. Is the computer awake and on the same network?')
     })
   }
   function loop() {

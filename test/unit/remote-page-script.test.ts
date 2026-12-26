@@ -70,8 +70,11 @@ test('an approval card on the phone says why it is asking, right under the comma
 class El {
   className = ''
   children: El[] = []
+  on: Record<string, (e?: object) => void> = {}
   private own = ''
-  addEventListener() {}
+  addEventListener(type: string, fn: (e?: object) => void) {
+    this.on[type] = fn
+  }
   appendChild(c: El) {
     this.children.push(c)
     return c
@@ -107,6 +110,114 @@ async function pageFor(ready: Record<string, unknown>): Promise<El> {
   await new Promise((r) => setImmediate(r))
   return byId.main!
 }
+
+/** The page with a clock and a finger of the test's own. A touch is a click on whatever is there when the finger goes up. */
+async function phone(state: Record<string, any>) {
+  const byId: Record<string, El> = {}
+  const posts: string[] = []
+  let now = 1_800_000_000_000
+  let down = (_e: object) => {}
+  let next = () => {}
+  let up = true
+  const drawn = () => new Promise((r) => setTimeout(r, 5))
+  new Script(PAGE_JS).runInNewContext({
+    Date: { now: () => now },
+    location: { hash: '#t', pathname: '/' },
+    history: { replaceState() {} },
+    sessionStorage: { setItem() {}, getItem: () => '' },
+    document: {
+      hidden: false,
+      getElementById: (id: string) => (byId[id] ??= new El()),
+      createElement: () => new El(),
+      createTextNode: (t: string) => Object.assign(new El(), { textContent: t }),
+      addEventListener: (type: string, fn: (e: object) => void) => void (type === 'pointerdown' && (down = fn))
+    },
+    confirm: () => (posts.push('asked to confirm'), true),
+    fetch: async (path: string, o: any) => {
+      if (!up) throw new Error('out of reach')
+      if (o.method === 'POST') posts.push(`${path} ${o.body}`)
+      return { status: 200, json: async () => (o.method === 'POST' ? { ok: true, paused: 1, notes: [] } : structuredClone(state)) }
+    },
+    setTimeout: (fn: () => void, ms: number) => (ms === 2500 && (next = fn), 0),
+    clearTimeout() {}
+  })
+  await drawn()
+  const button = (label: string) => byId.main!.all('btn').find((b) => b.textContent === label)
+  const page = {
+    posts,
+    wait: (ms: number) => void (now += ms),
+    /** what the computer says now, and whether it can be reached */
+    async redraw(is: Record<string, any> = state, reached = true) {
+      state = is
+      up = reached
+      next()
+      await drawn()
+    },
+    down: () => down({}),
+    async up(label: string, how: object = { detail: 1 }) {
+      button(label)!.on.click!(how)
+      await drawn()
+      return posts.splice(0)
+    },
+    async tap(label: string) {
+      page.down()
+      return page.up(label)
+    },
+    toast: () => byId.toast?.textContent
+  }
+  return page
+}
+
+const base = { project: { id: 'p', name: 'P' }, consoles: [{ id: 'a', name: 'Maya', status: 'needs-you' }], approvals: [], asks: [], ready: null }
+const asking = (command: string) => ({ consoleId: 'a', name: 'Maya', title: 'Do you want to proceed?', detail: command, options: [{ label: 'Allow once', tone: 'allow', answer: { option: 'Yes', seen: command } }] })
+const lead = (id: string, question: string) => ({ id, from: 'Lead', question, options: ['Yes'] })
+const done = (head: string) => ({ lead: 'Ada', goal: 'g', summary: 's', verification: 'unobserved', branch: 'fleet/x', commits: 1, files: 1, head })
+const CARDS: Record<string, { button: string; first: object; second: object; sent: RegExp }> = {
+  'a question of a console': { button: 'Allow once', first: { ...base, approvals: [asking('ls')] }, second: { ...base, approvals: [asking('rm -rf build')] }, sent: /answer .*rm -rf build/ },
+  'a question of the Lead': { button: 'Yes', first: { ...base, asks: [lead('1', 'Staging?')] }, second: { ...base, asks: [lead('2', 'Production?')] }, sent: /ask .*"2"/ },
+  'the Ready card': { button: 'Merge into my checkout', first: { ...base, ready: done('aaa') }, second: { ...base, ready: done('bbb') }, sent: /merge .*bbb/ },
+  'a card that another one moved down': { button: 'Yes', first: { ...base, asks: [lead('2', 'Production?')] }, second: { ...base, ready: done('aaa'), asks: [lead('2', 'Production?')] }, sent: /ask .*"2"/ }
+}
+for (const [what, { button, first, second, sent }] of Object.entries(CARDS)) {
+  test(`a tap on the phone counts only for what was there when the finger came down, and for a moment: ${what}`, async () => {
+    const page = await phone(first)
+    page.wait(5000)
+    // the finger is on the first when the page is drawn again with the second under it
+    page.down()
+    await page.redraw(second)
+    page.wait(5000)
+    assert.deepEqual(await page.up(button), [])
+    assert.match(page.toast()!, /only just come up/)
+    // it came up, and the finger comes down where something else was a moment ago
+    await page.redraw(first)
+    page.wait(5000)
+    await page.redraw(second)
+    page.wait(400)
+    assert.deepEqual(await page.tap(button), [])
+    // the same drawn again is nothing new, before the finger comes down and under it
+    page.wait(300)
+    await page.redraw(second)
+    page.down()
+    await page.redraw(structuredClone(second))
+    assert.match((await page.up(button)).at(-1)!, sent)
+  })
+}
+
+test('a card that is back after the phone could not reach the computer is new again, and a click without a finger waits as well', async () => {
+  const page = await phone(CARDS['a question of a console']!.first)
+  page.wait(5000)
+  await page.redraw(undefined, false)
+  await page.redraw()
+  assert.deepEqual(await page.tap('Allow once'), [])
+  assert.deepEqual(await page.up('Allow once', { detail: 0 }), [])
+  page.wait(700)
+  assert.equal((await page.up('Allow once', { detail: 0 })).length, 1)
+})
+
+test('Pause all on the phone waits for nothing', async () => {
+  const page = await phone({ ...base, approvals: [asking('rm -rf build')] })
+  assert.deepEqual(await page.tap('Pause all'), ['/api/pause-all {}'])
+})
 
 test('the phone’s Ready card lists what is worth a look, and still offers Merge', async () => {
   const main = await pageFor({ risks: [{ flag: 'secrets-like', file: 'src/a.ts', why: 'adds what looks like an AWS key' }, { flag: 'ci-config-changed', file: '.github/workflows/ci.yml', why: 'changes what CI runs' }] })
