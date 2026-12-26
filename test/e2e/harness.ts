@@ -345,7 +345,8 @@ export class App {
     const inspect = opts.mainInspector ? ['--inspect=0'] : []
     // FB_E2E_HEADLESS=1: no window on screen (Chromium's headless platform), for running without a virtual display
     const headless = process.env.FB_E2E_HEADLESS ? ['--ozone-platform=headless'] : []
-    // no computer but this one, and no microphone but Chromium's made-up one
+    // what the app loads comes from no computer but this one (git and gh, which it starts, are not held back by this),
+    // and there is no microphone but Chromium's made-up one
     const alone = ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.*', '--use-fake-device-for-media-stream']
     const args = ['--no-sandbox', '--remote-debugging-port=0', ...alone, ...headless, ...inspect, ...(opts.extraArgs ?? []), path.join(ROOT, 'out/main/index.js')]
     let startedAt = 0
