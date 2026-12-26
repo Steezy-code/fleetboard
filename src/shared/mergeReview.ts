@@ -511,6 +511,8 @@ const LOCKS: Record<string, string> = {
 }
 
 const PEM = /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/
+/** What a private key has behind that line, and neither a placeholder nor code that looks for the line does. */
+const KEY = /[A-Za-z0-9+/]{40}/
 /** Published shapes of the keys that matter most, as docs/engineering-audit.md §11 scans for. */
 const SECRETS: { kind: string; re: RegExp }[] = [
   { kind: 'a GitHub token', re: /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22}/g },
@@ -523,8 +525,8 @@ const SECRETS: { kind: string; re: RegExp }[] = [
   { kind: 'a Stripe key', re: /\b[sr]k_live_[A-Za-z0-9]{20}/g },
   { kind: 'an npm token', re: /\bnpm_[A-Za-z0-9]{36}/g },
   { kind: 'a GitLab token', re: /\bglpat-[\w-]{20}/g },
-  // with what follows it: the first line is the same in each
-  { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----[^-]*/g }
+  // with what follows it, since the first line is the same in each; an encrypted one has a few names with a hyphen there
+  { kind: 'a private key', re: /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----[^-]*(?:-[^-]+){0,9}/g }
 ]
 
 /** A password has no shape of its own, so only where one is expected: a .env file, not one that shows others how to write theirs. */
@@ -652,16 +654,12 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
   })
   // what the changes as a whole take out was there before the branch
   for (const [i, f] of files.entries()) for (const [text] of secretsIn(paths[i]!, side(splitPatch(f.patch ?? '')[1], '-'))) seen.add(text)
-  // a private key is told from another by its body, but one whose first line stays was changed, not taken out, and has its
-  // row. Any such line will do, since the file may have another name by then
-  const begins = (sign: '+' | '-') => (f: PatchFile) => side(splitPatch(f.patch ?? '')[1], sign).some((l) => PEM.test(l))
-  const stays = files.some(begins('+')) && !commits.some((c) => c.files.some(begins('-')))
   // from the oldest on: a line that a commit takes out before any has put it in was there before the branch
   for (const { id, files: changed } of commits.toReversed()) {
     const sides = changed.map((f) => ({ file: norm(f.path), hunks: splitPatch(f.patch ?? '')[1] }))
     for (const { file, hunks } of sides) for (const [text] of secretsIn(file, side(hunks, '-'))) seen.add(text)
     for (const { file, hunks } of sides) {
-      const found = secretsIn(file, side(hunks, '+')).filter(([text]) => !seen.has(text) && !(stays && PEM.test(text)))
+      const found = secretsIn(file, side(hunks, '+')).filter(([text]) => !seen.has(text) && !(PEM.test(text) && !KEY.test(text)))
       for (const [text] of found) seen.add(text)
       if (found.length) out.push({ flag: 'secrets-in-history', file, why: `${looksLike(found)} was taken out again, but stays in the history (commit ${id.slice(0, 7)})`, commit: id })
     }

@@ -120,18 +120,18 @@ test('moving a file away from where it counted is flagged; moving a test to anot
   assert.match(await shownDiff(repo, `${from}..${head}`, 'test/a.test.ts'), /^rename from test\/a\.test\.ts\nrename to old\/a\.txt$/m)
 })
 
-test('a package that moves raises nothing for what its checks run, and a private key that was changed is not one that was taken out', async () => {
+test('a package that moves raises nothing for what its checks run, and a private key is in the history though its first line stays', async () => {
   const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`
   put('packages/a/package.json', manifest('vitest', 9))
   put('packages/a/vitest.config.ts', 'export default { a: 1 }\n')
   const from = commit()
   fs.renameSync(path.join(repo, 'packages/a'), path.join(repo, 'packages/b'))
   put('packages/b/package.json', manifest('vitest', 10))
-  put('packages/b/k.pem', pem('a1B2'))
+  put('packages/b/k.pem', pem('a1B2'.repeat(16)))
   const added = commit()
   const rows = async () => (await readyRisks(repo, from, commit(), [])).risks.map((r) => [r.flag, r.file, r.commit])
-  put('packages/b/k.pem', pem('c3D4'))
-  assert.deepEqual(await rows(), [['secrets-like', 'packages/b/k.pem', undefined]])
+  put('packages/b/k.pem', pem('YOUR_KEY_HERE'))
+  assert.deepEqual(await rows(), [['secrets-in-history', 'packages/b/k.pem', added], ['secrets-like', 'packages/b/k.pem', undefined]])
   fs.rmSync(path.join(repo, 'packages/b/k.pem'))
   assert.deepEqual(await rows(), [['secrets-in-history', 'packages/b/k.pem', added]])
   put('packages/b/package.json', manifest('true', 10))

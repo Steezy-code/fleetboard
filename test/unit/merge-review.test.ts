@@ -622,6 +622,8 @@ test('a large deletion is more than 200 removed and fewer than 20 added', () => 
 })
 
 // put together here, so that no scanner reads this file as a leak
+const pem = (body: string, kind = '') => `-----BEGIN ${kind}PRIVATE KEY-----\n+${body}\n+-----END ${kind}PRIVATE KEY-----`
+const [one, two] = ['a1B2'.repeat(16), 'c3D4'.repeat(16)] as const
 const SECRETS: [string, string][] = [
   ['GitHub', 'ghp' + '_' + 'a1B2'.repeat(9)],
   ['GitHub', 'github' + '_pat_' + 'a1B2'.repeat(12)],
@@ -663,23 +665,39 @@ test('a password in a .env file is one, and what stands in for one is not', () =
 })
 
 test('a commit’s own secrets count where the files no longer have them, a private key by what is in it', () => {
-  const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n+${body}\n+-----END PRIVATE KEY-----`
   const at = (files: Changed[], commits: { id: string; files: Changed[] }[]) => riskFlags(files, commits).map((r) => [r.flag, r.file, r.commit])
-  const first = { id: 'a'.repeat(40), files: [change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('one')}`)] }
-  const second = { id: 'b'.repeat(40), files: [change('k.pem', `@@ -1,3 +1,3 @@\n--${pem('one').replaceAll('\n+', '\n-').slice(1)}\n+${pem('two')}`)] }
-  const now = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('two')}`)
+  const first = { id: 'a'.repeat(40), files: [change('k.pem', `@@ -0,0 +1,3 @@\n+${pem(one)}`)] }
+  const second = { id: 'b'.repeat(40), files: [change('k.pem', `@@ -1,3 +1,3 @@\n--${pem(one).replaceAll('\n+', '\n-').slice(1)}\n+${pem(two)}`)] }
+  const now = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem(two)}`)
   assert.deepEqual(at([now], [second, first]), [['secrets-in-history', 'k.pem', first.id], ['secrets-like', 'k.pem', undefined]])
   assert.deepEqual(at([change('a.ts', '@@ -1 +1 @@\n-a\n+b')], [{ id: 'c', files: [change('a.ts', '@@ -1 +1 @@\n-a\n+c')] }]), [])
 })
 
 test('that a secret was taken out again is said only where it was, and only of one that the branch brought', () => {
   const history = (files: Changed[], ...commits: Changed[][]) => riskFlags(files, commits.map((files, i) => ({ id: `${i}`.repeat(40), files }))).flatMap((r) => (r.flag === 'secrets-in-history' ? [r.file] : []))
-  const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n+${body}\n+-----END PRIVATE KEY-----`
   // as git shows it: the first and the last line are the same, so only what is between them changed
-  const added = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('one')}`)
-  assert.deepEqual(history([change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('two')}`)], [change('k.pem', '@@ -2 +2 @@\n-one\n+two')], [added]), [])
-  const deleted = change('k.pem', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n-${pem('two').replaceAll('\n+', '\n-')}`)
-  assert.deepEqual(history([], [deleted], [change('k.pem', '@@ -2 +2 @@\n-one\n+two')], [added]), ['k.pem'])
+  const added = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem(one)}`)
+  const changed = (was: string, is: string) => [change('k.pem', `@@ -2 +2 @@\n-${was}\n+${is}`)]
+  const now = (body: string) => [change('k.pem', `@@ -0,0 +1,3 @@\n+${pem(body)}`)]
+  assert.deepEqual(history(now('YOUR_KEY_HERE'), changed(one, 'YOUR_KEY_HERE'), [added]), ['k.pem'], 'a placeholder in its place')
+  assert.deepEqual(history(now(two), changed(one, two), [added]), ['k.pem'], 'another key in its place')
+  assert.deepEqual(history(now(one), [added]), [], 'the one that is there is said once')
+  // an old encrypted one has a header before it
+  const old = `Proc-Type: 4,ENCRYPTED\n+DEK-Info: AES-128-CBC,00\n+\n+${one}`
+  assert.deepEqual(history([change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('YOUR_KEY_HERE', 'RSA ')}`)], changed(old.replaceAll('\n+', '\n-'), 'YOUR_KEY_HERE'), [change('k.pem', `@@ -0,0 +1,6 @@\n+${pem(old, 'RSA ')}`)]), ['k.pem'])
+  const other = old.replace(one, two)
+  assert.deepEqual(history([change('k.pem', `@@ -0,0 +1,6 @@\n+${pem(other, 'RSA ')}`)], changed(one, two), [change('k.pem', `@@ -0,0 +1,6 @@\n+${pem(old, 'RSA ')}`)]), ['k.pem'])
+  // a short one, of one line
+  const short = 'MC4CAQAwBQYDK2VwBCIEI' + 'a1B2'.repeat(10) + 'a1='
+  assert.deepEqual(history(now('YOUR_KEY_HERE'), changed(short, 'YOUR_KEY_HERE'), [change('k.pem', `@@ -0,0 +1,3 @@\n+${pem(short)}`)]), ['k.pem'])
+  // in one line of code, as a string
+  const line = (body: string) => `const k = "${pem(body).replaceAll('\n+', '\\n')}\\n"`
+  assert.deepEqual(history([change('k.ts', `@@ -0,0 +1 @@\n+${line('YOUR_KEY_HERE')}`)], [change('k.ts', `@@ -1 +1 @@\n-${line(one)}\n+${line('YOUR_KEY_HERE')}`)], [change('k.ts', `@@ -0,0 +1 @@\n+${line(one)}`)]), ['k.ts'])
+  // code that only looks for such a line has none, whatever changes behind it
+  const looks = (next: string) => `  if (!text.startsWith('-----BEGIN PRIVATE KEY-----')) return null\n+  ${next}`
+  assert.deepEqual(history([change('read.ts', `@@ -0,0 +1,2 @@\n+${looks('return parse(text)')}`)], [change('read.ts', '@@ -2 +2 @@\n-  return read(text)\n+  return parse(text)')], [change('read.ts', `@@ -0,0 +1,2 @@\n+${looks('return read(text)')}`)]), [])
+  const deleted = change('k.pem', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n-${pem(two).replaceAll('\n+', '\n-')}`)
+  assert.deepEqual(history([], [deleted], [added]), ['k.pem'])
   // copied from a file that is gone at the end: the changes as a whole take it out, so it was there before
   const key = 'AKIA' + 'A1B2'.repeat(4)
   const [out, copy, off] = [change('old.ts', `@@ -1,2 +1 @@\n x\n-${key}`), change('new.ts', `@@ -1,0 +2 @@\n+${key}`), change('new.ts', `@@ -2 +1,0 @@\n-${key}`)]
@@ -756,7 +774,7 @@ test('no line is slow to look through, however it is made', () => {
     'a_test.go': ['func (a) ', 'func ('],
     'ATests.cs': ['Skip ', '[Fact('],
     '.env': ['PASSWORD ', 'export ', 'TOKEN', 'PUBLIC'],
-    'k.pem': ['-----BEGIN ', '-----BEGIN PRIVATE KEY-----', 'xoxb-', 'sk-', '-----BEGIN A']
+    'k.pem': ['-----BEGIN ', '-----BEGIN PRIVATE KEY-----', '-----BEGIN PRIVATE KEY-----a-', 'xoxb-', 'sk-', '-----BEGIN A']
   })) for (const start of starts) for (const line of [fill(start), start + fill(' '), start + fill('a')]) {
     const t = performance.now()
     riskFlags([change(file, `@@ -0,0 +1 @@\n+${line}`)])
