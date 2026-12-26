@@ -46,6 +46,8 @@ test('answering a permission prompt from the phone page', async () => {
   await app.waitStatus(id, 'idle')
   await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'please deploy'), id)
   await app.waitStatus(id, 'needs-you')
+  // (the hook that sets it comes before the dialog is drawn)
+  await app.waitFor(() => app.invoke('pty:prompt', id), { label: 'the dialog on screen' })
 
   const st = await app.invoke('remote:enable', 'local')
   assert.equal(st.running, true, st.error)

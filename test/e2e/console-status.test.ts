@@ -161,8 +161,10 @@ async function twoQuestions() {
   await wait(800)
   return id
 }
+/** Both are answered and the console is closed: on Windows a quit ends one after the other. */
 async function answerBoth(id: string) {
   await app.waitFor(async () => (await app.status(id)) === 'idle' || app.click(ALLOW, 'Allow once').then(() => false, () => false), { label: 'both answered' })
+  await app.invoke('pty:kill', id)
 }
 
 test('a double click on a card that is folded away opens it, and allows nothing', async () => {
