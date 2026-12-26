@@ -9,8 +9,12 @@ import { definesCheck } from './checkFiles'
 import type { FleetMember, FleetReady, FleetState } from './fleet'
 import { succeeded } from './live'
 
-/** A name an agent chose, with what cannot be seen in it spelled out. U+FE0F stays right after a picture: it is part of many an emoji. */
-export const shownName = (p: string) => p.split(/(?<=\p{ExtPict})\uFE0F/u).map(spelledOut).join('\uFE0F')
+/**
+ * A name an agent chose, with what cannot be seen in it spelled out. U+FE0F stays right after a picture, and in a keycap: it
+ * is part of many an emoji. Others that belong to a character do not stay, as a Japanese variant or the narrow space that
+ * macOS puts before AM: with and without them two names can look the same.
+ */
+export const shownName = (p: string) => p.split(/(?<=\p{ExtPict})\uFE0F|(?<=[\d#*])\uFE0F(?=\u20E3)/u).map(spelledOut).join('\uFE0F')
 
 /** A worker's done_when, and whether its own report backs it up. */
 export interface Claim {
