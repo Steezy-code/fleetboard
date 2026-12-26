@@ -295,6 +295,23 @@ test('nor when the original cannot be read at first', async () => {
   await historyIsTheOriginals(app)
 })
 
+test('nor when the folder with both cannot be listed for a moment, as on a drive that was away', async () => {
+  const { original, fork } = await forked()
+  const app = await start()
+  await historyIsTheOriginals(app)
+  const { readdir } = fs.promises
+  ahead = 60_000
+  try {
+    fs.promises.readdir = (async () => Promise.reject(new Error('away'))) as never
+    assert.equal((await app.claude()).files, 0)
+  } finally {
+    fs.promises.readdir = readdir
+  }
+  ahead = 120_000
+  await historyIsTheOriginals(app)
+  assert.deepEqual(Object.keys(readCache().files), [original, fork])
+})
+
 test('an old cache file of any shape is survived, and nothing in it is shown', async () => {
   const { original, fork } = await forked()
   const shapes = [null, 7, 'text', [], {}, { files: null }, { files: 7 }, { files: 'text' }, { files: [null, 7, { events: 7 }] }, { v: 4, files: { [fork]: null, [original]: 7, gone: 'text', 5: { events: null } } }]
