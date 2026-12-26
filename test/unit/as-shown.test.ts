@@ -220,6 +220,10 @@ await team('halves', (top) => {
   g(top, 'rm', '-q', '-r', 'x')
   commit(top, 'work', { 'a.txt': 'theirs\n', x: 'theirs\n' })
 }, { mine: (d) => commit(d, 'before', { 'a.txt': 'a\n', 'x/gone.txt': 'g\n', 'x/held/m.txt': 'm\n', 'x/z.txt': 'z\n' }), project: '' })
+/** A file that a merge driver mends, as a lock file is: the user has changed it since, and so has the work. */
+const LOCK = 'app/deps.lock'
+const locked = (d: string) => commit(d, 'before', { [LOCK]: 'base\n' })
+await team('locks', (top) => commit(top, 'work', { [LOCK]: 'theirs\n' }), { mine: locked, project: '' })
 await team('amid', work, { mine: submodule, project: '' })
 for (const id of ['drives', 'squashed', 'late']) await team(id, (top) => commit(top, 'work', { 'app/b.ts': 'b\n' }))
 /** the worktree of a worker in that team */
@@ -514,7 +518,7 @@ test('looking at changes runs no program that the config names for a merge. Merg
     g(d, 'config', 'filter.f.clean', `${mark}; cat`)
     g(d, 'config', 'merge.other=name.driver', `${mark}; cp %B %A`)
     g(d, 'config', 'merge.fails.driver', `${mark}; exit 1`)
-    g(d, 'config', 'merge.ours.driver', `${mark}; true`)
+    g(d, 'config', 'merge.ours.driver', 'true')
   }
   const file = (d: string) => fs.readFileSync(path.join(d, 'app', 'a.ts'), 'utf8')
   const by = (d: string, attribute: string) => put(d, { '.git/info/attributes': `app/a.ts ${attribute}\n` })
@@ -534,10 +538,16 @@ test('looking at changes runs no program that the config names for a merge. Merg
   // a file of the user's that is newer than the card, and has nothing to do with it
   commit(crew.d, 'newest', { 'newest.txt': 'newest\n' })
 
-  // one that fails has the merge end in a conflict, and that is seen first
+  // nor does one run over an edit: it can write into the file itself
   put(at.d, { 'app/a.ts': 'an edit\n' })
+  assert.equal(await at.merge(p), `Not merged, and your checkout is as it was: ${notCommitted('app/a.ts')}`)
+  assert.equal(file(at.d), 'an edit\n')
+  quiet('a driver over an edit')
+  // one that fails has the merge end in a conflict, and that is seen first
+  put(at.d, { 'app/a.ts': 'mine\n' })
   assert.match(await at.merge(p), /^Not merged: it would end in a conflict in app\/a\.ts\. /)
-  assert.deepEqual([file(at.d), fs.existsSync(ran)], ['an edit\n', true])
+  assert.ok(fs.existsSync(ran))
+  put(at.d, { 'app/a.ts': 'an edit\n' })
   assert.match(await crew.merge(), /^Not merged: it would end in a conflict in app\/a\.ts\. /)
   // one that keeps the user's file leaves an edit in it alone, and one that takes the other's is as good as any merge
   by(at.d, 'merge=ours')
@@ -550,6 +560,134 @@ test('looking at changes runs no program that the config names for a merge. Merg
   put(crew.d, { 'app/a.ts': 'mine\n' })
   assert.equal(await crew.merge(), '')
   assert.deepEqual([file(crew.d), fs.readFileSync(path.join(crew.d, 'own.txt'), 'utf8')], ['theirs\n', 'newer\n'])
+})
+
+const mends = 'cat %B > %P && echo mended >> %P && cp %P %A'
+
+test('a merge driver that works in the file itself leaves nothing there before the merge, and takes no edit: for a console, a team and a Lead', async () => {
+  const drive = (d: string, how: string) => g(d, 'config', 'merge.lock.driver', how)
+  const mend = async (d: string, top: string, merge: () => Promise<string>, says: { conflict: string; edit: string; done: RegExp }) => {
+    commit(top, 'mine', { [LOCK]: 'mine\n' })
+    put(d, { '.git/info/attributes': '*.lock merge=lock\n' })
+    const before = files(top)
+    const is = () => [files(top), g(top, 'status', '--porcelain')]
+    drive(d, 'cat %B > %P; exit 1')
+    assert.equal(await merge(), says.conflict)
+    assert.deepEqual(is(), [before, ''])
+    drive(d, 'rm %P; exit 1')
+    assert.equal(await merge(), says.conflict)
+    assert.deepEqual(is(), [before, ''])
+    // an edit that git was told not to look for
+    put(top, { [LOCK]: 'an edit\n' })
+    g(top, 'update-index', '--assume-unchanged', LOCK)
+    assert.equal(await merge(), says.conflict)
+    g(top, 'update-index', '--no-assume-unchanged', LOCK)
+    assert.deepEqual(is(), [{ ...before, [LOCK]: 'an edit\n' }, `M ${LOCK}`])
+    drive(d, mends)
+    assert.equal(await merge(), says.edit)
+    assert.deepEqual(is(), [{ ...before, [LOCK]: 'an edit\n' }, `M ${LOCK}`])
+    put(top, { [LOCK]: 'mine\n' })
+    assert.match(await merge(), says.done)
+    assert.match(g(top, 'show', `HEAD:${LOCK}`), /^theirs(\nmended)+$/)
+    assert.equal(g(top, 'status', '--porcelain'), '')
+  }
+  const at = await solo((top) => commit(top, 'work', { [LOCK]: 'theirs\n' }), locked, '')
+  const p = await at.look()
+  await mend(at.d, at.d, () => at.merge(p), {
+    conflict: `Not merged: it would end in a conflict in ${LOCK}. Nothing was changed. Have the agent merge main into its branch and settle that there, then look again.`,
+    edit: `Not merged, and your checkout is as it was: ${notCommitted(LOCK)}`,
+    done: /^$/
+  })
+
+  const crew = teams.get('locks')!
+  g(crew.top, 'branch', 'worker')
+  g(crew.top, 'reset', '-q', '--hard', 'HEAD~1')
+  const { members } = fleet.fleetState('locks')!
+  members.w = { ...members.locks!, id: 'w', name: 'Worker', role: 'worker', leadId: 'locks', cwd: ALL, branch: 'worker' }
+  await mend(crew.d, crew.top, () => tool('locks', 'fleet_merge', { worker: 'Worker' }), {
+    conflict: `Merge failed; conflicts in: ${LOCK}. Ask Worker to fix it with fleet_send.`,
+    edit: `Not merged: ${notCommitted(LOCK)}`,
+    done: /^Merged Worker's work /
+  })
+  await teamOf('locks')
+  await mend(crew.d, crew.d, crew.merge, {
+    conflict: `Not merged: it would end in a conflict in ${LOCK}. Nothing was changed. Have the team merge main into its branch, settle that there and finish again. The work stays on ${crew.branch}.`,
+    edit: `Not merged: ${notCommitted(LOCK)} The work stays on ${crew.branch}.`,
+    done: /^$/
+  })
+})
+
+test('nor where only the work has a file of that name, or where the file is merged for two commits that both have', async () => {
+  // the driver gets the name that the file has then
+  const lines = '1\n2\n3\n4\n5\n'
+  const at = await solo(
+    (top) => (g(top, 'mv', LOCK, 'app/Größe  1.lock'), commit(top, 'work', { 'app/Größe  1.lock': `${lines}theirs\n` })),
+    (d) => commit(d, 'before', { [LOCK]: lines }),
+    ''
+  )
+  commit(at.d, 'mine', { [LOCK]: `mine\n${lines}` })
+  put(at.d, { '.git/info/attributes': '*.lock merge=lock\n' })
+  g(at.d, 'config', 'merge.lock.driver', 'cat %B > %P; exit 1')
+  const before = files(at.d)
+  assert.match(await at.merge(await at.look()), /^Not merged: it would end in a conflict in app\/Größe {2}1\.lock\. /)
+  assert.deepEqual(files(at.d), before)
+
+  // or one that no file of the merge has: the user has given it another name, which the work has for a file of its own
+  const own = await solo((top) => commit(top, 'work', { [LOCK]: `${lines}theirs\n`, 'app/own.txt': 'by an agent\n' }), (d) => commit(d, 'before', { [LOCK]: lines }), '')
+  g(own.d, 'mv', LOCK, 'app/own.txt')
+  commit(own.d, 'mine', { 'app/own.txt': `mine\n${lines}` })
+  put(own.d, { '.git/info/attributes': '*.lock merge=lock\n' })
+  g(own.d, 'config', 'merge.lock.driver', mends)
+  const o = await own.look()
+  put(own.d, { [LOCK]: 'an edit\n' })
+  assert.equal(await own.merge(o), `Not merged, and your checkout is as it was: ${notCommitted(LOCK)}`)
+  assert.equal(fs.readFileSync(path.join(own.d, LOCK), 'utf8'), 'an edit\n')
+  fs.rmSync(path.join(own.d, LOCK))
+  assert.match(await own.merge(o), /^Not merged: it would end in a conflict in app\/own\.txt\. /)
+  assert.equal(g(own.d, 'status', '--porcelain'), '')
+
+  // both are at the same now, and each has the other's from before: git merges those two first
+  const two = await solo((top) => commit(top, 'theirs', { [LOCK]: 'theirs\n' }), locked, '')
+  const theirs = head(two.top)
+  commit(two.d, 'mine', { [LOCK]: 'mine\n' })
+  const mine = head(two.d)
+  for (const [d, other] of [[two.d, theirs], [two.top, mine]] as const) {
+    g(d, 'merge', '-q', '--no-ff', '-s', 'ours', '-m', 'the other', other)
+    commit(d, 'the same', { [LOCK]: 'same\n', [`${d === two.d ? 'mine' : 'theirs'}.txt`]: 'more\n' })
+  }
+  put(two.d, { '.git/info/attributes': '*.lock merge=lock\n' })
+  g(two.d, 'config', 'merge.lock.driver', mends)
+  const p = await two.look()
+  put(two.d, { [LOCK]: 'an edit\n' })
+  assert.equal(await two.merge(p), `Not merged, and your checkout is as it was: ${notCommitted(LOCK)}`)
+  assert.equal(fs.readFileSync(path.join(two.d, LOCK), 'utf8'), 'an edit\n')
+  put(two.d, { [LOCK]: 'same\n' })
+  assert.equal(await two.merge(p), '')
+  assert.equal(g(two.d, 'show', `HEAD:${LOCK}`), 'same')
+})
+
+// where the driver may not run, git takes one side of those two without a word, and which one goes by their time
+test('a change that only a merge driver brings in is shown, whichever of two common commits is the older one', async (t) => {
+  t.after(() => void delete process.env.GIT_COMMITTER_DATE)
+  for (const when of ['2001-01-01T00:00:00Z', '2030-01-01T00:00:00Z']) {
+    const at = await solo((top) => commit(top, 'theirs', { list: 'a\ntheirs\n' }), (d) => commit(d, 'before', { list: 'a\n' }), '')
+    const theirs = head(at.top)
+    process.env.GIT_COMMITTER_DATE = when
+    commit(at.d, 'mine', { list: 'a\nmine\n' })
+    delete process.env.GIT_COMMITTER_DATE
+    const mine = head(at.d)
+    for (const [d, other] of [[at.d, theirs], [at.top, mine]] as const) {
+      g(d, 'merge', '-q', '--no-ff', '--no-commit', '-s', 'ours', other)
+      commit(d, 'both', { list: 'a\nmine\ntheirs\n' })
+    }
+    commit(at.top, 'out with it', { list: 'a\ntheirs\n', 'more.txt': 'more\n' })
+    put(at.d, { '.git/info/attributes': 'list merge=lines\n' })
+    g(at.d, 'config', 'merge.lines.driver', '/usr/bin/sort -u -o %A %A %B')
+    const p = await at.look()
+    assert.match(p.diff, /^-mine$/m, when)
+    assert.equal(await at.merge(p), '')
+    assert.equal(fs.readFileSync(path.join(at.d, 'list'), 'utf8'), 'a\ntheirs\n')
+  }
 })
 
 test('two branches with no commit in common are said to be that', async () => {

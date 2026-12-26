@@ -335,8 +335,13 @@ const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
  * `merge.renormalize` it starts the content filters too. The app asks it only to show changes, and an agent can write
  * .git/config. So there each driver is one that fails, and git calls that file a conflict: what is shown is then not what
  * the merge makes, but the branch as it is. Right before a merge that the user has decided on, they run (GitOpts.drivers).
+ *
+ * The one that fails says which file it was for (DRIVEN), and nobody else would. Git also merges the commits that two branches
+ * have in common, where those are more than one, and says nothing where a driver fails in that. And a file that one side has
+ * given another name can go to the driver by its old one. `true` is no program: it keeps the user's version, and may run.
  */
 const DRIVER = /^merge\..*\.driver$/s
+export const DRIVEN = 'for a merge driver: '
 
 /**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
@@ -373,7 +378,8 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const r = await run('git', [...first, 'config', '--list', '-z'], { cwd, env })
   if (r.code !== 0) throw new Error(`its settings could not be read, and they may name hooks (${r.stderr.trim().split('\n')[0]})`)
   // an entry is key LF value; the name is all between the first dot and the last, and may be missing
-  const keys = r.stdout.split('\0').map((e) => e.split('\n')[0]!)
+  const config = new Map(r.stdout.split('\0').map((e) => [e.split('\n')[0]!, e.slice(e.indexOf('\n') + 1)]))
+  const keys = [...config.keys()]
   const hooks = [...new Set(keys.filter((k) => k.startsWith('hook.')).map((k) => k.slice(0, k.lastIndexOf('.'))))]
   // bytes that are not UTF-8 arrive as this character, and would not be the same name on the way back
   const drivers = looking ? [...new Set(keys.filter((k) => DRIVER.test(k)))] : []
@@ -382,7 +388,7 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const at = Number(env.GIT_CONFIG_COUNT)
   const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : '']), ...drivers.map((k) => [k, 'exit 1']), ...(looking ? [['merge.renormalize', 'false']] : [])]
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : '']), ...drivers.map((k) => [k, config.get(k)!.trim() === 'true' ? 'true' : `echo ${DRIVEN}%P >&2; exit 1`]), ...(looking ? [['merge.renormalize', 'false']] : [])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 

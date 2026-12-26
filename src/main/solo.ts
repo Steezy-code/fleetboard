@@ -5,7 +5,7 @@ import { HEAVY_DIRS, LINKED_DIRS } from '@shared/fleet'
 import { numstat } from '@shared/live'
 import type { MainContext } from './context'
 import type { SoloPreview } from '@shared/types'
-import { beforePush, comesIn, containedIn, createWorktree, ignoredInTheWay, inConflict, intoBranch, linkInTheWay, mergedTree, notMerged, openDraft, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldOverwrite, wouldTouch } from './fleet'
+import { beforePush, comesIn, containedIn, createWorktree, foretold, ignoredInTheWay, inConflict, intoBranch, linkInTheWay, notMerged, openDraft, shownDiff, slugify, submoduleInTheWay, treesDir, uncommitted, unfinishedOperation, unlinkHeavyDirs, wouldOverwrite, wouldTouch } from './fleet'
 import { append as journal } from './journal'
 import { readRegularText } from './paths'
 import { toRendererPath } from './platform'
@@ -172,10 +172,10 @@ export async function mergeSolo(projectPath: string, projectId: string, cwd: str
   if (sub) throw new Error(`Not merged: ${sub}`)
   const local = await ignoredInTheWay(projectPath, d.files, d.tree || head)
   if (local.length) throw new Error(`Not merged: ${wouldOverwrite(local)} merge again.`)
-  const ends = await mergedTree(projectPath, 'HEAD', head, true)
+  const ends = await foretold(projectPath, head, d)
   if (ends.error) throw new Error(`The changes could not be checked before merging: ${ends.error.slice(0, 300)}`)
   if (ends.conflicts) throw new Error(`Not merged: ${inConflict(ends.conflicts)} Have the agent merge ${into} into its branch and settle that there, then look again.`)
-  const here = await uncommitted(projectPath, { ...d, tree: ends.tree })
+  const here = ends.here ?? (await uncommitted(projectPath, { ...d, tree: ends.tree }))
   if (here) throw new Error(`Not merged, and your checkout is as it was: ${here}`)
   const before = (await git(projectPath, ['rev-parse', 'HEAD'])).stdout.trim()
   const r = await git(projectPath, ['merge', '--no-ff', '-m', `Merge ${branch}`, head])
