@@ -438,7 +438,7 @@ export const notLookedAt = (r: Pick<FleetReady, 'branch' | 'risksUnread'>): stri
   r.risksUnread ?? (r.branch ? ['This card is from an older version, which did not look through the changes.'] : [])
 
 /** The endings of files that hold code. `a.test.ts.bak` holds none that a runner starts, nor does the `a.test.ts.snap` beside a test. */
-const CODE = /\.([cm]?[jt]sx?|vue|svelte|coffee|py|rb|go|rs|php|java|kts?|groovy|scala|cs|swift|dart|exs|lua|cc?|cpp|sh|bats|ps1|clj[cs]?)$/
+const CODE = /\.([cm]?[jt]sx?|g[jt]s|vue|svelte|astro|mdx|coffee|py|rb|go|rs|php|java|kts?|groovy|scala|cs|fs|swift|dart|exs?|erl|luau?|cc?|cpp|cxx|mm|zig|hs|jl|[rR]|pl|sql|sh|bats|ps1|clj[cs]?)$/
 const TEST_NAME = /\.(test|spec|cy)\.[^/.]+$|(^|\/)test_[^/]*\.(py|rb)$|_(test|spec)\.(py|go|rb|exs|dart|rs|lua|c|cc|cpp)$|[a-z\d](Tests?|IT)\.(java|kt|groovy|scala|cs|swift|php)$|[a-z\d]Spec\.(kt|groovy|scala)$|(^|\/)__tests__\//
 /** Folders for tests, which also hold what the tests only use: a file there is one when a test is declared in it. */
 const TEST_FOLDER = /(^|\/)(tests?|specs?|e2e)\//
@@ -628,8 +628,8 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     if (only[i]!.length) flag('tests-skipped', 'runs only the tests that are marked, and skips all others')
     else if (skip[i]!.length) flag('tests-skipped', 'skips a test')
 
-    // one that moved along with its package runs what it ran, unless it is another by its name, or was what the top folder has
-    const along = from !== null && from.endsWith(`/${name}`) && !AT_TOP.test(from) && definesCheck(from) && !binary && !head.some((l) => l.startsWith('old mode '))
+    // one that moved along with its package runs what it ran, unless it is another by its name, or is now what the top folder has, or was
+    const along = from !== null && from.endsWith(`/${name}`) && !AT_TOP.test(from) && !AT_TOP.test(file) && definesCheck(from) && !binary && !head.some((l) => l.startsWith('old mode '))
     if (name === 'package.json') {
       const why = patch === undefined || binary || (from !== null && !along) ? SCRIPTS_CHANGED : changesChecks(hunks)
       if (why) flag('check-definition-changed', why)
