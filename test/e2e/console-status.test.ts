@@ -262,12 +262,14 @@ test('a console that hangs after an answer: its question comes back, and nothing
   await app.waitFor(async () => (await app.status(id)) === 'working', { label: 'answered' })
   await app.waitFor(async () => (await app.status(id)) === 'needs-you', { label: 'the question is back' })
   await front('ls -la')
-  // the Windows console draws its screen anew for a new size, also while the CLI hangs
-  await app.eval((id) => (window as any).fb.send('pty:resize', id, 90, 40), id)
   await wait(700)
   await enter()
   const says = await app.waitFor(async () => (await app.texts('.toast')).find((t) => /has not reacted/.test(t)), { label: 'why it was not sent' })
   assert.match(says, /has not reacted to the last answer yet, so nothing was sent\. If it stays like that, open its console and answer there\./)
+  // the Windows console draws its screen anew for a new size, also while the CLI hangs. Asked of main: the card can lose its
+  // command at 90 columns, and as a new question it takes no key at first
+  await app.eval((id) => (window as any).fb.send('pty:resize', id, 90, 40), id)
+  await wait(700)
   assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: false, reason: 'silent' })
   // it goes on, and nothing that was pressed meanwhile is there for the next question
   await front('rm -rf dist')
