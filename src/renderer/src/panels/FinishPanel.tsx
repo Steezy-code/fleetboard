@@ -61,6 +61,8 @@ export default function FinishPanel({ id }: { id?: string }) {
   /** what was on screen at the click that committed, until what the commit brought is said */
   const before = useRef<SoloPreview | null>(null)
   const looks = useRef({ last: 0, shown: 0 })
+  /** what is said because a look failed: the next one that works takes it away */
+  const failed = useRef('')
   const open = useRef(true)
   useEffect(() => {
     open.current = true
@@ -77,24 +79,24 @@ export default function FinishPanel({ id }: { id?: string }) {
       looks.current.shown = n
       setSeen(p)
       setStale(false)
+      const mine = failed.current
+      failed.current = ''
+      setError((was) => (was === mine ? '' : was))
     }
     return p
   }, [look])
   useEffect(() => {
     let alive = true
     let timer = 0
-    let mine = ''
     const go = () =>
-      void read().then(
-        () => setError((was) => (was === mine ? '' : was)),
-        (e) => {
-          if (!alive) return
-          mine = errorText(e)
-          // a click may have said more than this
-          setError((was) => was || mine)
-          timer = window.setTimeout(go, 4000)
-        }
-      )
+      void read().catch((e) => {
+        if (!alive) return
+        const mine = errorText(e)
+        // a click may have said more than this
+        failed.current ||= mine
+        setError((was) => was || mine)
+        timer = window.setTimeout(go, 4000)
+      })
     go()
     return () => {
       alive = false
@@ -121,7 +123,8 @@ export default function FinishPanel({ id }: { id?: string }) {
     const now = await read().catch((e) => {
       // the files may be known as committed already, and then nothing else would look again
       setAgain((n) => n + 1)
-      throw new Error(`Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: ${errorText(e)}`)
+      failed.current = `Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: ${errorText(e)}`
+      throw new Error(failed.current)
     })
     if (!now) throw new Error('The project was closed.')
     const why = movedOn(seen, now, name)
@@ -137,6 +140,7 @@ export default function FinishPanel({ id }: { id?: string }) {
     const app = useApp.getState()
     setBusy(true)
     setError('')
+    failed.current = ''
     try {
       const p = await settle()
       // no question: what the commit brought is on screen from here on, so it is said once

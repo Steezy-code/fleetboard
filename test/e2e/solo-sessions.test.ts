@@ -269,15 +269,18 @@ const primary = async () => (await app.texts('.modal-foot .btn.primary')).join()
 const canMerge = async () => (await primary()) === 'Merge' && app.eval(() => !document.querySelector<HTMLButtonElement>('.modal-foot .btn.primary')!.disabled)
 const said = () => app.texts('[role=alert]')
 const NEW = (file: string) => `Your files are committed, but nothing is merged yet. New under “Worth a look”: ${file}. Click Merge to go on.`
-/** what main does from here on when Finish asks it for the state of a branch */
-const looks = (how: 'answered' | 'refused' | 'held') =>
+const UNREAD = 'Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: Git is busy.'
+/** what main does from here on when Finish asks it for the state of a branch; `newest` answers the last one that was asked, and holds those before it */
+const looks = (how: 'answered' | 'refused' | 'held' | 'newest') =>
   app.evalMain(`{
     const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
     const real = (globalThis.realLook ??= all.get('solo:preview'))
     globalThis.looks = '${how}'
+    globalThis.asked ??= 0
     all.set('solo:preview', async (...args) => {
       if (looks === 'refused') throw new Error('Git is busy.')
-      while (looks === 'held') await new Promise((r) => setTimeout(r, 50))
+      const mine = ++asked
+      while (looks === 'held' || (looks === 'newest' && mine !== asked)) await new Promise((r) => setTimeout(r, 50))
       return real(...args)
     })
   } 0`)
@@ -309,7 +312,7 @@ test('where the look after the commit fails, nothing can be merged until there i
   await looks('refused')
   await app.click('.btn.primary', 'Commit and merge')
   await app.waitFor(async () => (await said()).length, { label: 'the reason' })
-  assert.deepEqual(await said(), ['Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: Git is busy.'])
+  assert.deepEqual(await said(), [UNREAD])
   await app.waitFor(async () => (await primary()) === 'Merge', { label: 'nothing left to commit' })
   // for as long as the panel shows the commit from before
   for (let i = 0; i < 10; i++) {
@@ -319,6 +322,7 @@ test('where the look after the commit fails, nothing can be merged until there i
   await shot('finish-not-read')
   await looks('answered')
   await app.waitFor(canMerge, { label: 'a new look, without a click' })
+  assert.deepEqual(await said(), [], 'it could be read again')
   await app.click('.btn.primary', 'Merge')
   await app.waitFor(async () => (await said())[0] === NEW('token.ts'), { label: 'what is new' })
   assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
@@ -326,6 +330,49 @@ test('where the look after the commit fails, nothing can be merged until there i
   await app.click('.btn.primary', 'Merge')
   await app.waitFor(() => fs.existsSync(path.join(repo, 'token.ts')), { label: 'the merge' })
   await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
+})
+
+test('what stopped a look is said until a look works, also where that is one for a later change', async () => {
+  const { cwd } = await toFinish('again.ts')
+  await looks('refused')
+  fs.writeFileSync(path.join(cwd, 'one.ts'), 'x\n')
+  await app.waitFor(async () => (await said()).length, { label: 'the reason' })
+  assert.deepEqual(await said(), ['Git is busy.'])
+  await looks('held')
+  fs.writeFileSync(path.join(cwd, 'two.ts'), 'x\n')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('3 files')), { label: 'the change' })
+  await looks('newest')
+  await app.waitFor(async () => !(await said()).length, { label: 'the line gone' })
+  await looks('answered')
+})
+
+test('a look that lands while the files are committed is not taken for one of the commit', async () => {
+  const { cwd, was } = await toFinish('race.ts')
+  await looks('held')
+  fs.writeFileSync(path.join(cwd, 'more.ts'), 'x\n')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('2 files')), { label: 'the look for the other file, which is held' })
+  // it is let go once the commit has begun, and the look after the commit fails
+  await app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const commit = all.get('git:commit')
+    all.set('git:commit', async (...args) => {
+      all.set('git:commit', commit)
+      looks = 'answered'
+      await new Promise((r) => setTimeout(r, 1000))
+      looks = 'refused'
+      return commit(...args)
+    })
+  } 0`)
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await said()).length && (await primary()) === 'Merge', { label: 'the reason, and nothing left to commit' })
+  assert.deepEqual(await said(), [UNREAD])
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await canMerge(), false)
+    await sleep(100)
+  }
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  await looks('answered')
+  await app.waitFor(canMerge, { label: 'a look that has the commit' })
 })
 
 test('Finish closed while it reads says all the same that nothing is merged', async () => {
