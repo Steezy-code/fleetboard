@@ -385,6 +385,31 @@ test('a message for a console that hangs after an answer waits, also between its
   await new Promise((r) => setTimeout(r, 350))
 })
 
+test('a message that waits behind an answer is not typed into a console that is paused, nor into the next question once it goes on', async () => {
+  await look()
+  mock.timers.setTime(Date.now() + 700)
+  press(frontItem()!, 0)
+  await settle()
+  await draw('\x1b[2J\x1b[H')
+  await look(100)
+  ptys.send('a', '1')
+  ;(ptys as any).setPaused(session(), true)
+  mock.timers.setTime(Date.now() + 60_000)
+  await new Promise((r) => setTimeout(r, 700))
+  assert.deepEqual(typed, ['\r'], 'the time in which the next question is expected is over, but it could not draw it')
+  ;(ptys as any).setPaused(session(), false)
+  await new Promise((r) => setTimeout(r, 350))
+  await draw(dialog('rm -rf dist'))
+  await look(5000)
+  await new Promise((r) => setTimeout(r, 700))
+  assert.deepEqual([typed, card()], [['\r'], 'rm -rf dist'])
+  await draw(WORKING)
+  ptys.hook('a', 'PostToolUse', {})
+  await look(100)
+  await new Promise((r) => setTimeout(r, 1000))
+  assert.deepEqual(typed, ['\r', '1', '\r'])
+})
+
 /** Maya is in a team whose rule allows `ls -la`. */
 function ruled() {
   const member = { id: 'a', name: 'Maya', role: 'worker', leadId: 'lead', agentId: 'claude', projectId: 'p', cwd: home, status: 'working', createdAt: Date.now() }
@@ -453,6 +478,10 @@ test('a card that a team rule leaves to the user says why, and does not offer th
   await appears('ls -la')
   const is = () => { const f = frontItem()!; return f.kind === 'approval' && [f.why, f.actions.map((a) => a.label)] }
   assert.deepEqual(is(), ['no-reaction', ['Allow once', 'Always allow this command', 'Deny']])
+  // (as the screen is when it is asked for, not as it was at the last look)
+  assert.equal(ptys.silent('a'), true)
+  await draw(WORKING)
+  assert.equal(ptys.silent('a'), false)
   // for a command without a rule it is there as ever
   await draw(dialog('git status'))
   await look()

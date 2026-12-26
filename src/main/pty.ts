@@ -11,7 +11,7 @@ import { claudeHookArgs, hookEnv } from './hooks'
 import { profileEnv } from './profiles'
 import { fleetLaunch, isTeamConsole } from './fleet'
 import { TermScreen, type ScreenView } from './screen'
-import { StatusTracker, TERMINAL_REPLY, answerKeys, detectPrompt, antigravityInputReady, freebuffInputReady, type Prompt } from './status'
+import { ANSWERED_MS, StatusTracker, TERMINAL_REPLY, answerKeys, detectPrompt, antigravityInputReady, freebuffInputReady, type Prompt } from './status'
 import { activityOf } from './activity'
 import type { AnswerResult, PromptAnswer } from '@shared/prompt'
 import { approvalFor, commandOf, seenOf } from '@shared/approvals'
@@ -695,10 +695,13 @@ export class PtyManager {
 
   private async whenNoQuestion(id: string, timeoutMs = 30 * 60_000): Promise<boolean> {
     const until = Date.now() + timeoutMs
+    let paused = -Infinity
     while (Date.now() < until) {
       const s = this.sessions.get(id)
       if (!s) return false
-      if (!this.asking(s)) return true
+      // (when it goes on it may have an answer to read first, and the next question to draw)
+      if (s.tracker.paused) paused = Date.now()
+      else if (Date.now() - paused > ANSWERED_MS && !this.asking(s)) return true
       await new Promise((r) => setTimeout(r, 300))
     }
     return false
@@ -839,7 +842,9 @@ export class PtyManager {
 
   /** Whether a team rule's yes would be refused there, since no reaction to the last answer has been seen. */
   silent(id: string): boolean {
-    return !!this.sessions.get(id)?.tracker.silent()
+    const s = this.sessions.get(id)
+    s?.tracker.look(detectPrompt(s.screen.view()), Date.now())
+    return !!s?.tracker.silent()
   }
 
   /** The visible screen and the prompt on it, if the CLI is asking something. */
