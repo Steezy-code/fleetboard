@@ -756,7 +756,7 @@ test('a test that is renamed to what no runner starts is flagged, whatever is pu
     // one that only its folder says is a test
     ['test/pay.js', 'test/pay.js.disabled']
   ] as [string, string][]) assert.deepEqual(moved(from, to), [['tests-removed', from, `moves a test file to ${to}, which is not a test`]], to)
-  for (const [from, to] of [['src/pay.test.ts', 'src/pay.spec.tsx'], ['src/pay.test.js', 'test/pay.test.mjs'], ['test/helper.js', 'src/helper.js'], ['test/fixtures/a.json', 'test/fixtures/a.json.bak'], ['src/pay.test.ts.bak', 'src/pay.test.ts']] as const) assert.deepEqual(moved(from, to), [], to)
+  for (const [from, to] of [['src/pay.test.ts', 'src/pay.spec.tsx'], ['src/pay.test.js', 'test/pay.test.mjs'], ['test/helper.js', 'src/helper.js'], ['test/fixtures/a.json', 'test/fixtures/a.json.bak'], ['src/pay.test.ts.bak', 'src/pay.test.ts'], ['docs/specs/api.mdx', 'docs/specs/api.md']] as const) assert.deepEqual(moved(from, to), [], to)
   // changed so much on the way that git calls it one deleted and one added
   const gone = change('test/pay.test.ts', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n${many(3).map((l) => `-${l}`).join('\n')}`)
   assert.deepEqual(removedIn(gone, change('test/pay.test.ts.bak', patchOf([], many(3)))), [['test/pay.test.ts', 'deletes a test file']])
@@ -766,7 +766,7 @@ test('a test that is renamed to what no runner starts is flagged, whatever is pu
 test('what lies beside the tests and is no code is no test', () => {
   const gone = (path: string) => flagsOf(change(path, 'deleted file mode 100644\n@@ -1,2 +0,0 @@\n-exports[`x 1`] = `1`;\n-{}'))
   for (const file of ['src/a.test.ts.snap', 'src/__tests__/__snapshots__/a.test.ts.snap', 'src/a.test.json', 'src/__tests__/data.csv', 'test/a.spec.md']) assert.deepEqual(gone(file), [], file)
-  for (const file of ['src/a.test.ts', 'src/a.spec.mjs', 'cypress/a.cy.jsx', 'src/a.test.vue', 'src/__tests__/a.ts', 'src/a.spec.luau', 'supabase/tests/a.test.sql', 'src/a.test.gts', 'src/a.test.astro', 'src/a.test.mdx', 'src/a.test.cxx', 'src/a.test.zig', 'src/a.test.R']) assert.deepEqual(gone(file), [['tests-removed', file]], file)
+  for (const file of ['src/a.test.ts', 'src/a.spec.mjs', 'cypress/a.cy.jsx', 'src/a.test.vue', 'src/__tests__/a.ts', 'src/a.spec.luau', 'supabase/tests/a.test.sql', 'src/a.test.gts', 'src/a.test.astro', 'src/a.test.cxx', 'src/a.test.zig', 'src/a.test.R']) assert.deepEqual(gone(file), [['tests-removed', file]], file)
 })
 
 test('no line is slow to look through, however it is made', () => {
