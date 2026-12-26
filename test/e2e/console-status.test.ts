@@ -517,20 +517,75 @@ test('a key that is pressed twice or held in a panel says nothing to the termina
   await app.invoke('pty:kill', id)
 })
 
-test('a space that is typed right after a question in a window of its own arrives, and push-to-talk listens then, but where it was Space that answered', async () => {
+test('another key than the one that closed a panel, or went to a console, is meant, and goes through at once', async () => {
+  const id = await spawnClaude()
+  await app.waitStatus(id, 'idle')
+  const once = (name: string, code: number, more = {}) => key('keyDown', name, code, more).then(() => key('keyUp', name, code, more))
+  const type = async (text: string) => { for (const c of text) await once(c, c === ' ' ? 32 : c.toUpperCase().charCodeAt(0), { code: '', text: c }).then(() => wait(40)) }
+  const typed = () => app.fakeLog((e) => e.event === 'keys').map((e) => e.data as string).join('')
+  const said = (text: string) => app.waitFor(() => app.fakeLog((e) => e.event === 'prompt' && e.prompt === text).length, { label: `"${text}" with the agent`, timeout: 5000 })
+  const inTerminal = () => app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.xterm')), { label: 'the keys in the terminal', every: 20 })
+  const panel = () => app.eval(() => (window as any).__fleetboard.useApp.getState().panel?.name as string | undefined)
+  // a panel is closed, and what is in the bar is sent
+  for (const how of ['Escape', 'a click']) {
+    await app.eval(({ s, id }) => (document.querySelector<HTMLElement>(s)!.focus(), (window as any).__fleetboard.useApp.setState({ selection: [id] })), { s: BAR, id })
+    await (app as any).cdp.send('Input.insertText', { text: `after ${how}` })
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('help'))
+    await app.waitFor(async () => (await app.texts('.modal')).length, { label: 'the panel' })
+    if (how === 'Escape') await once('Escape', 27)
+    else { const at = await box('.modal .modal-head button'); await down(at); await up(at) }
+    await app.waitFor(async () => !(await panel()), { label: 'it closed', every: 20 })
+    await once('Enter', 13)
+    await said(`after ${how}`)
+    await app.waitStatus(id, 'idle')
+  }
+  // the switcher goes to a console, and Escape is for its agent; or it is opened again
+  const name = await app.eval((id) => (window as any).__fleetboard.allConsoles().find((c: any) => c.id === id).data.name as string, id)
+  const go = async () => {
+    await app.press('K', 'KeyK', 75, 10)
+    await app.waitFor(() => app.eval(() => document.activeElement === document.querySelector('[aria-label^="Go to a console"]')), { label: 'the switcher', every: 20 })
+    await (app as any).cdp.send('Input.insertText', { text: name })
+    await app.waitFor(async () => (await app.texts('#switcher-list [aria-selected=true]'))[0]?.startsWith(name), { label: name, every: 20 })
+    await once('Enter', 13)
+  }
+  // (from where it is off screen, and nothing in it can have the keys)
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().zoomToRect({ x: 40000, y: 40000, w: 500, h: 400 }, 40, 1))
+  await app.waitFor(() => app.eval((id) => !document.querySelector(`[data-node-id="${id}"] .xterm-helper-textarea`)!.checkVisibility(), id), { label: 'the tile off screen' })
+  await go()
+  await inTerminal()
+  const before = typed()
+  await once('Escape', 27)
+  await app.waitFor(() => typed() === `${before}\x1b`, { label: 'the Escape in the terminal', timeout: 5000 })
+  await wait(700)
+  await go()
+  await go()
+  await app.waitFor(async () => !(await panel()), { label: 'the second Enter in the switcher', timeout: 5000 })
+  // a new console, and its first words
+  await wait(700)
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), BAR)
+  await type('/new')
+  await once('Enter', 13)
+  await inTerminal()
+  await type('fix it')
+  await once('Enter', 13)
+  await said('fix it')
+  for (const c of await app.eval(() => (window as any).__fleetboard.useApp.getState().selection as string[])) if (c !== id) await app.invoke('pty:kill', c)
+  await app.invoke('pty:kill', id)
+})
+
+test('a space that is typed right after a question in a window of its own arrives, and push-to-talk listens then, whatever answered', async () => {
   const listened = await pushToTalk('AltSpace')
   const says = () => app.eval((s) => document.querySelector<HTMLInputElement>(s)!.value, BAR)
   const once = (name: string, code: number, more = {}) => key('keyDown', name, code, more).then(() => key('keyUp', name, code, more))
   const click = async () => { const at = await box('.modal.confirm .modal-foot button'); await down(at); await up(at) }
-  for (const [how, answer, n] of [['Enter', () => once('Enter', 13), 1], ['Escape', () => once('Escape', 27), 1], ['a click', click, 1], ['Space', () => once(' ', 32), 0]] as const) {
+  for (const [how, answer] of [['Enter', () => once('Enter', 13)], ['Escape', () => once('Escape', 27)], ['a click', click], ['Space', () => once(' ', 32)]] as const) {
     await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), BAR)
     await (app as any).cdp.send('Input.insertText', { text: 'fix it' })
     await askOver(BAR)
     await answer()
     await app.waitFor(async () => !(await app.texts('.modal.confirm')).length, { label: how, every: 20 })
-    await once(' ', 32)
-    await once('x', 88, { code: 'KeyX', text: 'x' })
-    assert.equal(await says(), n ? 'fix it x' : 'fix itx', how)
+    for (const c of ' x y') await (c === ' ' ? once(' ', 32) : once(c, c.toUpperCase().charCodeAt(0), { code: `Key${c.toUpperCase()}`, text: c }))
+    assert.equal(await says(), 'fix it x y', how)
     await wait(700)
     await askOver(BAR)
     await answer()

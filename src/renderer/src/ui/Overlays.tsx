@@ -35,35 +35,41 @@ export function Overlays() {
 }
 
 /**
- * When the last one was answered or a panel closed, or the app gave a terminal the keyboard (typeInto). What has the keys
- * from then on takes nothing in its first moment, also when that is another question: a double click is for the first.
+ * When the last one was answered or a panel closed, or the app gave a terminal the keyboard (typeInto). In the first moment
+ * after that a click or a key that comes twice was for what is gone, also when another question is there now.
  */
 const handedOn = () => useOnScreen.getState().keys
 useApp.subscribe(({ confirms, panel }, { confirms: [was], panel: open }) => {
   if ((was && confirms[0] !== was) || (open && !panel)) shows('keys', {})
 })
-/** When the key that is down went down, whether that is Space (not for push-to-talk), and whether it was Space that handed them on. */
+/** The key that went down last, and when. ('' for a click, and for a key with Alt: that is for push-to-talk.) */
+let last = ''
 let pressed = -Infinity
-let space = false
-let bySpace = false
+/** The one that handed them on, until another one is pressed: that one is meant for what is there. */
+let by: string | null = null
 useOnScreen.subscribe(({ keys }, was) => {
-  if (keys !== was.keys) bySpace = space
+  if (keys !== was.keys) by = last
 })
 // Nobody knows what has the focus then: a card of the Inbox's, or a terminal, where Enter says yes to the agent's question.
-// Caught before all others see it. A space behind another key is one that is typed. And Escape that is held down closes one
-// thing, whatever that was.
+// So the same key once more goes nowhere, but for a space behind text, and in a terminal no Enter does. Caught before all
+// others see it. And Escape that is held down closes one thing, whatever that was.
 window.addEventListener('keydown', (e) => {
-  if (!e.repeat) [pressed, space] = [performance.now(), e.key === ' ' && !e.altKey]
-  if (!['Enter', 'Escape'].includes(e.key) && !(space && bySpace)) return
-  if (pressed - handedOn() > SETTLE_MS && !(e.repeat && e.key === 'Escape')) return
-  e.preventDefault()
-  e.stopImmediatePropagation()
+  if (!e.repeat) [last, pressed] = [e.altKey ? '' : e.key, performance.now()]
+  const at = e.target as HTMLInputElement
+  const terminal = !!at.closest?.('.console-body')
+  const typed = e.key === ' ' && !terminal && at.selectionStart
+  const again = e.key === by && !e.altKey && ['Enter', ' ', 'Escape'].includes(e.key) && !typed
+  const first = by !== null && pressed - handedOn() <= SETTLE_MS
+  if ((first && (again || (terminal && e.key === 'Enter'))) || (e.repeat && e.key === 'Escape')) {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  } else if (!e.repeat) by = null
 }, true)
 window.addEventListener('pointerdown', (e) => {
-  space = false
+  last = ''
   const at = e.target as Element
   // whoever clicks into a terminal means it
-  if (at.closest('.console-body')) useOnScreen.setState({ keys: -Infinity })
+  if (at.closest('.console-body')) by = null
   // (beside a question a double click would close the panel that it lay over)
   else if (performance.now() - handedOn() <= SETTLE_MS && at.matches('.scrim')) e.stopImmediatePropagation()
 }, true)
