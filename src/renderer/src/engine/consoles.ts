@@ -7,6 +7,7 @@ import { shows } from '../lib/onScreen'
 import { activeWs, allConsoles, useApp } from '../state/store'
 import { findFreeSpot, occupied, viewCentre } from '../board/place'
 import { toggleCollapsed } from '../board/fold'
+import { goneTo } from '../ui/useDialog'
 import { setActivity } from './activity'
 
 // Console lifecycle shared by the board, the composer, the orchestrator, voice and loops.
@@ -271,6 +272,7 @@ export function showConsole(id: string, keys = true) {
       app.focusItem(id)
     }
     if (keys || document.activeElement?.closest('.console-body')) typeInto(id)
+    else goneTo(() => typeInto(id))
   }, 60)
 }
 
@@ -287,7 +289,7 @@ function typeInto(id: string, tries = 10) {
   if (at?.closest('.console-body') && !at.closest(tile)) at.blur()
   const { panel, confirms } = useApp.getState()
   // what opened meanwhile has them
-  if (panel || confirms.length) return
+  if (panel || confirms.length) return goneTo(() => typeInto(id))
   const el = document.querySelector<HTMLElement>(`${tile} .xterm-helper-textarea`)
   if (el?.checkVisibility({ visibilityProperty: true })) {
     // (a second Enter of what brought it here would say yes to what it asks)

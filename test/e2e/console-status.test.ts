@@ -686,6 +686,55 @@ test('a terminal that is late takes the keys from nobody: not after a click, and
   for (const id of [asks, other, third]) await app.invoke('pty:kill', id)
 })
 
+test('a panel or a question that was opened from the terminal of an agent that asks something gives the keys back to it, but not once another console was gone to', async () => {
+  const { asks, other, name, back } = await askingBeside()
+  const before = given()
+  const aloud = () => app.eval((text) => void (window as any).__fleetboard.voice.say(text), `go to ${name}`)
+  const help = async (from: string, go?: () => Promise<unknown>) => {
+    await app.eval((s) => (document.querySelector<HTMLElement>(s)!.focus(), (window as any).__fleetboard.useApp.getState().openPanel('help')), from)
+    await app.waitFor(() => app.eval(() => !!document.activeElement?.closest('.modal')), { label: 'the keys in the panel' })
+    await go?.()
+    await wait(500)
+    assert.equal(await app.eval(() => !!document.activeElement?.closest('.modal')), true, 'they stay there while it is open')
+    await once('Escape', 27)
+    await wait(800)
+  }
+  await back({})
+  await help(terminalOf(asks), aloud)
+  await once('Enter', 13)
+  await wait(300)
+  assert.deepEqual([await keysIn(), given() - before, await app.status(asks)], [other, 0, 'needs-you'], 'a panel')
+  // a question that comes up before the board has moved
+  await back({})
+  await app.eval(() => {
+    const { useApp } = (window as any).__fleetboard
+    const stop = useApp.subscribe(({ panel }: any, was: any) => {
+      if (panel || !was.panel) return
+      stop()
+      setTimeout(() => void useApp.getState().confirm({ title: 'Discard it?', body: 'It cannot be undone.', confirm: 'Discard' }), 20)
+    })
+  })
+  await pick(name)
+  await app.waitFor(async () => (await app.texts('.modal.confirm')).length, { label: 'the question' })
+  await wait(700)
+  await once('Escape', 27)
+  await wait(800)
+  await once('Enter', 13)
+  await wait(300)
+  assert.deepEqual([await keysIn(), given() - before, await app.status(asks)], [other, 0, 'needs-you'], 'a question')
+  // from the bar, and with nobody gone to, it is as ever
+  await back({})
+  await help(BAR, aloud)
+  assert.equal(await app.eval((s) => document.activeElement === document.querySelector(s), BAR), true)
+  await back({})
+  await help(terminalOf(asks))
+  assert.equal(await keysIn(), asks)
+  await once('Enter', 13)
+  await app.waitFor(() => given() - before === 1, { label: 'the answer of the one that has the keys' })
+  await app.waitStatus(asks, 'idle')
+  for (const id of [asks, other]) await app.invoke('pty:kill', id)
+})
+
 test('a space that is typed right after a question in a window of its own arrives, and push-to-talk listens then, whatever answered', async () => {
   const listened = await pushToTalk('AltSpace')
   const says = () => app.eval((s) => document.querySelector<HTMLInputElement>(s)!.value, BAR)
