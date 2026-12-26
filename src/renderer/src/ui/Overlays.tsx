@@ -1,4 +1,6 @@
-import { useId } from 'react'
+import { useEffect, useId } from 'react'
+import { SETTLE_MS } from '../lib/onScreen'
+import { AnswerButton } from './AnswerButton'
 import { useDialog } from './useDialog'
 import { useApp } from '../state/store'
 
@@ -27,18 +29,27 @@ export function Overlays() {
           </div>
         ))}
       </div>
-      {c && (
-        <Confirmation c={c} />
-      )}
+      {c && <Confirmation c={c} />}
     </>
   )
 }
 
+/** When the last one was answered. The one right behind it takes nothing in its first moment: a double click is for the first. */
+let answered = -Infinity
+
 function Confirmation({ c }: { c: ReturnType<typeof useApp.getState>['confirms'][number] }) {
-  const ref = useDialog(() => c.resolve(false))
+  const since = answered
+  const answer = (ok: boolean) => {
+    answered = performance.now()
+    c.resolve(ok)
+  }
+  const dismiss = () => performance.now() - since > SETTLE_MS && answer(false)
+  const ref = useDialog(dismiss)
+  // on Cancel, also for the next one, which has the same frame
+  useEffect(() => ref.current?.querySelector('button')?.focus(), [ref, c.id])
   const titleId = useId()
   return (
-    <div className="scrim" style={{ zIndex: 1100 }} onPointerDown={(e) => e.target === e.currentTarget && c.resolve(false)}>
+    <div className="scrim" style={{ zIndex: 1100 }} onPointerDown={(e) => e.target === e.currentTarget && dismiss()}>
       <div ref={ref} role="alertdialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="modal confirm" style={{ width: 380 }}>
         <div className="modal-head">
           <div className="grow">
@@ -47,22 +58,12 @@ function Confirmation({ c }: { c: ReturnType<typeof useApp.getState>['confirms']
           </div>
         </div>
         <div className="modal-foot" style={{ justifyContent: 'flex-end' }}>
-          <button className="btn" onClick={() => c.resolve(false)}>
+          <AnswerButton className="btn" since={since} onClick={() => answer(false)}>
             Cancel
-          </button>
-          <button
-            className={`btn ${c.danger ? 'danger' : 'primary'}`}
-            onClick={() => c.resolve(true)}
-            onKeyDown={(e) => {
-              // the dialog's answer, and nothing else's: the board would otherwise also close the panel behind it
-              if (e.key !== 'Escape') return
-              e.preventDefault()
-              e.stopPropagation()
-              c.resolve(false)
-            }}
-          >
+          </AnswerButton>
+          <AnswerButton className={`btn ${c.danger ? 'danger' : 'primary'}`} since={since} onClick={() => answer(true)}>
             {c.confirm ?? 'Confirm'}
-          </button>
+          </AnswerButton>
         </div>
       </div>
     </div>

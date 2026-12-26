@@ -334,6 +334,82 @@ test('messages cover nothing of a question in a window of its own, however small
   await app.resize(1280, 800)
 })
 
+test('a word answers no question that a panel covers, nor one that a drawer reaches over where a console fills the screen', async () => {
+  const id = await twoQuestions()
+  const before = given()
+  const open = (panel: string, drawer = '', full = false) =>
+    app.eval(({ id, panel, drawer, full }) => (window as any).__fleetboard.useApp.setState({ panel: panel ? { name: panel } : null, drawer: drawer ? { name: drawer } : null, focusedNode: full ? id : null }), { id, panel, drawer, full })
+  const say = (text: string) => app.eval((text) => void (window as any).__fleetboard.voice.say(text), text)
+  const NOT = 'Nothing was answered. Close the open panel first.'
+  for (const where of [['settings'], ['help'], ['', 'accounts', true]] as [string, string?, boolean?][]) {
+    if (where[1]) await app.resize(900, 600)
+    await open(...where)
+    await app.waitFor(() => app.eval(() => {
+      const card = [...document.querySelectorAll('.inbox-tray')].at(-1)!
+      const r = card.getBoundingClientRect()
+      return !card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    }), { label: `the card behind ${where[0] || where[1]}` })
+    await wait(1000)
+    await app.eval(() => (window as any).__fleetboard.useApp.setState({ toasts: [] }))
+    for (const word of ['yes', 'allow once', 'option one']) await say(word)
+    await app.waitFor(async () => (await app.texts('.toast')).includes(NOT), { label: `why nothing was answered behind ${where[0] || where[1]}` })
+    await wait(300)
+    assert.deepEqual([given() - before, await app.status(id)], [0, 'needs-you'], String(where))
+  }
+  await app.resize(1280, 800)
+  // the panel gone, what was hidden takes its moment; and a drawer beside it is in nobody's way
+  await open('', 'chat')
+  await front('ls -la')
+  await wait(800)
+  await say('yes')
+  await front('rm -rf dist')
+  assert.equal(given() - before, 1)
+  await open('')
+  await answerBoth(id)
+})
+
+test('two questions in windows of their own, one behind the other: one press, doubled or held, answers the first only', async () => {
+  const key = (type: string, key: string, code: number, more = {}) => input('Key', { type, key, code: key === ' ' ? 'Space' : key, windowsVirtualKeyCode: code, ...(type === 'keyDown' && code !== 27 ? { text: key === ' ' ? ' ' : '\r' } : {}), ...more })
+  const ask = () => app.eval(() => {
+    const w = window as any
+    w.said = []
+    document.querySelector<HTMLElement>('.command-bar .command-input')!.focus()
+    for (const n of [1, 2]) void w.__fleetboard.useApp.getState().confirm({ title: `Question ${n}`, body: 'It cannot be undone.', confirm: 'Go on' }).then((ok: boolean) => w.said.push([n, ok]))
+  })
+  const said = () => app.eval(() => (window as any).said as [number, boolean][])
+  const YES = '.modal.confirm .modal-foot button:last-child'
+  const focusYes = () => app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), YES)
+  const hold = async (name: string, code: number) => {
+    await key('keyDown', name, code)
+    for (let i = 0; i < 20; i++) await key('keyDown', name, code, { autoRepeat: true }).then(() => wait(50))
+    await key('keyUp', name, code)
+  }
+  const presses: Record<string, [() => Promise<unknown>, boolean]> = {
+    'a double click': [async () => { const at = await box(YES); await down(at); await up(at); await wait(120); await down(at, 2); await up(at, 2) }, true],
+    'a double click whose second half is held': [async () => { const at = await box(YES); await down(at); await up(at); await wait(120); await down(at, 2); await wait(800); await up(at, 2) }, true],
+    'Enter held': [async () => { await focusYes(); await hold('Enter', 13) }, true],
+    'Enter twice': [async () => { await focusYes(); for (let i = 0; i < 2; i++) { await key('keyDown', 'Enter', 13); await key('keyUp', 'Enter', 13); await wait(120) } }, true],
+    'Space, and then held': [async () => { await focusYes(); await key('keyDown', ' ', 32); await key('keyUp', ' ', 32); await wait(120); await hold(' ', 32) }, true],
+    'Escape held': [() => hold('Escape', 27), false]
+  }
+  for (const [how, [press, ok]] of Object.entries(presses)) {
+    await ask()
+    await app.waitFor(async () => (await app.texts('.modal.confirm .modal-title'))[0] === 'Question 1', { label: 'the first' })
+    await wait(700)
+    await press()
+    await wait(300)
+    assert.deepEqual([await said(), await app.texts('.modal.confirm .modal-title'), await app.eval(() => document.activeElement?.textContent?.trim())], [[[1, ok]], ['Question 2'], how.includes('click') ? 'Go on' : 'Cancel'], how)
+    // and that one is there to be answered in its turn
+    await wait(700)
+    const at = await box(YES)
+    await down(at)
+    await up(at)
+    await app.waitFor(async () => (await said()).length === 2, { label: `the second after ${how}` })
+    assert.deepEqual([(await said())[1], await app.eval(() => document.activeElement?.className)], [[2, true], 'command-input'], 'the focus is back where it was')
+    await wait(700)
+  }
+})
+
 test('a stale answer is refused and types nothing', async () => {
   const id = await spawnClaude()
   await app.waitStatus(id, 'idle')
