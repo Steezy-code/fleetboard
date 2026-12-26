@@ -9,12 +9,14 @@ import { removeTree } from '../test/support/remove-tree.mjs'
 
 /**
  * How long one test may take: the slowest needs about half a minute on a busy machine. Node 22 (.nvmrc, CI)
- * counts it for each file instead, all its tests together, and ends a file that takes longer.
+ * counts it for each file instead, all its tests together, and ends a file that takes longer. So it goes by the
+ * slowest file: as-shown.test.ts, nearly all of it git at work, took six to eight minutes on a busy Windows machine.
  *
- * ponytail: a newer Node has no such limit for a whole file. One that leaves something open (a timer, a
- * server, a child process) once its tests are done, or have run out of time, still holds up the run for good.
+ * ponytail: a test that never settles is ended only after these ten minutes. And a newer Node has no such limit
+ * for a whole file: one that leaves something open (a timer, a server, a child process) once its tests are done,
+ * or have run out of time, still holds up the run for good.
  */
-const TEST_MS = 180_000
+const TEST_MS = 600_000
 
 const dir = path.join('test', 'unit')
 const files = fs
