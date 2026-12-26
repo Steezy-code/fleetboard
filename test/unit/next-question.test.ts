@@ -11,6 +11,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-next-question-'))
 process.env.FLEETBOARD_HOME = home
 const { PtyManager } = await import('../../src/main/pty')
 const { StatusTracker } = await import('../../src/main/status')
+const { definitionFingerprint, setTeamRules, whyAsked } = await import('../../src/main/teamrules')
 const { TermScreen } = await import('../../src/main/screen')
 const { DEFAULT_SETTINGS } = await import('../../src/shared/types')
 const { useApp } = await import('@/state/store')
@@ -442,6 +443,22 @@ for (const [whose, payload] of [['the question that was answered', { tool_name: 
     await look()
     assert.deepEqual(typed, ['\r', '\r'], 'asked anew')
   })
+
+test('a card that a team rule leaves to the user says why, and does not offer the rule again', async () => {
+  ruled()
+  setTeamRules([{ leadId: 'lead', command: 'ls -la', fingerprint: definitionFingerprint(home)! }])
+  ipc.handle('pty:askReason', (id, command) => whyAsked(command as string, 'lead', home, ptys.silent(id as string)))
+  await look()
+  await look(2500)
+  await appears('ls -la')
+  const is = () => { const f = frontItem()!; return f.kind === 'approval' && [f.why, f.actions.map((a) => a.label)] }
+  assert.deepEqual(is(), ['no-reaction', ['Allow once', 'Always allow this command', 'Deny']])
+  // for a command without a rule it is there as ever
+  await draw(dialog('git status'))
+  await look()
+  await appears('git status')
+  assert.deepEqual(is(), ['no-rule', ['Allow once', 'Allow for the team', 'Always allow this command', 'Deny']])
+})
 
 test('a console that gets a new size right after an answer, as when it is opened, is no slower: its next question is answered at once', async () => {
   ruled()

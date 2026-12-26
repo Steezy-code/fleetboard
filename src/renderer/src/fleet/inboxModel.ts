@@ -485,7 +485,8 @@ function build() {
       ? ap.approval.options.map((o, i) => ({ label: o.label, tone: o.tone === 'always' ? 'other' : o.tone, primary: i === 0 && o.tone === 'allow', run: () => answerPrompt(id, o.answer) }))
       : [{ label: 'Open console', primary: true, keeps: true, run: () => openConsole(id) }]
     const approval = ap?.approval
-    if (team && approval && canRule(fleet, id, approval.command) && approval.options.some((o) => o.tone === 'allow')) {
+    // (where the rule is there and only waits for the console, making it again would change nothing)
+    if (team && approval && ap.why !== 'no-reaction' && canRule(fleet, id, approval.command) && approval.options.some((o) => o.tone === 'allow')) {
       // next to the one-off yes, of which it is the bigger version
       const at = actions.findIndex((a) => a.tone === 'allow') + 1
       actions.splice(at, 0, { label: 'Allow for the team', tone: 'other', run: () => allowForTeam(id, team, approval) })

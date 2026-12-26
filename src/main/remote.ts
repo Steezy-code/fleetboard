@@ -223,7 +223,7 @@ export function remoteState() {
     .filter((c) => c.status === 'needs-you')
     .map((c) => {
       const a = approvalFor(ctx.ptys.screen(c.id)?.prompt ?? null)
-      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id)) : null
+      const why = a?.command ? whyAsked(a.command, teamOfConsole(c.id), ctx.ptys.cwdOf(c.id), ctx.ptys.silent(c.id)) : null
       return { consoleId: c.id, name: c.name, title: a?.title ?? 'Waiting for you in the terminal', detail: a?.detail, why: why ? ASK_COPY[why] : undefined, options: a?.options ?? [] }
     })
   const fleet = p ? fleetState(p.id) : undefined

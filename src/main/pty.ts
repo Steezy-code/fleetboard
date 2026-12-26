@@ -837,6 +837,11 @@ export class PtyManager {
     return { ok: true }
   }
 
+  /** Whether a team rule's yes would be refused there, since no reaction to the last answer has been seen. */
+  silent(id: string): boolean {
+    return !!this.sessions.get(id)?.tracker.silent()
+  }
+
   /** The visible screen and the prompt on it, if the CLI is asking something. */
   screen(id: string): { view: ScreenView; prompt: Prompt | null } | null {
     const s = this.sessions.get(id)

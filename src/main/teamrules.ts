@@ -67,10 +67,10 @@ export function setTeamRules(rules: RuleBinding[]) {
   known = rules
 }
 
-/** Why this command needs the user (approvals.ts askReason), in the folder of the console asking. */
-export function whyAsked(command: string, leadId: string | null, cwd: string | null): AskReason | null {
+/** Why this command needs the user (approvals.ts askReason), in the folder of the console asking. `silent`: as pty.ts has it. */
+export function whyAsked(command: string, leadId: string | null, cwd: string | null, silent = false): AskReason | null {
   const rule = known?.find((r) => r.leadId === leadId && r.command === command)
-  const reason = askReason(command, { inTeam: !!leadId, rule, fingerprintNow: rule && cwd ? definitionFingerprint(cwd) : null })
+  const reason = askReason(command, { inTeam: !!leadId, rule, fingerprintNow: rule && cwd ? definitionFingerprint(cwd) : null, silent })
   // the board has not said which rules there are, so "no rule" would be a guess
   return reason === 'no-rule' && !known ? null : reason
 }

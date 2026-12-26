@@ -352,7 +352,7 @@ function registerCore() {
   })
   // and why a command was left to the user instead: the line under it on its card
   ctx.ipc.handle('pty:teamRules', (_e, rules: RuleBinding[]) => setTeamRules(rules))
-  ctx.ipc.handle('pty:askReason', (_e, id: string, command: string) => whyAsked(command, fleet.teamOfConsole(id), ptys.cwdOf(id)))
+  ctx.ipc.handle('pty:askReason', (_e, id: string, command: string) => whyAsked(command, fleet.teamOfConsole(id), ptys.cwdOf(id), ptys.silent(id)))
   ctx.ipc.handle('pty:deliver', (_e, id: string, text: string) => ptys.deliver(id, String(text)))
   ctx.ipc.handle('pty:say', (_e, id: string, text: string) => ptys.say(id, text))
   ctx.ipc.handle('pty:list', () => ptys.list())

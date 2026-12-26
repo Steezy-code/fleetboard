@@ -249,6 +249,11 @@ test('askReason says nothing rather than something untrue', () => {
   const rule = { fingerprint: 'then' }
   assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: 'then' }), null, 'the rule covers it')
   assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: null }), null, 'a folder nobody could read is not a changed one')
+  // the rule covers it, and leaves it to the user as long as the console has not reacted to the last answer
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: 'then', silent: true }), 'no-reaction')
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: null, silent: true }), null)
+  assert.equal(askReason('npm test', { inTeam: true, rule, fingerprintNow: 'now', silent: true }), 'definition-changed')
+  assert.equal(askReason('npm test', { inTeam: true, fingerprintNow: 'then', silent: true }), 'no-rule')
 })
 
 test('askReason agrees with whether "Allow for the team" is offered', () => {
@@ -262,6 +267,7 @@ test('ASK_COPY: the exact sentences', () => {
     'no-rule': 'No team rule covers this command.',
     'not-allowlisted': 'Team rules only cover tests, checks, builds and reads.',
     'definition-changed': 'The files that define this command differ from the ones you allowed it with.',
+    'no-reaction': 'Your rule for the team would allow this, but no reaction to the last answer has been seen.',
     'outside-team': 'This console is not in a team.',
     'auto-approve-off': 'Auto-approval is off for this console.'
   })
