@@ -281,11 +281,15 @@ test('what is not refused reaches a .cmd as written, by the one line both ways o
 })
 
 test('text that is too long for a command line of Windows is refused before the start, and what just fits is not', windows, () => {
-  const script = path.join(dir, 'length.cjs')
+  const own = path.join(dir, 'length')
+  fs.mkdirSync(own)
+  const script = path.join(own, 'length.cjs')
   fs.writeFileSync(script, 'console.log(process.argv[2].length)')
-  const batch = path.join(dir, 'batch.cmd')
-  fs.writeFileSync(batch, `@"${process.execPath}" "${script}" %*\r\n`)
-  const started = (l: Launch) => spawnSync(l.file, l.args, { encoding: 'utf8', ...launchOptions(l) })
+  const batch = path.join(own, 'batch.cmd')
+  // no paths in here: its own line has the same limit, and with a longer path to node it would be the first to go over it
+  fs.writeFileSync(batch, '@node length.cjs %*\r\n')
+  const env = { ...process.env, PATH: path.dirname(process.execPath) }
+  const started = (l: Launch) => spawnSync(l.file, l.args, { encoding: 'utf8', cwd: own, env, ...launchOptions(l) })
   for (const [file, before, most, unit] of [
     [process.execPath, [script], '32,766', 'a "b\\" c\\ '],
     [batch, [], '8,191', 'word ']
