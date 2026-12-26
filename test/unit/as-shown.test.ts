@@ -952,8 +952,14 @@ async function hold(t: TestContext, file: string): Promise<() => unknown> {
   if (process.platform !== 'win32') {
     const may = (mode: number) => fs.chmodSync(path.dirname(file), mode)
     may(0o555)
-    t.after(() => may(0o755))
-    return () => may(0o755)
+    let held = true
+    // once: when the test ends, a merge can have put a file in the place of the folder
+    const release = () => {
+      if (held) may(0o755)
+      held = false
+    }
+    t.after(release)
+    return release
   }
   const other = childProcess.spawn(systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$f = [IO.File]::Open('${file}', 'Open', 'Read', 'Read'); 'open'; [void][Console]::In.ReadLine()`], { windowsHide: true, timeout: 60_000 })
   const gone = once(other, 'exit')
