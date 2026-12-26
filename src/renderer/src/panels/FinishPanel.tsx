@@ -23,11 +23,12 @@ export const movedOn = (seen: SoloPreview, now: SoloPreview, name: string) =>
         ? `Your files were committed, but ${name} committed something else meanwhile. Look at the changes again, then retry.`
         : ''
 
-/** After the panel's own commit: what it brought that was not on screen, and how to go on, or ''. */
+/** After the panel's own commit: what it brought that was not on screen, and how to go on, or ''. Where that button is off, the panel says why. */
 export const waits = (seen: SoloPreview, now: SoloPreview, how: 'merge' | 'pr') => {
   const news = turnedUp(seen, now)
+  const next = how === 'merge' ? ' Click Merge to go on.' : now.unread ? '' : ' Click Open draft PR to go on.'
   const names = `${news.slice(0, 6).map(shownName).join(', ')}${news.length > 6 ? ` and ${news.length - 6} more` : ''}`
-  return news.length ? `Your files are committed, but nothing is ${how === 'merge' ? 'merged' : 'pushed'} yet. New under “Worth a look”: ${names}. Click ${how === 'merge' ? 'Merge' : 'Open draft PR'} to go on.` : ''
+  return news.length ? `Your files are committed, but nothing is ${how === 'merge' ? 'merged' : 'pushed'} yet. New under “Worth a look”: ${names}.${next}` : ''
 }
 
 /** Why there can be no pull request, if so. A merge goes on all the same, but only where there is a branch to merge into. */
@@ -49,21 +50,57 @@ export default function FinishPanel({ id }: { id?: string }) {
   // the link to the project's own node_modules is not work
   const files = (status.status?.files ?? []).filter((f) => !(LINKED_DIRS as readonly string[]).includes(f.path.replace(/\/$/, '')))
   const [seen, setSeen] = useState<SoloPreview | null>(null)
+  /** committed, and nobody has looked since */
+  const [stale, setStale] = useState(false)
+  const [again, setAgain] = useState(0)
   const [error, setError] = useState('')
   const [title, setTitle] = useState('')
   const [tidy, setTidy] = useState(true)
   const [busy, setBusy] = useState(false)
   const changes = useRef<HTMLDivElement>(null)
+  /** what was on screen at the click that committed, until what the commit brought is said */
+  const before = useRef<SoloPreview | null>(null)
+  const looks = useRef({ last: 0, shown: 0 })
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => void (open.current = false)
+  }, [])
   const at = project && cwd ? ([project.path, project.id, cwd] as const) : null
 
   const look = useCallback(async () => (at ? request('solo:preview', ...at) : null), [project?.path, project?.id, cwd]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** Look, and show it, unless one that was started later is on screen already. */
+  const read = useCallback(async () => {
+    const n = ++looks.current.last
+    const p = await look()
+    if (n > looks.current.shown) {
+      looks.current.shown = n
+      setSeen(p)
+      setStale(false)
+    }
+    return p
+  }, [look])
   useEffect(() => {
     let alive = true
-    look().then((p) => alive && setSeen(p), (e) => alive && setError(errorText(e)))
+    let timer = 0
+    let mine = ''
+    const go = () =>
+      void read().then(
+        () => setError((was) => (was === mine ? '' : was)),
+        (e) => {
+          if (!alive) return
+          mine = errorText(e)
+          // a click may have said more than this
+          setError((was) => was || mine)
+          timer = window.setTimeout(go, 4000)
+        }
+      )
+    go()
     return () => {
       alive = false
+      window.clearTimeout(timer)
     }
-  }, [look, status.version])
+  }, [read, status.version, again])
 
   if (!at || !node) return <Modal title="Finish worktree"><div className="empty">Open this from a console that has its own worktree.</div></Modal>
 
@@ -77,11 +114,21 @@ export default function FinishPanel({ id }: { id?: string }) {
     const c = await git('commit', cwd, subject, files.map((f) => ({ path: f.path, from: f.from })), undefined, true)
     void refreshGit(cwd)
     if (!c.ok) throw new Error(c.error)
-    const now = await look()
+    before.current ??= seen
+    setStale(true)
+    // one that was started before the commit does not have it
+    looks.current.shown = looks.current.last
+    const now = await read().catch((e) => {
+      // the files may be known as committed already, and then nothing else would look again
+      setAgain((n) => n + 1)
+      throw new Error(`Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: ${errorText(e)}`)
+    })
     if (!now) throw new Error('The project was closed.')
-    setSeen(now)
     const why = movedOn(seen, now, name)
-    if (why) throw new Error(why)
+    if (why) {
+      before.current = null
+      throw new Error(why)
+    }
     return now
   }
 
@@ -92,10 +139,12 @@ export default function FinishPanel({ id }: { id?: string }) {
     setError('')
     try {
       const p = await settle()
-      if (how === 'pr' && p.unread) throw new Error(p.unread)
-      // no question: what the commit brought is on screen from here on, so the next click finds nothing new
-      const wait = seen && waits(seen, p, how)
+      // no question: what the commit brought is on screen from here on, so it is said once
+      const was = before.current ?? seen
+      before.current = null
+      const wait = was && waits(was, p, how)
       if (wait) throw new Error(wait)
+      if (how === 'pr' && p.unread) throw new Error(p.unread)
       if (how === 'pr') {
         const { url } = await request('solo:pr', ...at, p.branch, p.head, p.into, subject, p.commits.map((c) => `- ${c}`).join('\n'))
         app.toast('The branch is pushed and has its pull request. The worktree stays, for review changes.', 'ok', { label: 'Open', run: () => void invoke('shell:openExternal', url) })
@@ -116,7 +165,8 @@ export default function FinishPanel({ id }: { id?: string }) {
       }
       app.toast(`Merged ${p.branch} into ${into}.${left}`, 'ok')
     } catch (e) {
-      setError(errorText(e))
+      if (open.current) setError(errorText(e))
+      else app.toast(`Finish ${name}’s worktree: ${errorText(e)}`, 'warn')
       // the next click must not commit the same files again. Twice: one that was running may have looked before the commit
       await refreshGit(cwd)
       await refreshGit(cwd)
@@ -127,7 +177,7 @@ export default function FinishPanel({ id }: { id?: string }) {
 
   const nothing = !!seen && !!status.status && !seen.commits.length && !files.length
   // not before the status is in: until then uncommitted files are not known, and would be left behind
-  const blocked = busy || !seen || !status.status || nothing || !seen.into
+  const blocked = busy || !seen || stale || !status.status || nothing || !seen.into
   return (
     <Modal
       title={`Finish ${name}’s worktree`}

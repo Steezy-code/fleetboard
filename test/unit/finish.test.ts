@@ -26,6 +26,8 @@ test('what the panel’s own commit brought is said before it is merged, once, w
   assert.equal(waits(seen, found, 'pr'), 'Your files are committed, but nothing is pushed yet. New under “Worth a look”: pay.ts. Click Open draft PR to go on.')
   assert.equal(waits(found, found, 'merge'), '', 'the second click')
   assert.equal(waits(found, { ...found, risks: [risk('b\u202e.ts'), risk('pay.ts')], risksUnread: ['x'] }, 'merge'), 'Your files are committed, but nothing is merged yet. New under “Worth a look”: b\\u{202e}.ts, something that was not read. Click Merge to go on.')
+  // the pull request cannot be opened after all, and the panel says why below: what is new is said all the same
+  assert.equal(waits(seen, { ...found, unread: 'No.' }, 'pr'), 'Your files are committed, but nothing is pushed yet. New under “Worth a look”: pay.ts.')
   assert.match(waits(seen, { ...now, risks: 'abcdefgh'.split('').map(risk) }, 'merge'), /: a, b, c, d, e, f and 2 more\. Click/)
 })
 
