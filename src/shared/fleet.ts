@@ -91,8 +91,8 @@ export interface FleetReady {
   stat?: { path: string; add: number; del: number }[]
   /** what in the diff deserves a second look (mergeReview.riskFlags), worked out once, when the card is made */
   risks?: Risk[]
-  /** the diff could not be read in full, so no rows does not mean nothing is there */
-  risksPartial?: boolean
+  /** what was not looked at for them, a sentence each: no rows does not mean nothing is there (mergeReview.notLookedAt) */
+  risksUnread?: string[]
   /** what the lead checked before finishing ("typecheck and 48 tests pass"), in its words */
   verified?: string
   /** Observed evidence frozen with this Ready card, never supplied by an agent. */
@@ -162,7 +162,7 @@ export interface Overlap {
   tasks: string[]
 }
 
-const MAX_ENTRIES = 50
+export const MAX_ENTRIES = 50
 /** tasks one forecast looks at, far beyond a real plan; together with MAX_STEPS some 1.3 s at the most */
 const MAX_TASKS = 200
 
@@ -172,8 +172,9 @@ const MAX_TASKS = 200
  */
 export const withinLimits = (files: string[]) => files.filter((f) => f.trim() && f.length <= MAX_ENTRY).slice(0, MAX_ENTRIES)
 
-/** How many entries that name something `withinLimits` drops, for the Lead to be told. */
-export const ignoredEntries = (files: string[]) => files.filter((f) => f.trim()).length - withinLimits(files).length
+/** How many entries name something, and how many of those `withinLimits` drops, for the Lead to be told. */
+export const namedEntries = (files: string[]) => files.filter((f) => f.trim()).length
+export const ignoredEntries = (files: string[]) => namedEntries(files) - withinLimits(files).length
 
 /** An ownership entry as a path from the repo root; the root itself (`.`, `/`) is every file. */
 const claimPath = (raw: string) => {

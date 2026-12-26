@@ -602,6 +602,7 @@
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 .it-note.muted {
   color: var(--muted);
@@ -708,9 +709,10 @@
   color: var(--warn-text);
 }
 /* a flag's reason is short and categorical and the path is long and already in the file list
-   above, so this is the half of the row that should survive: the path truncates, not the reason */
+   above, so this is the half of the row that should survive: the path truncates, a long reason takes another line */
 .it-claim-why {
   max-width: 64%;
+  white-space: normal;
 }
 /* a "Worth a look" row is a button: it opens the file's diff */
 .it-risk {
@@ -723,6 +725,13 @@
 }
 .it-risk:hover .it-claim-what {
   text-decoration: underline;
+}
+/* in Finish, which is wide: each reason beside its file, not at the far edge */
+.modal-body > .it-review {
+  margin: 12px 0;
+}
+.modal-body > .it-review .it-claim-what {
+  flex: 0 1 34%;
 }
 .it-foot {
   display: flex;

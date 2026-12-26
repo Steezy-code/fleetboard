@@ -1,3 +1,4 @@
+import type { Risk } from './mergeReview'
 import { DEFAULT_THEME } from './themes'
 
 // Data model shared by the main process and the renderer.
@@ -263,6 +264,9 @@ export interface SoloPreview extends PushPreview {
   /** subjects, newest first */
   commits: string[]
   diff: string
+  /** what in it deserves a second look, and what of it nobody looked at (mergeReview.riskFlags, notRead) */
+  risks: Risk[]
+  risksUnread: string[]
   /** why git could not say what a push would take along: it can be merged then, but not pushed */
   unread?: string
 }

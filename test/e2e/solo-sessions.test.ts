@@ -5,6 +5,8 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { programFile } from '../../src/main/platform'
 import { App, git, makeRepo, makeSandbox } from './harness'
 
 const sb = makeSandbox()
@@ -32,10 +34,11 @@ const fill = (sel: string, value: string) =>
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value)
     el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   }, { sel, value })
+const UNCOMMITTED = 'Files that are not committed yet are looked through right after the commit. If something turns up, the merge or pull request waits for you.'
 const starts = () => app.fakeLog((e) => e.event === 'start')
 
 test('a console starts in its own worktree with the model, effort and mode picked', async () => {
-  app = await App.launch({ sandbox: sb })
+  app = await App.launch({ sandbox: sb, mainInspector: true })
   await app.openProject(repo)
   await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('spawn', { agentId: 'claude' }))
   await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Model"]')), { label: 'the spawn panel' })
@@ -99,6 +102,14 @@ const press = (key: string, init: object = {}) => app.eval(({ key, init }) => vo
 
 test('its worktree is merged into the branch you are on, without your hooks, and cleaned up', async () => {
   const cwd = starts()[0].cwd
+  const save = (files: Record<string, string>, message: string) => {
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), text)
+    git(sb, cwd, 'add', ...Object.keys(files))
+    git(sb, cwd, 'commit', '-qm', message)
+    return git(sb, cwd, 'rev-parse', 'HEAD').trim()
+  }
+  const leaked = save({ 'pay.ts': `const key = '${'AKIA' + 'A1B2'.repeat(4)}'\n` }, 'Pay')
+  save({ 'pay.ts': 'const key = process.env.PAY_KEY\n', 'Makefile': 'test:\n\ttrue\n', 'notes.txt': 'a line of notes\n'.repeat(80), 'pay.test.ts': "it.only('pays', () => {})\n" }, 'Read the key from the environment')
   const ran = path.join(sb.dir, 'hook-ran')
   fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\necho x > '${ran.replaceAll('\\', '/')}'\n`, { mode: 0o755 })
   // git cannot say what a push would take along: that is no reason not to merge
@@ -109,9 +120,34 @@ test('its worktree is merged into the branch you are on, without your hooks, and
   await app.click('[title^="Finish its worktree"]')
   await app.waitFor(() => app.eval(() => !!document.querySelector('.gdl.add')) .then(async (d) => d || (await app.texts('.settings-row')).some((t) => t.includes('a.ts'))), { label: 'what it did' })
   await fill('[aria-label="Commit message"]', 'Two is three')
+  // what deserves a second look is above the diff, as on a team's card, and a row goes to its file there
+  assert.deepEqual(await app.texts('.it-note'), [UNCOMMITTED])
+  assert.deepEqual(await app.texts('.it-claim.risk'), [
+    `pay.ts\nwhat looks like an AWS key was taken out again, but stays in the history (commit ${leaked.slice(0, 7)})`,
+    'Makefile\nchanges what a check or build runs',
+    'pay.test.ts\nruns only the tests that are marked, and skips all others'
+  ])
   await shot('finish')
+  if (process.env.E2E_SHOTS) {
+    const theme = await state<string>('s.settings.theme')
+    for (const [as, called] of [['paper', 'light'], ['ember', 'dark']] as const) {
+      await app.eval((theme) => (window as any).__fleetboard.useApp.getState().setSettings({ theme }), as)
+      await sleep(400)
+      await shot(`finish-${called}`)
+    }
+    await app.eval((theme) => (window as any).__fleetboard.useApp.getState().setSettings({ theme }), theme)
+  }
+  const inView = () => app.eval(() => {
+    const [line, body] = [[...document.querySelectorAll('.gdl.file')].find((l) => l.textContent!.includes('pay.test.ts'))!, document.querySelector('.modal-body')!].map((e) => e.getBoundingClientRect())
+    return line!.top >= body!.top && line!.bottom <= body!.bottom
+  })
+  assert.equal(await inView(), false, 'it is far down')
+  await app.click('button.it-risk', 'pay.test.ts')
+  await app.waitFor(inView, { label: 'its place in the diff' })
+  await shot('finish-row')
   assert.match((await app.texts('.hint-box')).join(), /You can merge this, but not open a pull request\. What would be pushed could not be read: fatal: bad object/)
   assert.deepEqual(await app.eval(() => [...document.querySelectorAll<HTMLButtonElement>('.btn')].filter((b) => b.textContent!.trim().startsWith('Commit and ')).map((b) => b.disabled)), [true, false])
+  // the file that is committed first brings nothing new: one click does all of it
   await app.click('.btn.primary', 'Commit and merge')
   await app.waitFor(() => fs.readFileSync(path.join(repo, 'a.ts'), 'utf8').includes('two = 3'), { label: 'the merge' })
   assert.match(git(sb, repo, 'log', '--format=%s', '-3'), /Two is three/)
@@ -125,7 +161,7 @@ test('its worktree is merged into the branch you are on, without your hooks, and
 
 test('that merge is in the Night log, under the folder the board knows it by', async () => {
   const [e] = await app.invoke('journal:read', { days: 1, kind: 'fleet.merge' })
-  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 1, 1, 1])
+  assert.deepEqual([e?.detail?.title, e?.detail?.files, e?.detail?.added, e?.detail?.removed], ['Two is three', 5, 85, 1])
   assert.equal(e.project, await state('s.project.path'))
 })
 
@@ -211,6 +247,187 @@ test('a console that uses its token limit is paused, and Resume gives it as many
   await app.click(`[data-node-id="${id}"] [title^="Fork:"]`)
   const copy = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id)), { label: 'the fork' })
   assert.equal(copy.data.limit?.tokens, 10_000)
+})
+
+/** a console in a worktree of its own, whose agent left `file` there with a key in it, and its Finish open on that */
+async function toFinish(file: string) {
+  const before = (await nodes()).map((n) => n.id)
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('spawn', { agentId: 'claude' }))
+  await app.waitFor(() => app.eval(() => !!document.querySelector('[aria-label="Give each console its own git worktree"]')), { label: 'the spawn panel' })
+  await app.click('[aria-label="Give each console its own git worktree"]')
+  await app.click('.modal-foot .btn.primary', 'Start')
+  const { id, data: { cwd, soloBranch: branch } } = await app.waitFor(async () => (await nodes()).find((n) => !before.includes(n.id) && n.data.soloBranch), { timeout: 30_000, label: 'a console in its own worktree' })
+  await app.waitFor(() => starts().find((s) => path.resolve(s.cwd).toLowerCase() === path.resolve(cwd).toLowerCase()), { timeout: 30_000, label: 'claude started in it' })
+  fs.writeFileSync(path.join(cwd, `${file}.txt`), 'a line\n'.repeat(120))
+  git(sb, cwd, 'add', `${file}.txt`)
+  git(sb, cwd, 'commit', '-qm', 'A long file')
+  fs.writeFileSync(path.join(cwd, file), `const key = '${'AKIA' + 'C3D4'.repeat(4)}'\n`)
+  await app.click(`[data-node-id="${id}"] [title^="Finish its worktree"]`)
+  await app.waitFor(async () => (await primary()) === 'Commit and merge' && (await app.texts('.it-note')).length, { label: 'the file that is not committed' })
+  return { id, cwd, branch, was: git(sb, repo, 'rev-parse', 'HEAD') }
+}
+const primary = async () => (await app.texts('.modal-foot .btn.primary')).join().trim()
+const canMerge = async () => (await primary()) === 'Merge' && app.eval(() => !document.querySelector<HTMLButtonElement>('.modal-foot .btn.primary')!.disabled)
+const said = () => app.texts('[role=alert]')
+const NEW = (file: string) => `Your files are committed, but nothing is merged yet. New under “Worth a look”: ${file}. Click Merge to go on.`
+const UNREAD = 'Your files are committed, but nothing is merged or pushed yet, because the branch could not be read again: Git is busy.'
+/** what main does from here on when Finish asks it for the state of a branch; `newest` answers the last one that was asked, and holds those before it */
+const looks = (how: 'answered' | 'refused' | 'held' | 'newest') =>
+  app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const real = (globalThis.realLook ??= all.get('solo:preview'))
+    globalThis.looks = '${how}'
+    globalThis.asked ??= 0
+    all.set('solo:preview', async (...args) => {
+      if (looks === 'refused') throw new Error('Git is busy.')
+      const mine = ++asked
+      while (looks === 'held' || (looks === 'newest' && mine !== asked)) await new Promise((r) => setTimeout(r, 50))
+      return real(...args)
+    })
+  } 0`)
+
+test('a file that is committed on the way to the merge is looked through, and the merge waits once for what turns up', async () => {
+  const { cwd, was } = await toFinish('mail.ts')
+  await fill('[aria-label="Commit message"]', 'Send mail')
+  assert.deepEqual([await app.texts('.it-note'), await app.texts('.it-claim.risk')], [[UNCOMMITTED], []])
+  // wherever the user is in the diff
+  await app.eval(() => document.querySelector('.gdiff-pre')!.lastElementChild!.scrollIntoView())
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(canMerge, { label: 'the panel, waiting' })
+  assert.deepEqual(await said(), [NEW('mail.ts')])
+  assert.deepEqual([await app.texts('.it-note'), await app.texts('.it-claim.risk')], [[], ['mail.ts\nadds what looks like an AWS key']])
+  assert.ok(await app.eval(() => document.querySelector('[role=alert]')!.getBoundingClientRect().top >= document.querySelector('.modal-body')!.getBoundingClientRect().top), 'the line is in view')
+  await shot('finish-waits')
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  const committed = git(sb, cwd, 'rev-parse', 'HEAD').trim()
+  assert.equal(git(sb, cwd, 'status', '--porcelain', '--', 'mail.ts'), '')
+
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'mail.ts')), { label: 'the merge' })
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD^2').trim(), committed, 'what was on screen, and no second commit')
+  await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
+})
+
+test('where the look after the commit fails, nothing can be merged until there is one, and what is new is said then', async () => {
+  const { cwd, was } = await toFinish('token.ts')
+  await looks('refused')
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await said()).length, { label: 'the reason' })
+  assert.deepEqual(await said(), [UNREAD])
+  await app.waitFor(async () => (await primary()) === 'Merge', { label: 'nothing left to commit' })
+  // for as long as the panel shows the commit from before
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await canMerge(), false)
+    await sleep(100)
+  }
+  await shot('finish-not-read')
+  await looks('answered')
+  await app.waitFor(canMerge, { label: 'a new look, without a click' })
+  assert.deepEqual(await said(), [], 'it could be read again')
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(async () => (await said())[0] === NEW('token.ts'), { label: 'what is new' })
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  await app.waitFor(canMerge, { label: 'the panel, waiting' })
+  await app.click('.btn.primary', 'Merge')
+  await app.waitFor(() => fs.existsSync(path.join(repo, 'token.ts')), { label: 'the merge' })
+  await app.waitFor(() => !fs.existsSync(cwd), { label: 'the worktree gone' })
+})
+
+test('what stopped a look is said until a look works, also where that is one for a later change', async () => {
+  const { cwd } = await toFinish('again.ts')
+  await looks('refused')
+  fs.writeFileSync(path.join(cwd, 'one.ts'), 'x\n')
+  await app.waitFor(async () => (await said()).length, { label: 'the reason' })
+  assert.deepEqual(await said(), ['Git is busy.'])
+  await looks('held')
+  fs.writeFileSync(path.join(cwd, 'two.ts'), 'x\n')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('3 files')), { label: 'the change' })
+  await looks('newest')
+  await app.waitFor(async () => !(await said()).length, { label: 'the line gone' })
+  await looks('answered')
+})
+
+test('a look that lands while the files are committed is not taken for one of the commit', async () => {
+  const { cwd, was } = await toFinish('race.ts')
+  await looks('held')
+  fs.writeFileSync(path.join(cwd, 'more.ts'), 'x\n')
+  await app.waitFor(async () => (await app.texts('.settings-row')).some((t) => t.includes('2 files')), { label: 'the look for the other file, which is held' })
+  // it is let go once the commit has begun, and the look after the commit fails
+  await app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const commit = all.get('git:commit')
+    all.set('git:commit', async (...args) => {
+      all.set('git:commit', commit)
+      looks = 'answered'
+      await new Promise((r) => setTimeout(r, 1000))
+      looks = 'refused'
+      return commit(...args)
+    })
+  } 0`)
+  await app.click('.btn.primary', 'Commit and merge')
+  await app.waitFor(async () => (await said()).length && (await primary()) === 'Merge', { label: 'the reason, and nothing left to commit' })
+  assert.deepEqual(await said(), [UNREAD])
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await canMerge(), false)
+    await sleep(100)
+  }
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+  await looks('answered')
+  await app.waitFor(canMerge, { label: 'a look that has the commit' })
+})
+
+test('Finish closed while it reads says all the same that nothing is merged', async () => {
+  const { id, cwd, was } = await toFinish('late.ts')
+  const name = (await nodes()).find((n) => n.id === id).data.name
+  const own = git(sb, cwd, 'rev-parse', 'HEAD')
+  await looks('held')
+  await app.click('.btn.primary', 'Commit and merge')
+  // not by `git status`, which locks the index that the commit needs
+  await app.waitFor(() => git(sb, cwd, 'rev-parse', 'HEAD') !== own, { label: 'the commit' })
+  await app.eval(() => (window as any).__fleetboard.useApp.getState().closePanel())
+  await looks('answered')
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes(`Finish ${name}’s worktree: ${NEW('late.ts')}`)), { label: 'the toast' })
+  await shot('finish-closed')
+  assert.equal(git(sb, repo, 'rev-parse', 'HEAD'), was, 'nothing is merged')
+})
+
+test('a pull request waits the same way, and then pushes the commit that was shown', async (t) => {
+  // see pathWithoutAgents: the real one would be started, and asked for a pull request
+  const gh = programFile('gh', { PATH: await app.evalMain<string>('process.env.PATH') })
+  if (gh?.toLowerCase().endsWith('.exe')) return t.skip(`${gh} would be started`)
+  const origin = path.join(sb.dir, 'origin.git')
+  git(sb, repo, 'init', '-q', '--bare', origin)
+  git(sb, repo, 'remote', 'add', 'origin', origin)
+  // in the place of GitHub's own, which no test may start: it keeps what it is asked, and answers as that does
+  const asked = path.join(sb.dir, 'gh.log')
+  const cli = path.join(sb.bin, 'node_modules', 'fake-gh', 'cli.cjs')
+  fs.mkdirSync(path.dirname(cli), { recursive: true })
+  fs.writeFileSync(cli, `require('node:fs').appendFileSync(${JSON.stringify(asked)}, JSON.stringify(process.argv.slice(2)) + '\\n')\nconsole.log('https://github.invalid/demo/pull/1')\n`)
+  if (process.platform === 'win32') fs.writeFileSync(path.join(sb.bin, 'gh.cmd'), '@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\node_modules\\fake-gh\\cli.cjs" %*\r\n')
+  else fs.writeFileSync(path.join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 })
+  const pulls = () => (fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]) : []).filter(([what]) => what === 'pr')
+  const pushed = () => git(sb, origin, 'for-each-ref', '--format=%(refname) %(objectname)')
+
+  const { cwd, branch } = await toFinish('keys.ts')
+  const button = async () => (await app.texts('.modal-foot .btn:not(.primary)')).join().trim()
+  assert.equal(await button(), 'Commit and open draft PR')
+  await app.click('.modal-foot .btn', 'Commit and open draft PR')
+  await app.waitFor(async () => (await said()).length && (await button()) === 'Open draft PR' && (await canMerge()), { label: 'the panel, waiting' })
+  assert.deepEqual(await said(), ['Your files are committed, but nothing is pushed yet. New under “Worth a look”: keys.ts. Click Open draft PR to go on.'])
+  assert.deepEqual([pushed(), pulls()], ['', []], 'origin has no branch')
+  await shot('finish-waits-pr')
+
+  // the agent goes on, and that has not reached the panel yet
+  const shown = git(sb, cwd, 'rev-parse', 'HEAD')
+  await looks('held')
+  git(sb, cwd, 'commit', '-q', '--allow-empty', '-m', 'Not seen by anyone')
+  await app.click('.modal-foot .btn', 'Open draft PR')
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('The branch is pushed and has its pull request.')), { label: 'the pull request' })
+  await looks('answered')
+  assert.equal(pushed(), `refs/heads/${branch} ${shown}`, 'that commit, on its branch, and nothing else')
+  assert.deepEqual(pulls().map((a) => a.slice(0, 7)), [['pr', 'create', '--draft', '--base', git(sb, repo, 'branch', '--show-current'), '--head', branch]])
+  assert.ok(fs.existsSync(cwd), 'the worktree stays')
+  git(sb, repo, 'remote', 'remove', 'origin')
 })
 
 test('a team lead starts with the model and effort set for its role', async () => {

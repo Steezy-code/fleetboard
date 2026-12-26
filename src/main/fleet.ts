@@ -4,10 +4,10 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest, PushPreview } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
-import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
+import { LINKED_DIRS, emptyFleet, forecast, ignoredEntries, MAX_ENTRIES, namedEntries, overlapNote, planClaims, plannedOwns, teamIdOf, withinLimits } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
-import { excludedBy, patchFiles, riskFlags, unread, type Risk } from '@shared/mergeReview'
+import { COMMITS_UNREAD, excludedBy, notRead, patchCommits, patchFiles, riskFlags, RISKS_PARTIAL, type Risk } from '@shared/mergeReview'
 import { commandLike, estimateOf, numstat, stampTask } from '@shared/live'
 import { agentById, TEAM_AGENTS, fleetPromptFor, tuneArgs } from '@shared/agents'
 import { agentProfile, removeAgentProfile } from './agent-profile'
@@ -736,12 +736,21 @@ export async function wouldTouch(cwd: string, commit: string, undo = false): Pro
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
 }
 
+/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
+const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/', '-M']
+
 const SHOWN = 400_000
 /** The changes the user is shown before they merge or push them: all of them, or one file's. */
 export async function shownDiff(cwd: string, range: string, file?: string): Promise<string> {
-  // the name as it is, from the top of the repository: never a pattern
-  const only = file === undefined ? [] : ['--', `:(top,literal)${file}`]
-  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range, ...only])
+  let names = file === undefined ? [] : [file]
+  if (file !== undefined) {
+    // asked for one name of a file that moved, git shows all of it as new, or as gone
+    const moved = (await git(cwd, ['diff', '--name-status', '-z', '-M', '--diff-filter=R', range])).out.split('\0')
+    for (let i = 0; i + 2 < moved.length; i += 3) if (moved[i + 1] === file || moved[i + 2] === file) names = [moved[i + 1]!, moved[i + 2]!]
+  }
+  // the names as they are, from the top of the repository: never a pattern
+  const only = names.length ? ['--', ...names.map((n) => `:(top,literal)${n}`)] : []
+  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, '--stat', '-p', range, ...only])
   if (!d.ok && !d.out) return `The changes could not be read: ${d.err}`
   if (d.ok && d.out.length <= SHOWN) return d.out
   // one too large to read whole fails as well, and what came of it is shown, up to its last whole line. The backslash is
@@ -792,26 +801,26 @@ export async function openDraft(cwd: string, head: string, branch: string, into:
   return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
 
-/** Options that make git write a patch the way patchFiles reads it, whatever the user's own config says. */
-const PLAIN_PATCH = ['--no-color', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/', '-M']
-
 /**
- * What in `base..head` deserves a second look, for the Ready card. Only the flags are kept: the patch
+ * What in `base..head` deserves a second look, for the Ready card and for Finish. Only the flags are kept: the patch
  * itself may hold the secret one of them is about. When git gives no patch (one too big to read), the
- * per-file counts already on the card still raise what they can, and `risksPartial` has the card say so.
+ * per-file counts already on the card still raise what they can. `risksUnread` has the card say what was not looked at.
  */
-export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksPartial: boolean }> {
+export async function readyRisks(cwd: string, base: string, head: string, stat: NonNullable<FleetReady['stat']>): Promise<{ risks: Risk[]; risksUnread: string[] }> {
   // reading a patch holds up the main process, a few seconds for tens of megabytes: past this, say it was not read
-  const patch = (...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', 'diff', ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
-  const all = await patch(`${base}..${head}`)
-  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksPartial: true }
+  const range = `${base}..${head}`
+  const patch = (how: string, ...args: string[]) => runGit(cwd, ['-c', 'core.quotepath=off', how, ...PLAIN_PATCH, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 })
+  // the commits without the lines around a change: they are only looked through for secrets
+  const [all, log] = await Promise.all([patch('diff', '-U3', range), patch('log', '-p', '-U0', '--no-merges', '--topo-order', '--root', '--format=tformat:commit %H', range)])
+  if (all.code !== 0) return { risks: riskFlags(stat.map((f) => ({ path: f.path, added: f.add, removed: f.del }))), risksUnread: [RISKS_PARTIAL] }
   const files = patchFiles(all.stdout)
   // a few lines around a change do not say whether it is in "scripts", so package.json is read whole
   if (files.some((f) => /(^|\/)package\.json$/.test(f.path))) {
-    const whole = await patch('-U1000000', `${base}..${head}`, '--', ':(top,glob)**/package.json')
+    const whole = await patch('diff', '-U1000000', range, '--', ':(top,glob)**/package.json')
     if (whole.code === 0) for (const w of patchFiles(whole.stdout)) for (const f of files) if (f.path === w.path) f.patch = w.patch
   }
-  return { risks: riskFlags(files), risksPartial: files.some(unread) }
+  const commits = log.code === 0 ? patchCommits(log.stdout) : []
+  return { risks: riskFlags(files, commits), risksUnread: [...(log.code === 0 ? [] : [COMMITS_UNREAD]), ...notRead([...files, ...commits.flatMap((c) => c.files)])] }
 }
 
 /**
@@ -958,7 +967,7 @@ const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         task: str('The task, specific and self-contained'),
-        owns: strArr('Files or folders this worker may edit; no other worker may own them'),
+        owns: strArr(`Files or folders this worker may edit, ${MAX_ENTRIES} at the most; no other worker may own them`),
         done_when: str('A check that proves the task is done, e.g. "npm test passes"'),
         agent: str('Agent CLI id: claude, codex, gemini, antigravity or freebuff. Defaults to the lead’s CLI'),
         name: str('Optional worker name'),
@@ -1123,6 +1132,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
       const reviewer = name === 'fleet_spawn_reviewer'
       if (!reviewer && team().filter((x) => x.role === 'worker' && x.status === 'working').length >= MAX_WORKERS)
         return fail(`You already have ${MAX_WORKERS} workers running. Wait for reports (fleet_wait) before starting more.`)
+      // not cut short: its brief would leave out files it is to change, and the card would call its work in them outside its scope
+      const claims = namedEntries(a.owns ?? [])
+      if (claims > MAX_ENTRIES) return fail(`No worker was started: owns names ${claims} files or folders, and ${MAX_ENTRIES} is the most for one worker. Name the folders they are in, or split the task.`)
       const agentId = String(a.agent ?? '').trim().toLowerCase() || m.agentId
       if (!TEAM_AGENTS.includes(agentId))
         return fail(`${agentById(agentId)?.name ?? `"${a.agent}"`} cannot join a team: it has no way to reach the fleet tools. Use ${TEAM_AGENTS.slice(0, -1).join(', ')} or ${TEAM_AGENTS.at(-1)}.`)
@@ -1358,11 +1370,11 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const commits = Number(count.out) || 0
         const files = names.out.split('\0').filter(Boolean)
         const stat = numstat(lines.out)
-        const { risks, risksPartial } = await readyRisks(m.cwd, base, head, stat)
+        const { risks, risksUnread } = await readyRisks(m.cwd, base, head, stat)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         // discarded or merged while git was asked: a card would offer to merge work the user is done with
         if (gone()) return fail(LEFT)
-        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksPartial, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, risks, risksUnread, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
         // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
         void endUpload(m.cwd)
       }
@@ -1695,13 +1707,15 @@ export async function register(c: MainContext) {
     void runCheck(s, 'user')
     return true
   })
-  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string) => {
+  ipc.handle('fleet:diff', async (_e, projectId: string, file?: string, commit?: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
     if (!s || !lead?.branch) return ''
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
+    // or what one commit that the card names did
+    if (commit) return s.ready!.risks?.some((r) => r.commit === commit) ? shownDiff(lead.cwd, `${commit}~1..${commit}`, file) : ''
     return shownDiff(lead.cwd, `${base}..${head}`, file)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
