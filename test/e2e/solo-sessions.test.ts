@@ -656,16 +656,31 @@ test('a team lead starts with the model and effort set for its role', async () =
   assert.match(s.args.join(' '), /--effort max/)
 })
 
-test('a playbook closes only its own form once its Lead has started', async () => {
-  await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('presets', { playbook: 'hotfix', inputs: { bug: 'the heron is slow' } }))
-  await app.waitFor(async () => (await app.texts('.pb-form .btn.primary')).length, { label: 'the form' })
-  await meanwhile('fleet:startLead', async () => {
+test('a playbook closes only its own form once its Lead has started, and says so where that fails with the form closed', async () => {
+  const run = async () => {
+    await app.eval(() => (window as any).__fleetboard.useApp.getState().openPanel('presets', { playbook: 'hotfix', inputs: { bug: 'the heron is slow' } }))
+    await app.waitFor(async () => (await app.texts('.pb-form .btn.primary')).length, { label: 'the form' })
     await app.click('.pb-form .btn.primary', 'Run playbook')
     await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard.useCharter.getState().pending), { timeout: 60_000, label: 'the charter' })
-    await app.eval(() => (window as any).__fleetboard.useCharter.getState().confirm())
-  })
+  }
+  const confirm = () => app.eval(() => (window as any).__fleetboard.useCharter.getState().confirm())
+  await meanwhile('fleet:startLead', () => run().then(confirm))
   await sleep(1000)
   await stillThere()
+
+  await app.evalMain(`{
+    const all = process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').ipcMain._invokeHandlers
+    const real = all.get('fleet:startLead')
+    all.set('fleet:startLead', async () => {
+      all.set('fleet:startLead', real)
+      throw new Error('Git is busy.')
+    })
+  } 0`)
+  await run()
+  await app.press('Escape', 'Escape', 27)
+  await app.waitFor(async () => (await state('s.panel')) === null, { label: 'the form closed' })
+  await confirm()
+  await app.waitFor(async () => (await app.texts('.toast')).some((t) => t.includes('Hotfix could not start: Git is busy.')), { label: 'the reason' })
 })
 
 test('nothing went wrong in the window on the way', () => assert.deepEqual(app.rendererErrors, []))

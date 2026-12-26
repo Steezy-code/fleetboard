@@ -216,6 +216,8 @@ test('What can this do? opens the help when the CLI cannot answer, and the quest
 test('What can this do? says why it has no answer, and leaves the help closed over a board that is in use by then', async () => {
   const r = await ask([works('claude')], () => (useApp.getState().addNode({ type: 'note', data: { text: 'started' } }), { code: 1, text: 'Not logged in' }))
   assert.deepEqual([r.asked, r.card, r.panel, r.toasts], [1, null, undefined, ['Oracle could not answer (Not logged in).']])
+  const p = await ask([works('claude')], () => (useApp.getState().openPanel('code'), { code: 1, text: 'Not logged in' }))
+  assert.deepEqual([p.panel, p.toasts], ['code', ['Oracle could not answer (Not logged in).']], 'nor in the place of a panel you opened')
 })
 
 // ---------------------------------------------------------------- first goals

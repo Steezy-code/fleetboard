@@ -87,7 +87,8 @@ function PlaybookForm({ pb, preset, onBack }: { pb: Playbook; preset?: Record<st
       // its charter is answered in the Inbox, with this closed: what was opened since stays
       if (open.current) useApp.getState().closePanel()
     } catch (e: any) {
-      setError(errorText(e))
+      if (open.current) setError(errorText(e))
+      else useApp.getState().toast(`${pb.name} could not start: ${errorText(e)}`, 'warn')
       setBusy(false)
     }
   }
