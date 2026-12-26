@@ -29,17 +29,19 @@ export function wireConsoleEvents() {
     }
     app().setStatus(id, status)
   })
-  on('pty:doubt', (id: string, doubt: Doubt | null) =>
+  const setDoubt = (id: string, doubt: Doubt | null) =>
     useApp.setState((s) => {
       const { [id]: _was, ...rest } = s.doubts
       return { doubts: doubt ? { ...rest, [id]: doubt } : rest }
     })
-  )
+  on('pty:doubt', setDoubt)
   on('pty:activity', (id: string, text: string | null) => setActivity(id, text))
   on('pty:exit', (id: string) => {
     setActivity(id, null)
+    closing.delete(id)
     app().setLive(id, false)
     app().setStatus(id, 'exited')
+    setDoubt(id, null)
   })
   // the conversation a console runs under: what reopening the board resumes
   on('pty:session', (id: string, sessionId: string) => {
@@ -203,9 +205,11 @@ export function sweepSoloWorktrees() {
   })
 }
 
-/** Build the PTY spawn request for a console node and start it. */
+/** Build the PTY spawn request for a console node and start it. Null: it was closed before it had started. */
 export async function startConsole(node: BoardNode<ConsoleData>, cols: number, rows: number, resume = false) {
   const app = useApp.getState()
+  // closed once, and brought back by Undo: it counts by its tile again, on its own board only
+  closing.delete(node.id)
   const info = await request('pty:spawn', {
     id: node.id,
     agentId: node.data.agentId,
@@ -224,8 +228,19 @@ export async function startConsole(node: BoardNode<ConsoleData>, cols: number, r
     extraArgs: node.data.extraArgs,
     command: node.data.command
   })
+  if (!info) return null
+  // main still had the old one, which ends when its turn comes
+  if (info.ending) closing.add(node.id)
   app.setLive(node.id, true, info.autoApproves)
   app.setStatus(node.id, info.status)
+  return info
+}
+
+/** A tile for a console that runs already: how it was started is the main process's to say. */
+export async function attachConsole(id: string) {
+  const info = await request('pty:info', id)
+  // It could not be ended, and Undo brought it back: as in startConsole. One that still waits to be ended stays.
+  if (!info?.ending) closing.delete(id)
   return info
 }
 
@@ -263,6 +278,14 @@ export function dropFiles(id: string, files: File[]) {
   if (paths.length) window.fb.send('pty:paste', id, `${paths.join(' ')} `, false)
 }
 
+/**
+ * Closed, and perhaps still running: main ends them one after another, and now and then one cannot be ended.
+ * They have no tile, so the bar of the panic stop (panic.ts) goes by this.
+ * ponytail: lost when the window reloads. A stop still pauses them, since main knows them too (main/stop.ts), but
+ * the bar does not count one that runs on after it.
+ */
+export const closing = new Set<string>()
+
 export const isLive = (id: string) => !!useApp.getState().live[id]
 
 export async function killConsoles(ids: string[], { confirm = true, remove = true } = {}) {
@@ -278,7 +301,9 @@ export async function killConsoles(ids: string[], { confirm = true, remove = tru
     })
     if (!ok) return false
   }
-  await Promise.all(liveIds.map((id) => request('pty:kill', id)))
+  for (const id of ids) closing.add(id)
+  // all of them: one still starting is not live yet, and closing it keeps it from starting
+  await Promise.all(ids.map((id) => request('pty:kill', id)))
   if (remove) app.removeNodes(ids)
   return true
 }

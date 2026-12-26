@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { endReaders } from '../support/pty-readers'
 
 const VARIABLE = 'NoDefaultCurrentDirectoryInExePath'
 const windows = { skip: process.platform !== 'win32' && 'Windows only' }
@@ -24,6 +25,7 @@ const seen = path.join(dir, 'seen.txt')
 const ptys = new PtyManager(() => null, () => ({ ...DEFAULT_SETTINGS, customAgents: [{ id: 'fb-guard', name: 'Guard', bin: tool, custom: true }] as never[] }))
 after(async () => {
   await ptys.dispose()
+  endReaders()
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 
@@ -49,12 +51,7 @@ test('a console does not get it', windows, async () => {
   fs.writeFileSync(tool, `@set > "${seen}"\r\n`)
   const ended = new Promise<void>((resolve) => ptys.onExit(() => resolve()))
   await ptys.spawn({ id: 'c', agentId: 'fb-guard', cwd: dir, cols: 80, rows: 24 })
-  const { _agent } = (ptys as any).sessions.get('c').proc
   await ended
-  // node-pty keeps its output worker and pipes after a console ends by itself: this process would never exit
-  _agent._conoutSocketWorker.dispose()
-  _agent.inSocket.destroy()
-  _agent.outSocket.destroy()
   const env = fs.readFileSync(seen, 'utf8')
   assert.match(env, /^FB_CONSOLE_ID=c\r?$/m)
   assert.doesNotMatch(env, new RegExp(VARIABLE, 'i'))

@@ -8,7 +8,28 @@ Ready cards label the Lead's prose as **agent-reported**. Fleetboard's own compl
 
 The Ready card's **Run completion check** runs the charter's agreed command again in the integration worktree. It refuses a changed card or a branch that moved. A check does not make a worker's prose independently verified: worker rows say reported and merged. Merge remains a user decision, including when there is no observed check.
 
-Merging, from a team's Ready card or a console's Finish, runs none of the repository's hooks, but git still runs the programs the repository's own configuration names for it: merge drivers, content filters (`clean`, `smudge`, `process`), and `gpg.program` when it is set to sign commits.
+Merging, from a team's Ready card or a console's Finish, runs no hooks, neither from a hooks folder nor named in a git config (git 2.54 and later), but git still runs the programs the repository's own configuration names for it: merge drivers, content filters (`clean`, `smudge`, `process`), and `gpg.program` when it is set to sign commits. The commit that a console's Finish makes first, of files that are not committed yet, runs no hooks either. Commit and Push in the Git card are your own: they run your hooks, so a check in a `pre-commit` hook runs there and not in Finish.
+
+Nor does such a merge, or one that a Lead makes of a worker's branch, go by options in a git config that settle a conflict without a word or leave the work out: `branch.<name>.mergeOptions` and `pull.twohead` (git 2.31 and later) and `merge.default`. A file goes where the changes show it, also where you have renamed its folder meanwhile (`merge.directoryRenames` is off). An attribute for a file still counts, as a merge driver does. With `merge=union` git takes both sides of a conflict and says nothing. In a `.gitattributes` that is a line you see in the changes, and it counts from the next merge on; in `.git/info/attributes`, or in a file that `core.attributesFile` in the repository's config names, it counts at once, and no diff shows it.
+
+A merge is refused where git would write the files to another folder than that of its repository. `core.worktree` in the repository's own config can name one: above the project, beside it, or another repository. The refusal says which folder, and where the setting is. The same goes for undoing a merge, for the commit that a console's Finish makes first, and for Pull and Checkout in the Git card. A submodule, a linked worktree and a `.git` that is kept elsewhere are merged into as ever.
+
+An agent could set that right after the question. So Fleetboard also names the folder to every git that it starts for its own work: the nearest one with a `.git`, from where it works upwards (`GIT_WORK_TREE`, which git ranks above `core.worktree`). What it merges, the files of a worktree it makes, and what it commits there for a team or in Finish are of that folder, whatever the config says by then. Git hands the name on to the programs it starts, such as content filters, and git-lfs is given it too. The Git card and the sweep go by your config instead, as git does in your terminal; Pull and Checkout ask right before they write.
+
+A merge, and undoing one, is refused as well where a folder on the way to one of the files that come in is a link. On Windows git goes through a junction as if it were a folder, and writes, overwrites and deletes behind it. The refusal names the link. The project itself may lie behind one. The link to your own `node_modules` that Fleetboard puts into a worktree stops only a branch that has files under it.
+
+What this does not cover:
+
+- A link that is made between that look and the merge, or in a new worktree before its files are there.
+- On Windows, a junction where no file that comes in leads through it by that name, or in whose place the last commit has a file. An agent can bring each of these about by itself, and when a Lead merges a worker's branch, you are not asked. Git still writes, overwrites or deletes behind it in these cases:
+  - Your repository has files under it already, or something of its name. A merge that git cannot start, for one file in its way, puts back every file of the last commit, also those behind the junction, and takes out what is in the place of a file.
+  - You have moved a file there since the agent began. Git changes it in its new place.
+  - The branch has a file with the junction's own name, and git ignores what is behind it. The same goes for a junction with the name that git gives a file whose place a folder takes, such as `docs~HEAD`.
+  - The path is spelled in another way that Windows takes for the same, such as `docs.`, and `core.protectNTFS` is off.
+- A junction that is made by the id of a volume (`\\?\Volume{…}\`): it is not seen as a link.
+- Pull and Checkout in the Git card do not look for links, and a `core.worktree` that is set after their question counts.
+- A worktree's own `.git` file says which repository it belongs to. Where an agent has it name another one, what Fleetboard commits in that worktree goes there. The files stay where they are.
+- A project that lies inside another repository, whose own `.git` is taken away for just that moment: the folder of the outer one is named then.
 
 Checks can execute repository code, which agents may just have edited, so they run without the shell's credentials: a variable is withheld when its name contains, in any case, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `_AUTH` (unless it is followed by `OR` and that is not followed by `I`: `GIT_AUTHOR_NAME` is kept, `HTTP_AUTHORIZATION` is withheld), `API_KEY` or `APIKEY`, `ACCESS_KEY` or `PRIVATE_KEY`, or is `SSH_AUTH_SOCK` or `GPG_AGENT_INFO`. The Ready card, the plan and the phone name what was withheld ("Ran without: GH_TOKEN"), and so does a loop's note when its goal command fails, since a check that needs one will fail without it.
 
@@ -17,6 +38,16 @@ This goes by name only and is not a sandbox. A credential under any other name (
 Cleanliness is sampled at the start and end; it is not proof that a test is meaningful.
 
 Every completion check leaves a receipt in the Night log with its command, commit, result and the names of the variables withheld from it (up to the first 30, and how many there were), never what it printed. A completion check that was stopped is recorded as unverified. One cut off by quitting Fleetboard may leave none. A loop's goal command leaves no receipt.
+
+## Pushing
+
+**Open draft PR**, on a team's Ready card or in a console's Finish, pushes the commit you looked at to one branch on `origin`, without tags or push options that a config would add, and then opens the pull request with `gh`. It runs no hooks. Push in the Git card goes by your own settings instead, except for `core.sshCommand` (below).
+
+- **What you are shown.** The changes, every address the push goes to (without a user name or password), the branch the pull request is for, and how many commits of your own that are not on `origin` go up with it. Git counts those by what it last saw there. Changes that are too long to show say so in their last line.
+- **What goes up first.** Files in Git LFS. Git does not push those: git-lfs does from a hook, and no hook runs here. So Fleetboard has git-lfs upload them, and pushes nothing when that fails, when a file is missing here, or after an hour. Where git-lfs is not installed the push goes on without them.
+- **What stops the push.** The Ready card changed since you looked at it, or its work was merged or discarded meanwhile. The worktree, or your own checkout, is on another branch now. `.lfsconfig`, which can say what server LFS files go to, is not the one in the commit, or takes settings from another file. Git could not say what goes up with the commit. The Ready card does not name its commit, as one from an older version may not.
+- **What can still run.** The programs that git's configuration, the repository's own included, names for a push: `credential.helper`, `remote.<name>.receivepack` and the like, and the hooks of a remote that is a folder on this disk. For the upload git-lfs starts `credential.helper` too, and what `lfs.customtransfer` names. `core.sshCommand` does not run, neither here nor in the Git card: for every git it starts, Fleetboard sets the ssh command itself, to one that asks nothing, or leaves the `GIT_SSH_COMMAND` of your own environment.
+- **Known limits.** The addresses are read when you are asked. One that is changed after that, and before the push, is not noticed. Nothing of a submodule goes up. The changes show which commit of it the work names (`Subproject commit`), but not whether anyone else can fetch that commit. And an attribute can make a text file show only as "Binary files differ": that line in the changes means that the content was not shown.
 
 ## Integration capabilities
 
@@ -34,6 +65,8 @@ This narrows who can pick up another member's token. It is not isolation: a proc
 
 A rule made with **Allow for the team** is bound to the files that define the command (`package.json`, a Makefile, runner configs) in the folder where you allowed it, and it answers only for members whose files match. The folder compared is the one the console started in: a command the agent runs from a subfolder uses that folder's files, which are not compared. Allowing again on a card that says the files differ rebinds the rule to that member's current files, so members that still have the earlier ones are asked again.
 
+One question is answered without a rule. A team member's Claude asks whether it may trust its folder, and Fleetboard says yes when you have already trusted, in Claude Code, the project that folder was made from. Otherwise the question goes to your Inbox.
+
 Rules last until the window reloads or the team ends. Only the top-level files that define the command (and `.cargo/config.toml`) are compared: a script or a test that those files run can change without the rule asking again.
 
 ## Deleting folders that hold links
@@ -45,6 +78,15 @@ Fleetboard now takes out the link and leaves alone what it leads to. It has no c
 ## First team
 
 The dismissible **Your first team** guide follows goal, progress/blockers, and review/merge. Its draft button fills the command bar without starting an agent. Dismissal is saved per project. Advanced tools remain accessible in their existing places.
+
+## Morning sweep
+
+The sweep runs git in repositories that nobody has opened in Fleetboard, so no program that a repository names may run there. It reads the repository's own git config first, which runs nothing. Where a setting names a program (a filter, a credential helper, an ssh command and the like), the sweep leaves the repository alone and its row says why. Two things do not count: git-crypt's own filter, and `filter.lfs.*`, because the sweep switches that filter off. Programs named in your own git config still run, except the filter `lfs`.
+
+- **Files in Git LFS.** The sweep never starts git-lfs, which takes programs from a repository's settings in ways the check cannot see. Without it git calls LFS files changed that are not: some in a fresh clone and all in a copied folder, until your own git has looked at them. So the sweep compares those files with their pointers itself, first the size and then the SHA-256. It reads up to 512 MB in each repository, about a second's worth, and counts 512 KB more for each file, and it stops after 8 seconds. Files beyond that are not counted as changed, and the row says how many there are: "2 Git LFS files not checked for changes: too much to read in a sweep". A pointer written with an extension of git-lfs does not say what the file itself is, so such a file can show as changed.
+- **What that costs.** One sweep of one repository, before and after, on Windows: 0.4 s both times once your own git has looked at it. A fresh clone with 360 MB in 60 files took 1.4 s and takes 2.7 s, a copied folder of it 1.9 s and 2.1 s, and a copied folder with 3,000 small files 5.3 s and 1.7 s, with 1,017 of them compared. Most of it is git reading the files. A copied folder with 3 GB is still too much for git's 8 seconds, and its row says that git timed out.
+- **Fetch remotes** uses only the kinds of address that are git's own: `file`, `git`, `http`, `https` and `ssh`. An `ftp://` remote is refused, and so is one that needs a helper of your own, unless you set `GIT_ALLOW_PROTOCOL` yourself. Without a fetch git may use no address at all.
+- **Known limit.** A repository's config can name a file on a network share (`include.path = //host/...`, `core.excludesFile`, or a `.git` file that points there). Git opens it at nearly every call, the check itself included, and Windows may offer your login to that host. Any git command in that folder does the same.
 
 ## IPC
 
@@ -58,7 +100,243 @@ Shared modals and confirmations announce their title and dialog role, contain ke
 
 ## Performance
 
-`FB_E2E_HEADLESS=1 npm run bench` runs 20 and 50 real shell terminals. Other terminals emit output while the test pans/zooms and probes a terminal echo. After a two-second camera warmup, it samples eight seconds of p95/max animation-frame intervals, echo latency (including automation round trips/polling), and renderer JS heap. Set `FB_BENCH_OUT=/tmp/fleetboard-benchmark.jsonl` to retain JSON. Limits are 250 ms p95, 3 seconds echo, and 1 GiB JS heap; these are regression ceilings, not a 60 FPS claim. Run on an otherwise idle machine. The workload uses Bash and skips Windows.
+`npm run bench` runs 20 and 50 real shell terminals (on Linux without Xvfb, `FB_E2E_HEADLESS=1 npm run bench`). Other terminals emit output while the test pans/zooms and probes a terminal echo. After a two-second camera warmup, it samples eight seconds of p95/max animation-frame intervals, echo latency (including automation round trips/polling), and renderer JS heap. Set `FB_BENCH_OUT=/tmp/fleetboard-benchmark.jsonl` to retain JSON. Limits are 250 ms p95, 3 seconds echo, and 1 GiB JS heap; these are regression ceilings, not a 60 FPS claim. Run on an otherwise idle machine. The consoles run a Bash loop on POSIX and a PowerShell one on Windows, where sampling starts five seconds after every terminal has printed.
+
+The JSON line also has:
+
+- `startupMs`: from starting the process to the first painted board. The profile is new each time, and the harness connecting to the window and opening the project are in it.
+- `savesDuringPan`: board saves during the eight sampled seconds.
+- `saveMs` and `saveMedianMs`: p95 and median time main spends inside `saveProject`, not counting receiving and checking the board, over at least 100 saves made one after another once the frames, echo and heap are measured. On Windows the terminals still print meanwhile; on POSIX their loop may have ended. Main prints them only under `FB_BENCH=1`, which the runner sets.
+- `rendersDuringPan`: what React renders over 480 camera steps, one in each frame: `commits`, `total` component renders, and the count for each component in `by` (`anonymous` is the shared body of every icon). `rendersAtRest` is the same over 480 frames with the camera still. A component that runs and leaves its output unchanged is not counted; it shows only as a commit. The counting comes last, so it is in none of the other figures, and goes per step rather than per second, so a busy machine does not change them much. The app has no code for this; the benchmark watches React's finished tree.
+- `hostLoadBefore`: how busy all cores were in the three seconds before the app started. For 50 terminals that includes whatever is left of closing the 20.
+
+### Before the speed work (Windows, 2026-12-24)
+
+Median of five runs, lowest to highest in brackets. Three were planned; p95 frames at 50 terminals differed by 27% across them, so two more were run.
+
+| Terminals | p95 frame interval | Worst frame | Echo response | Renderer JS heap | Save p95 | Save median | Saves during pan | Start to board |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20 | 17.6 ms (16.1–19.7) | 28.8 ms (22.6–61.0) | 528 ms (520–652) | 19 MiB (14–24) | 4.8 ms (4.0–5.3) | 2.7 ms (2.5–3.1) | 0 (0–0) | 1694 ms (1631–1958) |
+| 50 | 28.4 ms (22.3–30.3) | 49.6 ms (32.6–54.2) | 570 ms (534–682) | 33 MiB (25–40) | 5.3 ms (4.5–7.5) | 3.2 ms (3.1–3.5) | 0 (0–0) | 1677 ms (1600–2048) |
+
+To reproduce: `npm run bench`, five times, and take the median of each figure. The start is the exception: on Windows the app asked each installed agent CLI for its version when the starts here were measured. The app under test no longer finds them, so the benchmark now times another start.
+
+Machine: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, GeForce RTX 4070 Ti, 2560×1440 at 165 Hz and 125% scale, Windows 11 Home 26H2 (build 26300.10251), Electron 44.9.3, PowerShell 7.7.1 consoles, which load the user's own PowerShell profile. The printing loop runs in a Windows PowerShell 5.1 nested in each of them, without a profile.
+
+- The machine was not idle. The user's own programs stayed open, Roblox Studio among them, and `hostLoadBefore` was 17–56%. A change in p95 frames or save p95 smaller than the ranges above is not evidence of anything; the save median is the steadiest of the save figures.
+- The window was on screen, as a user has it. Off screen (`FB_E2E_HEADLESS=1`) measured the same within the noise: p95 of 16.1 and 19.1 ms at 20 terminals and 21.9 and 24.4 ms at 50, against 17.7 and 21.8 ms and 23.0 and 22.3 ms on screen, in alternating runs.
+- No save happens during the pan because each camera frame puts the 350 ms save delay off again. The save comes once the camera stops.
+- Echo response includes the pause the app leaves between typing a line and pressing Enter.
+
+### After the speed work (Windows, 2026-12-25)
+
+The table above was measured on screen and with an older harness. So the version from before Phase 2 (23fc576) was measured again, off screen on the same machine, five runs in turn with five of the one after it (90f4d5b), at a machine load of 11–31%. Median, lowest to highest in brackets:
+
+| Terminals | p95 frame interval | Worst frame | Echo response | Renderer JS heap | Save p95 | Save median | Saves during pan | Start to board |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20, before, measured again | 12.5 ms (12.2–15.9) | 19.3 ms (17.5–36.9) | 525 ms (511–540) | 15 MiB (13–20) | 2.69 ms (2.67–3.15) | 2.15 ms (2.13–2.49) | 0 (0–0) | 1406 ms (1366–1469) |
+| 20, after | 14.1 ms (12.3–15.4) | 21.2 ms (18.6–22.0) | 528 ms (512–652) | 17 MiB (15–23) | 2.62 ms (2.50–2.88) | 2.03 ms (1.96–2.11) | 0 (0–0) | 1486 ms (1368–1511) |
+| 50, before, measured again | 23.1 ms (19.9–24.2) | 30.3 ms (28.4–34.4) | 565 ms (558–578) | 31 MiB (26–33) | 3.57 ms (3.49–3.97) | 2.83 ms (2.69–2.95) | 0 (0–0) | 1599 ms (1555–1864) |
+| 50, after | 20.8 ms (18.9–22.4) | 29.4 ms (24.2–30.5) | 556 ms (549–578) | 39 MiB (24–44) | 3.10 ms (2.92–3.45) | 2.44 ms (2.35–2.52) | 0 (0–0) | 1525 ms (1485–1756) |
+
+- Saves are shorter: the median in 10 of 10 rounds, by 0.02 to 0.54 ms. The benchmark's board is small. What large boards gain is under "Board saves hold main for about half as long" below.
+- Frames, echo, memory and start: no difference shown. The ranges overlap.
+
+### Phase 2 did not make the start or the frames measurably slower
+
+Five earlier benchmark runs of each version in turn had Phase 2 as it was then (c8f9711) at 19.1 ms p95 at 50 terminals, against 16.9 ms before it (da7b4a6), and its start about 100 ms later. More launches do not confirm it. Median and range of the launches; the difference is taken within a round, with a 95% bootstrap range over the rounds. In the launches timed for the start, stand-ins that print a version took the place of the installed agent CLIs:
+
+| | Launches of each | Before | After | After minus before |
+|---|---:|---:|---:|---:|
+| Start to board | 24 | 1350 ms (1267–1782) | 1375 ms (1321–1693) | 10.5 ms (−8.5 to 47) |
+| The same, c8f9711 built a second time | 24 | | 1362 ms (1295–1518) | 6.5 ms (−15 to 47) |
+| p95 frame, 50 terminals | 12 | 17.3 ms (16.0–22.2) | 17.3 ms (16.2–30.9) | 0.0 ms (−0.8 to 3.9) |
+| The same, c8f9711 built a second time | 12 | | 17.0 ms (16.1–25.6) | −0.6 ms (−2.4 to −0.1) |
+
+- What was to count as slower was written down before the figures were read. What stays possible is a start up to 47 ms later and a p95 up to 3.9 ms longer.
+- The two builds of the same source differ from each other as much as from the version before, so the noise is larger than any difference seen. Five launches against five of one version came out 2.2 ms apart or more in 15% of random draws from these.
+- The plain medians of the start, not paired by round, are 25 ms apart (3 to 50). One small part of it was up in two series: the time until the window begins to load, by 6 to 15 ms. Its cause was not looked for.
+- All versions ran from one folder, their builds swapped in turn. In two folders the same source differed by 40 ms at the start.
+
+### Measured, not changed: where a frame's time goes
+
+Performance traces of c8f9711 with the benchmark's camera movement, three launches of each case, 8 s each. Milliseconds per frame: the mean over the frames of a launch, then the median of the launches, lowest to highest in brackets. The window's main thread and the GPU process work side by side, so their times do not add up to the frame.
+
+| | 50 printing, moving | 50 idle, moving | 50 printing, still | 20 printing, moving | 20 idle, moving |
+|---|---:|---:|---:|---:|---:|
+| **Frame** | 13.6 (12.7–17.0) | 14.0 (11.0–14.6) | 7.8 (7.7–8.1) | 8.7 (8.7–9.3) | 10.1 (8.8–11.3) |
+| **GPU process, main thread** | 13.4 (12.7–16.4) | 13.9 (11.0–14.6) | 7.8 (7.7–8.1) | 8.6 (8.6–9.2) | 10.1 (8.6–11.3) |
+| of it drawing the page's picture (raster) | 11.3 | 11.6 | 6.2 | 6.8 | 8.0 |
+| of it putting the window together | 1.9 | 2.1 | 1.4 | 1.7 | 1.9 |
+| **Window, main thread** | 11.3 (10.2–15.4) | 7.3 (5.8–7.7) | 5.5 (5.4–6.0) | 5.0 (4.9–5.1) | 4.2 (3.4–4.8) |
+| Script: React | 1.3 | 1.4 | 0.1 | 0.8 | 1.0 |
+| Script: xterm reading output | 0.5 | 0 | 0.3 | 0.2 | 0 |
+| Script: xterm drawing | 0.4 | 0 | 0.3 | 0.1 | 0 |
+| Script: other, mostly receiving output | 1.1 | 0.3 | 0.7 | 0.3 | 0.2 |
+| Style | 1.6 | 0.5 | 0.9 | 0.6 | 0.2 |
+| Layout | 0.7 | 0.1 | 0.4 | 0.3 | 0.1 |
+| Paint | 2.2 | 1.9 | 1.1 | 1.1 | 1.0 |
+| Layers and commit | 1.1 | 1.4 | 0.5 | 0.8 | 0.8 |
+| Not named by the trace | 2.2 | 1.6 | 1.3 | 0.9 | 0.9 |
+| **Window, compositor thread** | 1.4 | 1.5 | 1.0 | 1.1 | 1.3 |
+| Median frame | 12.5 | 13.8 | 7.4 | 8.4 | 9.2 |
+| p95 frame, traced | 22.0 (18.1–25.8) | 20.9 (16.3–21.5) | 10.7 (10.7–13.0) | 14.5 (12.6–14.9) | 17.1 (12.9–17.5) |
+| p95 frame, same launches, not traced | 19.9 (19.8–22.3) | 19.4 (16.7–20.2) | 9.6 (9.3–10.5) | 14.1 (11.9–15.3) | 12.6 (12.5–15.3) |
+
+- The GPU process sets the pace. Its main thread is busy for 96 to 100% of the time in all of these cases, nearly all of it processor time and not waiting. Each frame has 5 raster tasks with the camera moving and 4 with it still.
+- 20 against 50 terminals is the tiles and not their output: idle ones go from 10.1 to 14.0 ms, printing ones from 8.7 to 13.6. Printing adds 4 ms to the main thread at 50, but nothing to the mean frame, because the GPU process takes longer than that anyway.
+- The slowest 5% of the frames, with 50 printing, take 26 ms against 12.6 in the middle. The GPU process draws for 21 ms against 10.5. The main thread is busy for 25 ms against 10 and becomes a limit too: every part of it is larger, script (7.5 against 3.0), paint (4.5 against 1.9), style (3.7 against 1.4) and what the trace does not name (5.2 against 1.9) most of all. Idle, the main thread does little more (9.3 ms against 7.4), and the drawing takes 19 ms against 11.4.
+- About a fifth of the main thread's time has no name in the trace, most of it inside the frame's own update.
+
+**The largest cost is drawing the tiles' heads.** Below zoom 0.5 a tile shows only its head, stretched over the whole tile. The benchmark's camera stays between 0.3 and 0.5, so that is what it measures. Styles switched off in the page from outside, 50 printing, compared with the unchanged board in the same launch, 95% range over 7 or 8 launches:
+
+| Switched off | Mean frame | p95 frame |
+|---|---:|---:|
+| The whole head | −6.7 ms (−9.3 to −5.2) | −10.1 ms (−12.8 to −9.5) |
+| The head's gradient, with the plain colour in its place | −3.1 ms (−3.5 to −2.8) | −4.5 ms (−6.0 to −3.8) |
+| What is in the head: label, dot, status, buttons | −2.4 ms (−2.6 to −1.9) | −2.7 ms (−3.6 to −2.2) |
+| Rounded corners of the head alone | −0.3 ms (−0.7 to 0.3) | −0.5 ms (−1.2 to 0.6) |
+| Rounded corners of the whole tile and all in it | −3.4 ms (−5.5 to −2.8) | −4.9 ms (−9.4 to −4.3) |
+| The pulse of the status dot | 0.1 ms (−0.3 to 0.6) | 0.3 ms (−1.0 to 0.8) |
+| Nothing (the unchanged board a second time) | −0.3 ms (−1.7 to 0.3) | −0.3 ms (−2.5 to 0.7) |
+
+- The gradient runs from `--panel` to the same `--panel`. The plain colour would have saved about 3 ms of an 11.8 ms frame at 50 terminals, in all 8 launches between 2.0 and 5.2. That is about as large as the difference between two launches, and a later comparison between launches, 12 rounds, did not show it: −4.1 ms (−6.4 to 0.8). Above zoom 0.5 the head is a strip and the gain was not measured. It is not built, for that reason and because it does not look exactly the same. In all 21 pictures compared (three themes, four zooms, focus mode) some pixels differ: the gradient is dithered by one level, edges differ by up to 12 levels (the same style taken twice differed by up to 13 in some cases), and at zoom 1 the text of some heads is smoothed in grey with the gradient and in colour with the plain colour. It takes an enlarged picture to see it.
+- The rows overlap and do not add up. Shadows, the dots of the board, blurred panels and the terminals' text did not pass the rule set for them one by one.
+- **The benchmark never shows a terminal.** With the head over the whole tile its body has a height of 0. Zoomed to 0.8 to 1.0 instead, about 6 terminals can be read: a frame takes 10.7 ms (10.6–11.7), the GPU process 10.3 and the main thread 10.2, of which xterm's drawing 1.0, style 1.3 and layout 1.0. In the slowest 5% those three take 3.5, 3.1 and 3.1 ms of 20.
+- **Zooming out resized the real consoles, and no longer does.** The body's height of 0 made xterm fit itself to 1 row and the console behind it to 5, and zooming in again made both large again: 21 rows, 5, then 22 in a test with 6 consoles. So the program in every visible console was told of a new window size each time the zoom passed 0.5 and 0.62. Now a terminal whose box has no height is not fitted, and it gets its size when it can be read again. Until then a console opened while zoomed out has xterm's own 24 rows, and one that main starts by itself, a team's, has 30. Once a console runs and its tile can be read, the tile tells main its size, and main passes it on only if the program has another.
+- **The text of a terminal too small to read is not laid out.** The terminals now keep 21 rows when the board is zoomed out, where 38 of the 50 had 1 before, and xterm rewrites every row on each scroll although none of them is on show. With 49 of 50 printing and the camera moving, the p95 frame was longer than d823f58's in both measurements, of 12 rounds each: by 14.5 ms (7.1 to 18.7) on 20.4, and by 8.8 ms (4.9 to 12.8) on 18.8. That the rewriting of the rows is the cause was not isolated. So the rows of such a terminal now have `content-visibility: hidden`, as tiles off screen have. With that, compared with d823f58 in the 12 rounds of the second, 95% range of the difference within a round: mean frame +0.7 ms (−0.6 to 1.1) on 12.4, p95 frame +1.0 ms (−0.3 to 2.8). No difference was shown, but a small cost cannot be ruled out: both were up in 8 of the 12 rounds. Style is back where it was and layout below it. Script takes 0.8 ms a frame more (0.6 to 0.9), because xterm still writes the rows. The rule is on the rows and not on the whole body of the tile, because a console whose body is skipped loses the keyboard, or does not get it back from a dialog or another window. The load of the machine was under 30% before each launch.
+- All 50 consoles use xterm's DOM renderer. There is no canvas in the page and no WebGL or canvas addon in the app, so Chromium's limit on live WebGL contexts does not matter here.
+- Consoles that are off screen, or too small to read, still parse everything: about 30 pieces of output a second each, as many as the ones on show. xterm's own drawing does stop for them, but each scroll also refreshes the selection, and that rewrites every row whether xterm is paused or not: 307 rows a second for a skipped tile with 21 rows, against 697 for one on show with 22.
+- Machine load before these launches: 13–29% (up to 60% before one of the launches with styles switched off). Same machine as above, window off screen, Roblox Studio open. Tracing slows the page, so none of the traced figures belongs beside the benchmark's table.
+
+### Measured, not changed: idle consoles cost next to nothing
+
+The plan was to blur the terminal of a console that is not focused and has been quiet for ten minutes, unless 50 idle consoles take less than 2% of one core. That was read on the window's process only, which stays below it while none is focused, so the plan was dropped. Main is at up to 3.3 and 5.5% in the table. Percent of one core over 20 or 30 s, lowest and highest:
+
+| 50 idle consoles | Launches | Window | GPU process | Main |
+|---|---:|---:|---:|---:|
+| All 50 on screen, none focused | 2 | 0.02–0.05 | 0.07–0.13 | 0.4–3.3 |
+| All 50 on screen, one focused | 2 | 0.01–0.4 | 0.07–0.15 | 0.4–0.6 |
+| Zoom 1, about 6 on screen, none focused | 6 | 0.02–1.0 | 0.07–0.13 | 0.5–5.5 |
+| Zoom 1, one focused | 3 | 6.3–7.9 | 2.1–2.4 | 0.5–0.7 |
+
+- With all 50 on screen the zoom is 0.12, so no terminal is on show. That is why there are figures at zoom 1 too.
+- A console that is not focused has no blinking cursor, so there was nothing for the plan to stop. The one that is focused costs 6 to 8%: its cursor blinks twice a second, but as a CSS animation, for which the page works out 165 frames a second. With that animation switched off from outside it was 0.2% (one launch).
+- A console focused while zoomed out, and then left, kept the page at 165 frames a second after zooming in, at 4.3 to 6.0%, for as long as it was watched, up to three minutes, in 4 of 4 launches. In the two launches where it was looked at, two finished opacity transitions were still in the page's list of animations. Why they stay was not looked into.
+- Machine load 11–29%.
+
+### Measured, not changed: the camera in the board's state
+
+A camera step writes the camera into the open project, so everything that selects the whole project renders again. The plan was to keep cameras apart from the project. The counts say it would win very little, so it was not done. At 50 terminals, 480 camera steps with zoom, three runs:
+
+| Rendered | Times | Why |
+|---|---:|---|
+| All components | 8,388 (8,388–8,575) | about 17 a step; none in 480 frames with the camera still |
+| `Board`, `InkLayer`, `Minimap`, `ZoomControl` | 480 each | they draw the camera: the world's transform, the ink's, the view box, the percentage |
+| The four icons in `ZoomControl` | 3,840 | two components each, 480 times; they render with the percentage beside them, though they do not change |
+| `WirePreview` | 480 | a child of `Board`; draws nothing unless the connector is armed |
+| `FocusBar` | 480 | selects the workspace; draws nothing outside focus mode |
+| Console tiles, all 50 together | 98 (98–109) | a tile renders when it goes off screen or comes back, not on each step |
+
+- About 4,800 of the 8,388 (57%) do not need the camera. 3,840 are the icons: small static SVGs, which moving the camera out of the project would not have stopped, because the percentage beside them still changes. The other 960 (11%) are `WirePreview` and `FocusBar`, which return nothing. Those are the most it could have stopped.
+- A separate probe with 50 idle shells timed `setCamera` until React's microtasks had finished: a median of 1.4–1.6 ms with zoom and 1.2 ms without, p95 at most 2.8 ms. It did not measure later animation-frame, observer and timer callbacks, terminal drawing, style, layout, paint or compositing. The p95 frame with 50 printing terminals was 22.6–25.6 ms in these runs, so about 1.5 ms of it is accounted for, and what takes the rest is not known from this.
+- The memory, knowledge, code, Markdown and documents panels do render on each step if the camera moves while one is open. In the same probe a step then took 1.0–1.4 ms, against 0.8–1.6 ms with the other panels and drawers. The panels had little in them: a large open file or a long memory list was not measured.
+- Against that, the camera would live in two places, and each save, restore, import and switch would have to put them together or lose the view.
+
+### On Windows a closed console gives its memory back
+
+node-pty 1.1.0 reads each console's output on a thread of its own and ends that thread only in its own `kill()`, which Fleetboard does not use: it ends a console's process tree with taskkill. So every console ever opened kept its thread until the app quit. Now the thread is ended about a second after the console has.
+
+One console opened and closed first, so that what loads once is not counted. Then 1 and 20 more one after another, half closed and half ending by themselves, then 10 at once, through the real `PtyManager` in Electron's Node outside the running app. The figures are 30 s after the last one closed, with a forced garbage collection, for each of those 31:
+
+| Kept by each closed console | Before | After |
+|---|---:|---:|
+| node-pty's threads | 1 | 0 |
+| Main's private memory | 30 MB | 0 |
+| Main's handles | 22 | 4 |
+| Named pipes | 3 | 2 |
+| `conhost.exe` processes, 1.4 MB private each | 1 | 1 |
+
+- Main's private memory went from 111 to 1,043 MB over the 31 before, and from 93 to 84 MB after. Before, it did not come back by itself. In plain Node each kept 42 MB.
+- While it is open a console costs main about 34 MB, before and after, besides its `conhost.exe` and the programs in it.
+- The `conhost.exe` and what belongs to it stay until the app quits. It would end if main closed the console's input pipe, but so would whatever the console had left running in its terminal (`start /b` in cmd), as a test with such a program showed. node-pty has let go of the console by then, so nothing says whether there is one.
+- The programs a console leaves behind run on as before, seen on Windows build 26300, the only one tried. What they print is now dropped; it used to fill a pipe that nobody read, which holds such a program up once the pipe is full.
+- node-pty has no public way to do this. Its `kill()` is not one for a console that has ended: it starts `process.execPath`, which is Fleetboard itself in the packaged app, and ends what has the console's old process number. So `releaseReader` in `pty.ts` reaches for the thread's own `dispose()`, and `test/unit/pty-release.test.ts` fails on Windows if an upgrade changes that.
+
+### On Windows consoles closed together are ended one after another
+
+node-pty 1.1.0 keeps its consoles in one list and takes each out on a thread of its own when it ends, without a lock. Two that end within some millionths of a second can crash main, which ends every agent on every board. So Fleetboard ends the consoles it closes one after another: each once the `taskkill` before it is done, or after half a second.
+
+Runs of the real `PtyManager` in plain Node, each in a process of its own, with consoles that only wait:
+
+| What happens | Crashed before | Crashed after | Last one ended, before | After |
+|---|---:|---:|---:|---:|
+| 6 closed together | 0 of 20 | 0 of 20 | 0.3 s | 1.5 s |
+| 10 closed together | 1 of 25 | 0 of 20 | 0.5 s, busy 1.0 s | 2.3 s, busy 5.3 s |
+| 30 closed together | 0 of 23 | 0 of 20 | 1.7 s, busy 2.7 s | 7.5 s, busy 15 s |
+| Quit with 10 | 0 of 13 | 0 of 10 | 2.2 s | 2.5 s |
+| 6 that end by themselves together | 10 of 66 | not run again: nothing changed for them | | |
+
+- The times are medians. Busy is a load above 60%, mostly 90% and more, from other programs. A tile is gone at once either way, but its agent works on until its turn comes. A panic stop meanwhile freezes it like the rest, and it ends all the same. The bar counts what was closed until it has ended, so it says "All paused" only when that is so.
+- Undo and a new start while the closed console still waits for its turn bring back the old one, which then ends. Starting it once more works.
+- One crash in 25 is too few to show by counting that it is gone. The distance between two ends is what shows it: down to 1 µs before, never under 187 ms after, in 950 pairs.
+- Still exposed: consoles that end by themselves at the same moment, and in theory one that ends while another starts or is resized (0 of 20 runs each). Only a lock in node-pty closes that. It is in the 1.2.0 betas.
+- A console that ends while it waits is left alone: node-pty knows of the end by its own handle, a second before it reports it, and from then on the process number can be another program's. What is left is the time `taskkill` takes to start and look the number up, 0.2 to 0.7 s: the console would have to end in that time and its number be given out again.
+- One that waits to be ended still counts as running, because it is. Quitting does not ask about it, and ends it. Replacing the board from a backup is refused until it has ended, the phone lists it, and the message after a window crash counts it.
+- One that `taskkill` could not end and that still runs two seconds later does not count as closed: the user is told, a quit asks about it, and a panic stop still pauses and counts it though its tile is gone. Closing it again tries again, but that takes a tile, which only the Undo after Delete or after closing a workspace brings back. Tried with programs that refuse to be ended: the `taskkill` at quit is refused as well, but once the app is gone Windows closes its consoles, and all three had ended within 8 s, two of them with a program that ignores the closing. One that refuses to be suspended too could not be paused, which the bar then says.
+- node-pty tells of an end only a second after the last output, so one that has ended would stay for as long as something it started (`start /b` in cmd) prints on. Two seconds after it was closed main stops reading it, and node-pty tells of the end a second or two later: the tile can be started again, and nothing counts the console any more. What it started runs on, as after any console that ends. The user is told that it cannot be paused or ended from here and that quitting ends it. Tried: after quitting, an ordinary program had ended within 1 s, one that ignores the closing within 5 s.
+
+### Board saves hold main for about half as long; they are still synchronous
+
+A save holds main, which also carries every console's output. Two things changed. A save no longer reads the previous one back, and the board file is written on one line. Whole `saveProject`, the two versions taking turns save by save, 300 saves of each, 400 ms apart, in Electron's Node outside the running app, median and p95:
+
+| Tiles | File before | File after | Before | After | Change |
+|---:|---:|---:|---:|---:|---:|
+| 200 | 1.2 MiB | 0.8 MiB | 20 ms (27) | 11 ms (14) | −45% (−47%) |
+| 500 | 4.0 MiB | 2.4 MiB | 53 ms (67) | 26 ms (35) | −49.7% (−48%) |
+| 1,000 | 9.2 MiB | 5.3 MiB | 126 ms (165) | 54 ms (65) | −57% (−60%) |
+
+- Only 1,000 tiles is down by half or more, which is where the bar was set beforehand. 200 and 500 tiles fall just short of it.
+- That was the second set of three rounds of 100, at 24–34% machine load. In the first, at 28–34%, one round's p95 at 1,000 tiles was 0.2 points short of half, and its single samples had not been kept to pool. So one more set was run, with the decision to judge it on its 300 pooled saves made before it started. The first set, by round, median and p95: 200 tiles −40 to −45% and −40 to −51%; 500 tiles −48 to −50% and −46 to −51%; 1,000 tiles −56 to −57% and −50 to −61%.
+- The boards are the made-up ones described below.
+- Every save first checks that no newer Fleetboard wrote the file (`schemaOf`). The answer is remembered by the file's size and time, but the save itself changed both, so each save read and parsed the whole of the one before: 100 of 100. A save now remembers the size, time and file number (inode) of the file it wrote, taken before the rename puts it in place. A newer version's file that lands at that moment or later differs in at least one of them, so it is read and refused; only a file system that gives no usable numbers and has coarse times could hide one of the very same size.
+- A board file that is there but cannot be read, held by a virus scanner or a sync client for example, is not written over either: it may be a newer one. Such a save used to go ahead. Now it is refused, the user is told, the board stays open with its changes, and the window tries again after five seconds, then at intervals that double up to a minute, until it works. An edit is still saved after the usual 350 ms, and it starts the waiting over. Closing the project, opening another and quitting wait a second, try once more, and then ask; changes made while main is writing are saved too before the board is let go of.
+- A board file that can be read but is not valid JSON, such as one a sync client has written only in part, is still written over by a save: nothing in it says which version wrote it.
+- A newer file that arrives between the check and the rename, a few tens of milliseconds on a big board, can still be replaced.
+- The board file under `~/.fleetboard/projects` and its regular snapshots are compact. Indented boards and snapshots open as before, and v0.2.1 opens compact ones and recovers from them. The backup made before a restore is compact too: indented, a very large board's could pass the 20 MiB limit and be left out of the list. Exports are still indented.
+- The disk pause remains: usually a few milliseconds, sometimes over 100.
+
+#### Measured, not changed: writing the board asynchronously
+
+The first plan was to write and flush the file asynchronously and to stop indenting it. Measured on the version before the change above, the disk is the small part, and the plan could not have halved the pause.
+
+The boards are made up, from the app's own types: 40% consoles, the rest mostly notes, long text, Kanban, checklists and plans, with groups, wires, pen strokes of 80–150 points, saved documents of 8–20 KB, memory, and the voice thread. `saveProject` itself, 100 saves of each, 400 ms apart, in Electron's Node with nothing else on the thread:
+
+| Tiles | Pen points | Documents | File | Whole save | Read back | Stringify | Encode, write, flush, rename |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 4,800 | 5 | 1.2 MiB | 21 ms (48) | 5 ms (8) | 6 ms (15) | 10 ms (16) |
+| 500 | 24,000 | 15 | 4.0 MiB | 48 ms (114) | 13 ms (39) | 16 ms (33) | 18 ms (46) |
+| 1,000 | 60,000 | 40 | 9.2 MiB | 109 ms (151) | 29 ms (37) | 42 ms (53) | 36 ms (67) |
+
+Medians, p95 in brackets. Saves 20 ms apart gave medians within 5 ms of these and lower p95s for the whole save (20, 56 and 129 ms).
+
+- Most of the last column is turning the text into UTF-8, which stays on main with asynchronous writes too. What they would take away is the disk alone, timed apart in six further rounds of 100 saves: at 1,000 tiles a median of 10–12 ms and a p95 of 14–37 ms, at 500 tiles 6–7 ms and 9–21 ms, at 200 tiles 4 ms and 4–10 ms. The flush (`fsync`) is about half of that median and most of the p95, and single flushes took up to 200 ms.
+
+Adding up the separately timed parts of each save, three rounds of 100 at 1,000 tiles, change against the save as it was:
+
+| Version | Median | p95 |
+|---|---:|---:|
+| Asynchronous write only | −9% | −7 to −14% |
+| The plan: asynchronous write and compact JSON | −43 to −46% | −42 to −49% |
+| No read back, still synchronous | −28 to −30% | −26 to −30% |
+| No read back and compact JSON, still synchronous | −57 to −59% | −58 to −62% |
+| All three | −63 to −65% | −63 to −66% |
+
+- These count the disk as costing main nothing once asynchronous, so the plan's figures are its best case. It had to halve the pause to be kept, and did not in any round.
+- Asynchronous writes would also need strict ordering, and a flush on every way out of the app, to be as safe as synchronous ones.
+- Dropping the read back does more, with no change to how the file is written, so that and compact JSON were built instead. On top of them, asynchronous writes would take away the 7–8 ms median that the disk still costs at 1,000 tiles.
+- A save comes 350 ms after the last change, not during steady typing or dragging. It also copies a snapshot at most every five minutes (2–4 ms, plus clearing old ones) and rewrites `app.json` only when the board's entry in it changes. Receiving the board from the window costs main an estimated 9–18 ms more at 1,000 tiles, which `saveMs` does not include.
+- Same machine as above, not idle (23–54% load in the six rounds). The state folder was on a WD Blue SN570, an NVMe SSD, with NTFS and Defender's real-time protection on. A hard disk or a synced folder was not measured.
 
 Offscreen tile contents skip rendering with `content-visibility: hidden` plus overscan. Nodes remain mounted, so PTYs, subscriptions, and buffers stay alive; returning to the tile shows the ongoing session. Focused nodes always render. Console frames also skip React rerenders for scale changes that do not cross the click-to-focus threshold. The default E2E suite skips the opt-in benchmark.
 
@@ -81,6 +359,6 @@ On Linux, with an Intel Core i5-5350U, the final steady-state benchmark measured
 | 20 | 51 ms | 197 ms | 235 ms | 13 MiB |
 | 50 | 95 ms | 918 ms | 224 ms | 25 MiB |
 
-Both cases met the regression ceilings. The long worst frame remains a performance limitation; these figures do not imply smooth 60 FPS. The benchmark uses a controlled shell-output workload and headless Chromium, not 50 live model sessions. Windows and real authenticated agent compatibility were not exercised in this pass. Legacy IPC result types and custom canvas accessibility remain incremental work, as described above.
+Both cases met the regression ceilings. The long worst frame remains a performance limitation; these figures do not imply smooth 60 FPS. The benchmark uses a controlled shell-output workload and headless Chromium, not 50 live model sessions. Windows and real authenticated agent compatibility were not exercised in that pass; the Windows figures are under Performance. Legacy IPC result types and custom canvas accessibility remain incremental work, as described above.
 
 Validation completed: strict and standard typechecking, lint (existing advisory React warnings remain), production build, 805 passing unit tests with 25 skips, and both benchmark cases. A full E2E run passed 113 tests and exposed the phone-script issue; the subsequent 33-test targeted run passed 30 and exposed the HEAD/diff-panel issues. After those fixes, all 11 checks in the affected live-work and smoke files passed. The other targeted phone, recovery, offscreen, board, session, web and approval checks passed. No Windows or authenticated real-agent tests were run.

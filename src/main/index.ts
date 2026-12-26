@@ -33,6 +33,7 @@ import * as stop from './stop'
 import { THEMES, themeById, type Theme } from '@shared/themes'
 import { toRendererPath } from './platform'
 import { catchStrayErrors, logError, logRepeated } from './errors'
+import { tellSeen } from './seen'
 import { appPermission, mediaTypesOf, webPermission } from './permissions'
 import * as journal from './journal'
 import { allowed, allowedPath, outsideMessage } from './roots'
@@ -82,15 +83,16 @@ async function askToQuitNatively() {
   if (askingNatively || !win || win.isDestroyed()) return
   askingNatively = true
   try {
-    const n = ptys.size
+    const n = ptys.open
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       buttons: ['Quit', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
       title: 'Quit Fleetboard?',
-      message: `Quit with ${n} console${n === 1 ? '' : 's'} running?`,
-      detail: 'Their processes stop. The window is not responding, so changes it had not saved yet may be lost.'
+      // the last one can have ended while the window was waited for
+      message: n ? `Quit with ${n} console${n === 1 ? '' : 's'} running?` : 'Quit Fleetboard?',
+      detail: `${n ? 'Their processes stop. ' : ''}The window is not responding, so changes it had not saved yet may be lost.`
     })
     if (response !== 0) return
     quitConfirmed = true
@@ -229,6 +231,7 @@ function createWindow() {
     pageDead = false
     win.webContents.reload()
   })
+  tellSeen(win, ctx.emit)
   win.on('closed', () => {
     closePopouts()
     win = null
@@ -236,12 +239,12 @@ function createWindow() {
   win.on('close', (e) => {
     if (quitConfirmed) return
     e.preventDefault()
-    if (ptys.size) {
+    if (ptys.open) {
       // The page asks the user (it knows about unsaved editors too). A page that is gone — crashed
       // past the retries, or hung — cannot, and the window used to be unclosable then: the "keeps
       // crashing" dialog said to restart, and nothing could. So it is asked here instead.
       if (pageDead || win?.webContents.isCrashed()) return void askToQuitNatively()
-      ctx.emit('app:confirmQuit', ptys.size)
+      ctx.emit('app:confirmQuit', ptys.open)
       clearTimeout(quitWatchdog)
       quitWatchdog = setTimeout(() => void askToQuitNatively(), QUIT_ACK_MS)
       return
@@ -300,10 +303,12 @@ function printOnly(page: string) {
 
 function registerCore() {
   // a console's folder comes from the board file, and what runs in it reads and writes there
-  ctx.ipc.handle('pty:spawn', (_e, req) => {
+  ctx.ipc.handle('pty:spawn', async (_e, req) => {
     const cwd = allowedPath(req.cwd, 'pty:spawn')
     if (!cwd) throw new Error(outsideMessage(req.cwd, true))
-    return ptys.spawn({ ...req, cwd })
+    const info = await ptys.spawn({ ...req, cwd })
+    if (!info && !ptys.disposing) fleet.startCancelled(req.id)
+    return info
   })
   ctx.ipc.on('app:background', (_e, color: string) => {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
@@ -419,6 +424,7 @@ if (app.isPackaged) {
   delete process.env.ELECTRON_RENDERER_URL
   delete process.env.FLEETBOARD_DEVTOOLS
   delete process.env.FB_E2E_HEADLESS
+  delete process.env.FB_BENCH
 }
 
 // A separate state folder (FLEETBOARD_HOME) is a separate Fleetboard: give it its own Electron profile

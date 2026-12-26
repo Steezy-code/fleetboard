@@ -11,9 +11,7 @@ export const dirs = {
   profiles: path.join(ROOT, 'profiles'),
   hooks: path.join(ROOT, 'hooks'),
   exports: path.join(ROOT, 'exports'),
-  assets: path.join(ROOT, 'assets'),
-  /** always empty: git calls that must not run a repository's hooks point core.hooksPath here */
-  noHooks: path.join(ROOT, 'no-hooks')
+  assets: path.join(ROOT, 'assets')
 }
 for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true })
 
@@ -48,19 +46,29 @@ function syncDir(dir: string) {
  * the recovery path in store.ts would then set it aside and fall back to a snapshot, so the user
  * loses up to five minutes of work for a write that had already "succeeded" — and a file in the
  * user's own project has no snapshot to fall back to at all.
+ *
+ * Returns the stat of the file it wrote, taken before the rename, so it cannot be that of a file
+ * someone else puts there afterwards. Undefined when it could not be had: the write still stands.
  */
-export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`) {
+export function writeDurable(file: string, text: string | Uint8Array, mode?: number, tmp = `${file}.${process.pid}.tmp`): fs.Stats | undefined {
+  let written: fs.Stats | undefined
   try {
     const fd = fs.openSync(tmp, 'w', mode ?? 0o666)
     try {
       fs.writeFileSync(fd, text)
       fs.fsyncSync(fd)
+      try {
+        written = fs.fstatSync(fd)
+      } catch {
+        /* the contents are on disk, which is what was asked for */
+      }
     } finally {
       fs.closeSync(fd)
     }
     if (mode !== undefined) fs.chmodSync(tmp, mode)
     renameRetrying(tmp, file)
     syncDir(path.dirname(file))
+    return written
   } catch (e) {
     // a failed write must not leave its temporary file behind: a full disk would otherwise litter one
     // per save, in the folder that is already out of room
@@ -74,8 +82,8 @@ export function writeDurable(file: string, text: string | Uint8Array, mode?: num
 }
 
 /** writeDurable for state we keep as JSON. `pretty: false` for files nobody reads by hand. */
-export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}) {
-  writeDurable(file, opts.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2), mode)
+export function writeJsonAtomic(file: string, value: unknown, mode?: number, opts: { pretty?: boolean } = {}): fs.Stats | undefined {
+  return writeDurable(file, opts.pretty === false ? JSON.stringify(value) : JSON.stringify(value, null, 2), mode)
 }
 
 /**

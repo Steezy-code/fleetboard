@@ -4,8 +4,11 @@
  * paused, and Resume thaws whatever was frozen.
  */
 export type Freeze = 'ok' | 'partial' | 'unconfirmed' | 'failed' | 'ended'
-/** A pause that is less than it looks. */
-export type Doubt = 'partial' | 'unconfirmed'
+/**
+ * A pause that is less than it looks. `pausing` is one whose freeze is still on its way: pressed again it
+ * is waited for, where the other two are tried again.
+ */
+export type Doubt = 'pausing' | 'partial' | 'unconfirmed'
 
 /** What a pause of several consoles came to. One that ended meanwhile is in none of these. */
 export interface PauseResult {

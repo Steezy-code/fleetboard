@@ -25,7 +25,8 @@ export async function probeVersion(bin: string, timeoutMs = 4000): Promise<strin
       }
       const timer = setTimeout(() => {
         // On Windows not one that has ended, and only left something that holds its output open: its number may
-        // be another's by now. Elsewhere it is the number of its group, which stays while any of that runs
+        // be another's by now. What it left runs on then, as before. Elsewhere it is the number of its group,
+        // which stays while any of that runs
         if (!IS_WIN || (child.exitCode === null && child.signalCode === null)) void endTree(child.pid)
         done(null)
       }, timeoutMs)

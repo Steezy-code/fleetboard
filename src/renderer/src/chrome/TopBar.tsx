@@ -7,6 +7,7 @@ import { invoke, on, IS_WIN } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { panicLabel, resumeAfterPanic, usePanic } from '../engine/panic'
 import { UsagePill } from './UsagePill'
+import { HealthChip } from './HealthChip'
 import { closeWorkspaceAsking } from './closeWorkspace'
 import { popOut } from '../engine/popouts'
 
@@ -37,6 +38,8 @@ export function TopBar() {
       <button className="btn ghost sm no-drag" onClick={() => app.closeProject()}>
         <ArrowLeft size={14} /> Back to home
       </button>
+      {/* hangs under that button, outside the row: a full bar has no room to give, and nothing in it may move */}
+      <HealthChip />
       <div className="no-drag" style={{ position: 'relative' }}>
         <button className="btn ghost sm" onClick={() => setProjMenu(!projMenu)}>
           <Folder size={13} /> {projectName} <ChevronDown size={12} />

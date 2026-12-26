@@ -210,7 +210,8 @@ export function absolutePath(p: unknown): string | null {
  * CLI's config dir, its tokens included), the hook script every Claude console runs, the teams'
  * MCP tokens, their Gemini homes and other members' CLI homes, the phone link's secret, the Night log
  * and its receipts, and app.json, which holds the grants themselves. Allowing all of ~/.fleetboard put each of these in reach of a path out of a board
- * file, and a write to app.json was a way round mainOwnedGlobal after the next restart.
+ * file, and a write to app.json was a way round mainOwnedGlobal after the next restart. ('no-hooks' is an earlier
+ * version's, which runs what is in it.)
  */
 const PRIVATE = ['profiles', 'hooks', 'fleet', 'gemini-homes', 'agent-profiles', 'journal', 'projects', 'history', 'no-hooks', 'remote.json', 'app.json', 'consoles-running.json', 'usage-cache.json']
 

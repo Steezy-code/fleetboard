@@ -41,15 +41,17 @@ test('a GitHub slug out of every remote shape people really have', () => {
   }
 })
 
-test('git status --porcelain -z: counts, and a rename does not become two files', () => {
+test('git status --porcelain=v2 -z: counts, and a rename does not become two files', () => {
   // -z separates records with NUL, and for R/C the original path follows as its own record
-  const out = [' M src/a.ts', '?? new.txt', 'R  dst.ts', 'src.ts', 'A  added.ts', 'MM both.ts', '!! ignored.ts', ''].join('\0')
+  const m = 'N... 100644 100644 100644'
+  const out = [`1 .M ${m} aa bb src/a b.ts`, '? new file.txt', `2 R. ${m} aa bb R100 dst.ts`, '1 src.ts', `1 A. ${m} aa bb added.ts`, `1 MM ${m} aa bb both.ts`, `1 .M N... 100644 100755 100644 aa bb mode.ts`, `u UU ${m} 100644 aa bb cc conflict.ts`, '! ignored.ts', ''].join('\0')
   const r = parseStatus(out)
-  assert.deepEqual(r.files.map((f) => f.path), ['src/a.ts', 'new.txt', 'dst.ts', 'added.ts', 'both.ts'])
-  assert.equal(r.untracked, 1, 'only ?? is untracked')
-  assert.equal(r.tracked, 4, 'and !! is ignored entirely')
-  assert.deepEqual(r.files.map((f) => f.code), ['M', '??', 'R', 'A', 'MM'])
-  assert.deepEqual(parseStatus(''), { files: [], tracked: 0, untracked: 0 })
+  assert.deepEqual(r.files.map((f) => f.path), ['src/a b.ts', 'new file.txt', 'dst.ts', 'added.ts', 'both.ts', 'mode.ts', 'conflict.ts'])
+  assert.equal(r.untracked, 1, 'only ? is untracked')
+  assert.equal(r.tracked, 6, 'and ! is ignored entirely')
+  assert.deepEqual(r.files.map((f) => f.code), ['M', '??', 'R', 'A', 'MM', 'M', 'UU'])
+  assert.deepEqual([...r.content], [['src/a b.ts', 'bb']], 'only the content changed, and only in the work tree')
+  assert.deepEqual(parseStatus(''), { files: [], tracked: 0, untracked: 0, content: new Map() })
 })
 
 test('the next plan item: an unchecked box wins, else the first item under a Next heading', () => {
@@ -156,6 +158,10 @@ test('ranking: a repo it could not read says so rather than looking clean', () =
   const fetchFailed = repo({ fetchError: 'host unreachable' })
   score(fetchFailed)
   assert.match(fetchFailed.attention.join(' '), /Fetch failed: host unreachable/)
+
+  const unchecked = repo({ unchecked: 2 })
+  score(unchecked)
+  assert.deepEqual(unchecked.attention, ['2 Git LFS files not checked for changes: too much to read in a sweep'])
 })
 
 test('the folders it looks in come from settings, and a configured ~ is expanded when it scans', () => {

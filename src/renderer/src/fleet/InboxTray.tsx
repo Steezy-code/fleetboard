@@ -234,6 +234,9 @@ const tokens = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 10}M` : n >= 
 /** enough to see the shape of it; the rest is a count, and the diff is a click away */
 const MAX_FLAGS = 4
 
+/** A name an agent chose: a character in it that cannot be seen, or that turns the text around it, is written out, as \u{202e}. */
+const shownName = (p: string) => p.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`)
+
 function Review({ review, spend }: { review: MergeReview | null; spend: Record<string, Spent | null> }) {
   if (!review) return null
   const { claims, flags } = review
@@ -269,7 +272,7 @@ function Review({ review, spend }: { review: MergeReview | null; spend: Record<s
       {shown.map((f) => (
         <div key={f.path} className={`it-claim ${f.excluded ? 'danger' : f.outside ? 'warn' : 'risk'}`}>
           {f.excluded ? <Ban size={12} /> : f.outside ? <ArrowUpRight size={12} /> : <ShieldAlert size={12} />}
-          <span className="it-claim-what mono">{f.path}</span>
+          <span className="it-claim-what mono">{shownName(f.path)}</span>
           {/* the exclusion first: the user ruled this file out themselves, and that is why Merge is not on offer */}
           <span className="it-claim-ev it-claim-why">{[f.excluded ? `you ruled out ${f.excluded}` : '', f.outside ? `outside ${claims.length === 1 ? 'its' : 'the team’s'} scope` : '', f.why].filter(Boolean).join(' · ')}</span>
         </div>
@@ -303,7 +306,7 @@ function TeamRules({ lead, rules }: { lead: string; rules: string[] }) {
   )
 }
 
-function Body({ item }: { item: InboxItem }) {
+export function Body({ item }: { item: InboxItem }) {
   switch (item.kind) {
     case 'charter':
       return <CharterCard charter={item.charter} />
@@ -376,7 +379,7 @@ function Body({ item }: { item: InboxItem }) {
             <div className="it-ctx it-files">
               {shown.map((f) => (
                 <div key={f.path}>
-                  <span className="it-path">{f.path}</span>
+                  <span className="it-path">{shownName(f.path)}</span>
                   <span className="add">+{f.add}</span>
                   <span className="del">−{f.del}</span>
                 </div>

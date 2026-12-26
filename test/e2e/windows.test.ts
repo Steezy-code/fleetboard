@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { App, makeRepo, makeSandbox } from './harness'
+import { App, makeRepo, makeSandbox, pathWithoutAgents } from './harness'
 
 const WIN = process.platform === 'win32'
 const opts = { skip: WIN ? false : 'Windows only' }
@@ -39,6 +39,59 @@ test('a shell console is PowerShell and runs commands', opts, async () => {
   const id = await spawn(a, 'shell', 'Write-Output ("WIN" + "_OK_" + (40 + 2))')
   const t = await a.waitFor(async () => ((await tail(a, id)).includes('WIN_OK_42') ? await tail(a, id) : null), { timeout: 30_000, label: 'PowerShell output' })
   assert.match(t, /WIN_OK_42/)
+})
+
+test('of the agents on this machine the app finds none, only its sandbox\'s', opts, async () => {
+  const sb = makeSandbox()
+  // as if installed here: a folder on the PATH the tests are run with
+  const installed = path.join(sb.dir, 'installed')
+  fs.mkdirSync(installed)
+  fs.writeFileSync(path.join(installed, 'aider.cmd'), '@echo 1.0.0\r\n')
+  const was = process.env.PATH
+  process.env.PATH = `${installed};${was}`
+  const a = await App.launch({ sandbox: sb }).finally(() => (process.env.PATH = was))
+  try {
+    const found = ((await a.invoke('agents:detect', true)) as any[]).filter((x) => x.path)
+    assert.deepEqual(found.map((x) => x.id).toSorted(), ['claude', 'shell'])
+    assert.equal(path.dirname(found.find((x) => x.id === 'claude').path), sb.bin)
+  } finally {
+    await a.close()
+  }
+})
+
+test('a folder the tests need is not left out unseen because an agent is in it, and no agent stays unseen', opts, (t) => {
+  const { dir } = makeSandbox()
+  const folder = (name: string, ...files: string[]) => {
+    fs.mkdirSync(path.join(dir, name))
+    for (const f of files) fs.writeFileSync(path.join(dir, name, f), '')
+    return path.join(dir, name)
+  }
+  const both = folder('both', 'git.exe', 'Codex.CMD')
+  const git = folder('git', 'git.exe')
+  const npm = folder('npm', 'claude', 'freebuff.ps1')
+  assert.throws(() => pathWithoutAgents(both), (e: Error) => e.message.includes(`git.exe is only in ${both},`) && e.message.includes('codex.cmd'))
+  assert.equal(pathWithoutAgents([`"${both}"`, git, npm].join(';')), git)
+  assert.equal(pathWithoutAgents([both, git, npm].join(';'), 'claude'), [git, npm].join(';'), 'the real claude, where a run asks for it')
+
+  const mine = folder('mine', 'node.exe', 'codex.cmd')
+  const other = folder('other', 'node.exe')
+  const node = process.execPath
+  process.execPath = path.join(mine, 'node.exe')
+  try {
+    assert.throws(() => pathWithoutAgents([mine, other].join(';')), (e: Error) => e.message.includes(`only in ${mine},`), 'another node does not take over')
+    assert.equal(pathWithoutAgents([other, mine].join(';')), other, 'one that was first already is as it was')
+  } finally {
+    process.execPath = node
+  }
+
+  // Windows still opens a file by its name in a folder it does not list
+  const list = fs.readdirSync
+  t.mock.method(fs, 'readdirSync', ((dir: string, o: any) => {
+    if (dir === both) throw new Error('EPERM')
+    return list(dir, o)
+  }) as typeof fs.readdirSync)
+  assert.throws(() => pathWithoutAgents([git, both].join(';')), (e: Error) => e.message.includes('codex') && e.message.includes(both))
+  assert.equal(pathWithoutAgents([git, both].join(';'), 'codex'), [git, both].join(';'))
 })
 
 test('an agent installed the npm way (claude.cmd) starts in a console', opts, async () => {

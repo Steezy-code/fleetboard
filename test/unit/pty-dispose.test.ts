@@ -58,8 +58,8 @@ test('dispose ends consoles that ignore SIGHUP, and their children, before it re
   t.after(() => ptys.dispose())
   const pidFile = path.join(dir, 'child.pid')
   // a console whose program ignores SIGHUP and has a child that does too
-  const info = await ptys.spawn({ id: 'stubborn', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: `trap '' HUP; sleep 600 & echo $! > ${pidFile}; wait` })
-  const polite = await ptys.spawn({ id: 'polite', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: 'sleep 600' })
+  const info = (await ptys.spawn({ id: 'stubborn', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: `trap '' HUP; sleep 600 & echo $! > ${pidFile}; wait` }))!
+  const polite = (await ptys.spawn({ id: 'polite', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: 'sleep 600' }))!
   const child = await childFrom(pidFile)
   assert.ok(alive(info.pid) && alive(child) && alive(polite.pid))
 
@@ -82,7 +82,7 @@ test("quitting ends what an agent CLI started even when the CLI itself took the 
   const { pidFile, settings } = agentWithStubbornChild('agent1')
   const ptys = new PtyManager(() => null, () => settings)
   t.after(() => ptys.dispose())
-  const info = await ptys.spawn({ id: 'a', agentId: 'agent1', cwd: dir, cols: 80, rows: 24 })
+  const info = (await ptys.spawn({ id: 'a', agentId: 'agent1', cwd: dir, cols: 80, rows: 24 }))!
   const child = await childFrom(pidFile)
   await ptys.dispose()
   assert.ok(await until(() => !alive(info.pid), 1000), 'the CLI ended')
@@ -93,8 +93,8 @@ test('closing one agent console ends its CLI and what it started, even what igno
   const { pidFile, settings } = agentWithStubbornChild('agent2')
   const ptys = new PtyManager(() => null, () => settings)
   t.after(() => ptys.dispose())
-  const info = await ptys.spawn({ id: 'one', agentId: 'agent2', cwd: dir, cols: 80, rows: 24 })
-  const other = await ptys.spawn({ id: 'other', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: 'sleep 600' })
+  const info = (await ptys.spawn({ id: 'one', agentId: 'agent2', cwd: dir, cols: 80, rows: 24 }))!
+  const other = (await ptys.spawn({ id: 'other', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: 'sleep 600' }))!
   const child = await childFrom(pidFile)
   ptys.kill('one')
   assert.ok(await until(() => !alive(info.pid), 1000), 'the CLI ended')
@@ -106,7 +106,7 @@ test('a shell console is a terminal: what the user started with nohup outlives c
   const ptys = new PtyManager(() => null, () => DEFAULT_SETTINGS)
   t.after(() => ptys.dispose())
   const pidFile = path.join(dir, 'nohup.pid')
-  const info = await ptys.spawn({ id: 'sh', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: `nohup sleep 600 >/dev/null 2>&1 & echo $! > ${pidFile}; wait` })
+  const info = (await ptys.spawn({ id: 'sh', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: `nohup sleep 600 >/dev/null 2>&1 & echo $! > ${pidFile}; wait` }))!
   const child = await childFrom(pidFile)
   t.after(() => {
     try {
@@ -129,10 +129,10 @@ test('two starts of one console in flight together start one process, not two', 
   t.after(() => ptys.dispose())
   const req = { id: 'twice', agentId: 'shell', cwd: dir, cols: 80, rows: 24, command: 'sleep 600' }
   const [a, b] = await Promise.all([ptys.spawn(req), ptys.spawn(req)])
-  assert.equal(a.pid, b.pid, 'the second start is handed the first')
+  assert.equal(a!.pid, b!.pid, 'the second start is handed the first')
   assert.equal(ptys.list().length, 1)
-  const again = await ptys.spawn(req)
-  assert.equal(again.pid, a.pid, 'and a running one is handed back as before')
+  const again = (await ptys.spawn(req))!
+  assert.equal(again.pid, a!.pid, 'and a running one is handed back as before')
   await ptys.dispose()
-  assert.ok(await until(() => !alive(a.pid), 2000))
+  assert.ok(await until(() => !alive(a!.pid), 2000))
 })

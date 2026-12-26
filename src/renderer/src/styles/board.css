@@ -529,6 +529,18 @@
   border-color: color-mix(in srgb, var(--warn) 50%, transparent);
   color: var(--warn-text);
 }
+/* Between the top bar's buttons, which end at 37px, and all that opens under the bar (drawers, guide,
+   toasts, a focused tile), which starts at 58px. Out of the row, so nothing moves when it comes or goes. */
+.slow-chip {
+  position: absolute;
+  left: 14px;
+  top: 39px;
+  background: var(--panel);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+  text-transform: none;
+}
 .dot.live {
   background: var(--ok);
   box-shadow: 0 0 8px var(--ok);

@@ -5,7 +5,7 @@ import { useApp } from '../state/store'
 import { agentColor } from '../engine/consoles'
 import { commandFrom, useCommandLog } from '../engine/orchestrator'
 import { MentionInput } from './MentionInput'
-import { STATUS_TEXT, goToItem, plural, statusOf, useFleet, useStatuses, type FleetConsole, type FleetTeam } from './fleet'
+import { goToItem, plural, statusOf, statusText, useFleet, useStatuses, type FleetConsole, type FleetTeam } from './fleet'
 
 export function AgentAvatar({ agentId, size = 26 }: { agentId: string; size?: number }) {
   const a = agentById(agentId, useApp.getState().settings.customAgents)
@@ -18,6 +18,7 @@ export function AgentAvatar({ agentId, size = 26 }: { agentId: string; size?: nu
 
 function AgentRow({ c, multiWs }: { c: FleetConsole; multiWs: boolean }) {
   const status = useApp((s) => statusOf(s.statuses, s.live, c.id))
+  const doubt = useApp((s) => s.doubts[c.id])
   const a = agentById(c.agentId, useApp.getState().settings.customAgents)
   return (
     <button className={`orch-row st-${status}`} onClick={() => goToItem(c.id, c.workspaceId)} title="Go to the console">
@@ -30,7 +31,7 @@ function AgentRow({ c, multiWs }: { c: FleetConsole; multiWs: boolean }) {
       </span>
       <span className="status-pill">
         <span className="status-dot" />
-        {STATUS_TEXT[status]}
+        {statusText(status, doubt)}
       </span>
     </button>
   )

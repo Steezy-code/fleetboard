@@ -2,7 +2,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import type { PtySpawnRequest } from '@shared/types'
+import type { PtySpawnRequest, PushPreview } from '@shared/types'
 import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
 import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
@@ -16,7 +16,7 @@ import { dirs, readJson, writeJsonAtomic } from './paths'
 import { logError } from './errors'
 import { allowedPath, outsideMessage } from './roots'
 import { loginEnv } from './env'
-import { NO_HOOKS, ghEnv, run, git as runGit } from './run'
+import { endUpload, ghEnv, run, git as runGit, strayFolder, uploadLfs, workTree } from './run'
 import { append as journal, answered } from './journal'
 import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
@@ -171,11 +171,12 @@ function findMember(s: FleetState, ref: string): FleetMember | undefined {
  * with it now: this module parses --numstat and --stat output, which LC_ALL=C exists to keep stable,
  * and it used to set GIT_TERMINAL_PROMPT alone.
  */
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+async function git(cwd: string, args: string[]): Promise<{ ok: boolean; code: number; out: string; err: string }> {
   // the team's commits, merges, worktree adds and removals are the app's, made on files agents wrote:
-  // no repository hook runs on them, the user's own checkout included (see run.ts NO_HOOKS)
-  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024, gitOpts: NO_HOOKS })
-  return { ok: r.code === 0, out: r.stdout.trim(), err: r.stderr.trim() }
+  // no repository hook runs on them, the user's own checkout included (run.ts git)
+  const r = await runGit(cwd, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+  // with -z it is names, and one can begin with a space
+  return { ok: r.code === 0, code: r.code, out: args.includes('-z') ? r.stdout : r.stdout.trim(), err: r.stderr.trim() }
 }
 
 export const slugify = (t: string) =>
@@ -220,8 +221,19 @@ const addAll = async (cwd: string) => git(cwd, ['add', '-A', '--', '.', ...(awai
 export async function createWorktree(repoCwd: string, projectPath: string, projectId: string, dirName: string, branch: string) {
   const dir = path.join(treesDir, assertProjectId(projectId), dirName)
   fs.mkdirSync(path.dirname(dir), { recursive: true })
-  const r = await git(repoCwd, ['worktree', 'add', '-b', branch, dir, 'HEAD'])
+  // the files in a second step, which git otherwise takes in a process of its own: that one reads the config as it is for
+  // the new folder and branch (includeIf), and a hook named only there was not among those switched off for this call.
+  // Where they go is said to git, as in every call (run.ts workTree): an agent that watches can write a config in between.
+  // ponytail: an app that ends between the two leaves a folder without its files, and the branch. sweepSolo keeps it, as
+  // to git every file in it is deleted, and that could be work. The user can remove it with `git worktree remove --force`
+  const r = await git(repoCwd, ['worktree', 'add', '--no-checkout', '-b', branch, dir, 'HEAD'])
   if (!r.ok) throw new Error(`git worktree add failed: ${r.err}`)
+  const files = await git(dir, ['reset', '--hard'])
+  if (!files.ok) {
+    // as git does when it cannot write them
+    const rm = await git(repoCwd, ['worktree', 'remove', '--force', dir])
+    throw new Error(`git worktree add failed: ${files.err}${rm.ok ? '' : `. Its folder could not be removed (${rm.err.slice(0, 160)}), so it is left at ${dir}.`}`)
+  }
   linkHeavyDirs(projectPath, dir)
   return dir
 }
@@ -553,8 +565,12 @@ function deliverTick() {
 
 // ---------------------------------------------------------------- consoles
 
-/** Ask the board to add a node for a new team console, then start its process. */
-async function startConsole(s: FleetState, m: FleetMember) {
+/**
+ * Ask the board to add a node for a new team console, then start its process. Closed (by the user, on its
+ * tile) or dismissed before it had one, or the app quit: someone asked for that, so there is nothing to
+ * report, and nobody to brief.
+ */
+async function startConsole(s: FleetState, m: FleetMember): Promise<'started' | 'closed' | 'dismissed'> {
   // asked for just before a panic stop froze its Lead: the stop did not see it, so it must not start now
   if (m.leadId && stopState(s.projectId).paused.includes(m.leadId)) throw new Error('the board was paused before it had started. Its Lead can start it again after Resume.')
   // before the board can mount the node and start it: this is a first start, not a restart
@@ -569,7 +585,24 @@ async function startConsole(s: FleetState, m: FleetMember) {
     m.name = named.name
     changed(s)
   }
-  await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
+  const closed = () => m.status === 'closed'
+  if (closed()) return 'dismissed'
+  if (await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })) return 'started'
+  // not at a quit: it is still in its team at the next launch
+  if (closed() || ctx.ptys.disposing) return 'dismissed'
+  // its tile was closed: it never ran, so no exit follows to say it is gone, and it would keep its place
+  await dismissUnstarted(s, m)
+  return 'closed'
+}
+
+/**
+ * Dismiss a member that never ran. Its branch goes too when it holds nothing but what it was made from: left
+ * behind, it would stop the next start under that name. `branch -d` cannot tell, since it asks about the user's
+ * checkout, which a Lead that has merged is ahead of.
+ */
+async function dismissUnstarted(s: FleetState, m: FleetMember) {
+  const from = m.leadId ? s.members[m.leadId]?.branch : m.base
+  await dismiss(s, m, (await containedIn(s.projectPath, m.branch, from)) ? 'force' : 'keep')
 }
 
 /** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
@@ -657,10 +690,10 @@ export async function startLead(opts: StartLeadRequest): Promise<FleetMember> {
   delete s.check
   changed(s)
   try {
-    await startConsole(s, m)
+    if ((await startConsole(s, m)) !== 'started') return m
   } catch (e) {
     // no Lead without a console: its worktree goes, and the user is told why (the renderer shows the error)
-    await dismiss(s, m, 'merged')
+    await dismissUnstarted(s, m)
     changed(s)
     throw e
   }
@@ -691,26 +724,114 @@ async function commitOf(cwd: string, branch: string): Promise<string | null> {
  *
  * `-z`: git quotes a non-ASCII name otherwise, and a quoted name matches no exclusion.
  * `--no-renames`: a move touches the file it left.
+ * `--ignore-submodules=none`: .gitmodules is a file as any other, and `ignore = all` in it leaves a submodule out.
+ *
+ * With `undo`, those that taking the merge `commit` back would change.
  */
-export async function wouldTouch(cwd: string, commit: string): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
-  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', `HEAD...${commit}`])
+export async function wouldTouch(cwd: string, commit: string, undo = false): Promise<{ ok: true; files: string[] } | { ok: false; error: string }> {
+  const d = await git(cwd, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', undo ? `${commit}~1..${commit}` : `HEAD...${commit}`])
   if (!d.ok) return { ok: false, error: (d.err || d.out).slice(0, 300) }
   return { ok: true, files: d.out.split('\0').filter(Boolean) }
+}
+
+const SHOWN = 400_000
+/** The changes the user is shown before they merge or push them. */
+export async function shownDiff(cwd: string, range: string): Promise<string> {
+  const d = await git(cwd, ['-c', 'core.quotepath=off', 'diff', '--no-color', '--ignore-submodules=none', '--stat', '-p', range])
+  if (!d.ok && !d.out) return `The changes could not be read: ${d.err}`
+  // one too large to read whole fails as well, and what came of it is shown. The backslash is how git marks its own remarks
+  // in a diff, which are no line of a file
+  return d.ok && d.out.length <= SHOWN ? d.out : `${d.out.slice(0, SHOWN)}\n\\ The changes go on after this. The rest is not shown here.`
+}
+
+/** An address without its user name and password. Those are before the first slash: an @ after it is a part of the path, and cut there it would read as another server. */
+export const bareAddress = (url: string) => url.replace(/([a-z][\w+.-]*:\/\/)[^/\\?#]*@/gi, '$1').replace(/^[^/\\:]*@(?=[^/\\]*:)/, '')
+
+/**
+ * What a push of `head` does that its diff does not say: where it goes, and how many commits go up with it that are not in
+ * the diff, as `from`, which that is measured against, has them too.
+ *
+ * ponytail: what origin has is what git last saw there. One that was pushed from elsewhere since is counted, and a ref that
+ * an agent wrote under refs/remotes/origin hides some. To know, the server would have to be asked each time.
+ */
+export async function beforePush(cwd: string, from: string, head: string): Promise<PushPreview> {
+  const [urls, bases] = await Promise.all([git(cwd, ['remote', 'get-url', '--push', '--all', 'origin']), git(cwd, ['merge-base', '--all', from, head])])
+  if (!urls.ok) return { to: [], own: 0 }
+  const own = bases.ok ? await git(cwd, ['rev-list', '--count', ...bases.out.split('\n'), '--not', '--remotes=origin']) : bases
+  // merge-base ends with 1 where the two have nothing in common, and with more where it could not tell
+  if (!own.ok && bases.code !== 1) throw new Error(`What would be pushed could not be read: ${own.err.slice(0, 300)}`)
+  return { to: urls.out.split('\n').map(bareAddress), own: Number(own.out) }
+}
+
+/** The branch the user's checkout is on. With `shown`, only if it is still the one they were shown. */
+export async function intoBranch(projectPath: string, shown?: string): Promise<string> {
+  const into = (await git(projectPath, ['symbolic-ref', '-q', '--short', 'HEAD'])).out
+  if (!into) throw new Error('Your checkout is not on a branch (detached HEAD). Check out the branch this is for first.')
+  if (shown !== undefined && into !== shown) throw new Error(`Your checkout is on ${into} now, not ${shown}. Look again, then retry.`)
+  return into
+}
+
+/** The address of the pull request a branch already has, from what `gh pr create` says when it refuses to open a second. */
+export const existingPr = (err: string) => (/already exists/i.test(err) ? /https?:\/\/\S+/.exec(err)?.[0] : undefined)
+
+/** Push `head` to origin as `branch` and open a draft pull request into `into`. One the branch already has gets the new commits. */
+export async function openDraft(cwd: string, head: string, branch: string, into: string, title: string, body: string): Promise<{ url: string } | { error: string }> {
+  const push = await git(cwd, ['push', 'origin', `${head}:refs/heads/${branch}`])
+  if (!push.ok) return { error: `Push failed: ${push.err.slice(0, 400)}` }
+  const r = await run('gh', ['pr', 'create', '--draft', '--base', into, '--head', branch, '--title', title, '--body', body], { cwd, env: await ghEnv(), timeout: 60_000 })
+  const had = r.code !== 0 && existingPr(r.stderr)
+  if (had) return { url: had }
+  if (r.code !== 0) return { error: `The branch was pushed, but the pull request was not opened: ${r.stderr.trim().slice(0, 400)}` }
+  const out = r.stdout.trim()
+  return { url: out.split('\n').find((l) => l.startsWith('http')) ?? out }
 }
 
 /**
  * Files the merge would bring in that the user already has here, untracked and ignored: a real .env
  * where the team's branch adds a template. git treats ignored files as expendable and overwrites them
  * on a merge without a word, which is the one way a merge could touch the user's own work; so they
- * are found first and the merge is refused.
+ * are found first and the merge is refused. Throws, for the user to read, where git cannot say.
  */
 export async function ignoredInTheWay(cwd: string, incoming: string[]): Promise<string[]> {
-  const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).out
-  const present = top ? incoming.filter((f) => fs.existsSync(path.join(top, f))) : []
+  const unknown = (why: string) => new Error(`Not merged: whether that would overwrite files git ignores here could not be checked (${why.trim().split('\n')[0]}).`)
+  const { ok, out: top, err } = await git(cwd, ['rev-parse', '--show-toplevel'])
+  if (!ok) throw unknown(err)
+  const present = incoming.filter((f) => fs.existsSync(path.join(top, f)))
   if (!present.length) return []
-  // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are
-  const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000, gitOpts: NO_HOOKS })
-  return r.code === 0 ? r.stdout.split('\0').filter(Boolean) : []
+  // check-ignore answers only for paths that are ignored and not tracked; exit 1 means none are.
+  // ponytail: for that it compares each path with the whole index, so some 10,000 of them in an index of 200,000 may take
+  // longer than this, and the merge is refused. Should that turn up: ask only about the untracked ones (ls-files)
+  const r = await runGit(top, ['check-ignore', '-z', '--stdin'], { input: present.join('\0') + '\0', timeout: 30_000 })
+  if (r.code !== 0 && r.code !== 1) throw unknown(r.stderr)
+  return r.stdout.split('\0').filter(Boolean)
+}
+
+/**
+ * Why git must not write these files, or '': a folder on the way to one of them is a link. On Windows git goes through a
+ * junction as if it were a folder, so what an agent's branch has under it was written over, or deleted, wherever it leads.
+ * A folder above the repository may be a link.
+ *
+ * One that HEAD has as a file is let through: git takes out a link that it tracks before it makes the folder. The app's
+ * own link in a worktree (LINKED_DIRS) stops only a branch that has files under it, which would get into the user's own
+ * node_modules. Where the repository has some there already, no link is made.
+ *
+ * ponytail: looked at once, so a link that is made between this and the merge gets past, as does one in a new worktree
+ * before its files are there. To close that, git itself would have to refuse a junction. And only the way to what comes in is
+ * looked at, by lstat: docs/HARDENING.md has what git writes behind a junction besides. To look at every file that git has
+ * would close it, but refuse each merge where the user keeps a tracked folder elsewhere, with a junction in its place.
+ */
+export async function linkInTheWay(cwd: string, incoming: string[]): Promise<string> {
+  const top = workTree(cwd)
+  const seen = new Set<string>()
+  for (const file of incoming)
+    for (let end = file.indexOf('/'); end > 0; end = file.indexOf('/', end + 1)) {
+      const dir = file.slice(0, end)
+      if (seen.has(dir)) continue
+      seen.add(dir)
+      if (!fs.lstatSync(path.join(top, dir), { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      if ((await git(top, ['cat-file', '-t', `HEAD:${dir}`])).out !== 'blob') return `${dir} is a link to another folder, and git would change ${file} there. Move the link aside, then try again.`
+    }
+  return ''
 }
 
 /** The files among `touched` an exclusion covers, each named with the rule it hit. */
@@ -1000,15 +1121,27 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         ref.owner = id
         stampTask(ref, 'doing', Date.now())
       }
+      // it never ran, so nobody has begun its task: that is anyone's to take up, unless it has been given on meanwhile
+      const free = () => {
+        if (ref?.owner !== id) return
+        ref.status = 'todo'
+        delete ref.owner
+        delete ref.startedAt
+      }
       const unlinked = !reviewer && !ref && s.tasks.some((t) => !t.owner && t.status === 'todo')
       changed(s)
       try {
-        await startConsole(s, w)
+        const start = await startConsole(s, w)
+        if (start !== 'started') {
+          if (w.status === 'closed') free()
+          changed(s)
+          return fail(start === 'closed' ? `The user closed ${w.name} before it had started. Ask before you start it again.` : `${w.name} was closed before it had started.`)
+        }
       } catch (e: any) {
         // its CLI could not start (not installed, a bad path): a member left "working" with no console
         // held a worker slot and its worktree for good, and nothing would ever report for it
-        if (ref) delete ref.owner
-        await dismiss(s, w, 'merged')
+        free()
+        await dismissUnstarted(s, w)
         changed(s)
         const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`
         trouble(s, why)
@@ -1091,17 +1224,18 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
     case 'fleet_merge': {
       const w = findMember(s, a.worker)
       if (!w?.branch) return fail('That worker has no branch to merge.')
+      const stray = await strayFolder(m.cwd)
+      if (stray) return fail(`Not merged: ${stray}`)
       // the commit that is checked is the commit that is merged, whatever the worker commits meanwhile
       const at = await commitOf(m.cwd, w.branch)
       if (!at) return fail(`Not merged: ${w.name}'s branch ${w.branch} is not a commit git can find.`)
       // before the merge, so a refusal leaves the lead's worktree as it was
-      const wontTouch = s.charter?.wontTouch
-      if (wontTouch?.length) {
-        const d = await wouldTouch(m.cwd, at)
-        if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked against what the user ruled out: ${d.error}`)
-        const refusal = excludedRefusal(w.name, d.files, wontTouch, s.repoPrefix)
-        if (refusal) return fail(refusal)
-      }
+      const d = await wouldTouch(m.cwd, at)
+      if (!d.ok) return fail(`Not merged: ${w.name}'s changes could not be checked before merging: ${d.error}`)
+      const refusal = excludedRefusal(w.name, d.files, s.charter?.wontTouch, s.repoPrefix)
+      if (refusal) return fail(refusal)
+      const link = await linkInTheWay(m.cwd, d.files)
+      if (link) return fail(`Not merged: ${link}`)
       // -m, or the merge commit would be named after the sha rather than the branch it came from
       const r = await git(m.cwd, ['merge', '--no-ff', '--no-edit', '-m', `Merge ${w.branch}`, at])
       if (!r.ok) {
@@ -1168,11 +1302,20 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         const head = await commitOf(m.cwd, m.branch)
         if (!head) return fail(`Your branch ${m.branch} is not a commit git can find.`)
         const base = m.base ?? `${head}~1`
-        const commits = Number((await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])).out) || 0
-        const files = (await git(m.cwd, ['diff', '--name-only', `${base}..${head}`])).out.split('\n').filter(Boolean)
-        const stat = numstat((await git(m.cwd, ['diff', '--numstat', `${base}..${head}`])).out)
+        const count = await git(m.cwd, ['rev-list', '--count', `${base}..${head}`])
+        // git quotes a name that is not ASCII otherwise: the card would show it that way, and no exclusion would match it
+        const names = await git(m.cwd, ['diff', '--name-only', '-z', '--ignore-submodules=none', `${base}..${head}`])
+        const lines = await git(m.cwd, ['-c', 'core.quotepath=off', 'diff', '--numstat', '--ignore-submodules=none', `${base}..${head}`])
+        // a card made of these would say that there is nothing to merge
+        const failed = [count, names, lines].find((r) => !r.ok)
+        if (failed) return fail(`No Ready card was made: what is on ${m.branch} could not be read (${failed.err.slice(0, 300)}).`)
+        const commits = Number(count.out) || 0
+        const files = names.out.split('\0').filter(Boolean)
+        const stat = numstat(lines.out)
         const hasRemote = (await git(m.cwd, ['remote', 'get-url', 'origin'])).ok
         s.ready = { leadId: m.id, branch: m.branch, summary: String(a.summary), commits, files, head, stat, at: Date.now(), hasRemote, ...(verified ? { verified } : {}) } as FleetReady
+        // an upload for the card before this one: that is not pushed any more (openPr), and this one would have to wait for it
+        void endUpload(m.cwd)
       }
       const observed = s.check?.runs.at(-1)
       if (s.ready && observed && s.check && s.check.command === s.charter?.doneWhen) {
@@ -1386,6 +1529,14 @@ function memberExited(id: string, code: number | undefined, appClosing: boolean)
   post(s, { from: m.id, to: lead.id, kind: 'report', text: `(blocked) ${m.name}'s console exited${how} before it reported.${work} Start a new ${m.role} if the task still needs doing.` })
 }
 
+/**
+ * A console closed while it was starting: it never ran, so no exit follows. For a member that was starting
+ * again its Lead is told as if it had ended, or it would keep its place. A first start is startConsole's.
+ */
+export function startCancelled(id: string) {
+  if (!startedThisRun.has(id)) memberExited(id, undefined, false)
+}
+
 export async function register(c: MainContext) {
   ctx = c
   loadAll()
@@ -1501,34 +1652,64 @@ export async function register(c: MainContext) {
     // what Merge would bring in: the card's commit, not whatever the Lead has committed since
     const head = s.ready!.head ?? 'HEAD'
     const base = lead.base ?? `${head}~1`
-    return (await git(lead.cwd, ['-c', 'core.quotepath=off', 'diff', '--stat', '-p', `${base}..${head}`])).out.slice(0, 400_000)
+    return shownDiff(lead.cwd, `${base}..${head}`)
   })
   ipc.handle('fleet:mergeReady', (_e, projectId: string, head?: string) => mergeReady(projectId, typeof head === 'string' ? head : undefined))
   ipc.handle('fleet:revertMerge', (_e, projectId: string, commit: string) => revertMerge(projectId, String(commit)))
-  /** Push the team's branch and open a draft PR whose description is the lead's summary. */
-  ipc.handle('fleet:openPr', async (_e, projectId: string) => {
+  // a card saved by an older version. The branch may have moved on since, and nobody was shown that
+  const NO_HEAD = 'This card does not say which commit it is for, so nothing was pushed. Have the team finish again, and open the pull request from its new card.'
+  /** What the user reads before they press "Open draft PR". */
+  ipc.handle('fleet:beforePr', async (_e, projectId: string) => {
     const s = states.get(projectId)
     const lead = s?.ready ? s.members[s.ready.leadId] : undefined
-    if (!s?.ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
-    const base = (await git(s.projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).out || 'main'
-    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
-    const push = await git(lead.cwd, ['push', '-u', 'origin', `${s.ready.head ?? 'HEAD'}:refs/heads/${lead.branch}`])
-    if (!push.ok) return { ok: false, error: `Push failed: ${push.err.slice(0, 400)}` }
-    const summary = s.ready.summary.trim()
-    const title = ((summary.split('\n')[0] ?? '').replace(/^[-*#\s]+/, '').slice(0, 72) || lead.task?.slice(0, 72) || lead.branch).replace(/\.$/, '')
-    const body = `${summary}\n\n---\nGoal: ${lead.task ?? ''}\n\nBuilt by a Fleetboard team (${lead.name} and ${Object.values(s.members).filter((x) => x.leadId === lead.id).length} helpers). ${s.ready.commits} commits, ${s.ready.files.length} files.`
-    const r = await run('gh', ['pr', 'create', '--draft', '--base', base, '--head', lead.branch, '--title', title, '--body', body], {
-      cwd: lead.cwd,
-      env: await ghEnv(),
-      timeout: 60_000
-    })
-    if (r.code !== 0) return { ok: false, error: `gh pr create failed: ${r.stderr.trim().slice(0, 400)}` }
-    const out = r.stdout.trim()
-    const url = out.split('\n').find((l) => l.startsWith('http')) ?? out
-    s.ready.prUrl = url
-    changed(s)
-    return { ok: true, url }
+    if (!s || !lead?.branch) throw new Error('Nothing to open a PR for.')
+    const head = s.ready!.head
+    if (!head) throw new Error(NO_HEAD)
+    const into = await intoBranch(s.projectPath)
+    const push = await beforePush(lead.cwd, lead.base ?? `${head}~1`, head)
+    if (!push.to.length) throw new Error('This repository has no origin to push to.')
+    return { into, ...push }
   })
+  /** Push the team's branch and open a draft PR whose description is the lead's summary: the card and the branch the user was asked about. */
+  const opening = new Set<string>()
+  ipc.handle('fleet:openPr', async (_e, projectId: string, head: string | undefined, into: string) => {
+    // an upload can take long, and the button can be pressed again meanwhile
+    if (opening.has(projectId)) return { ok: false, error: "The pull request for this team's work is already being opened. Nothing was pushed a second time." }
+    opening.add(projectId)
+    try {
+      return await openPr(projectId, head, into)
+    } finally {
+      opening.delete(projectId)
+    }
+  })
+  const openPr = async (projectId: string, head: string | undefined, shown: string) => {
+    const s = states.get(projectId)
+    const ready = s?.ready
+    const lead = ready ? s.members[ready.leadId] : undefined
+    if (!ready || !lead?.branch) return { ok: false, error: 'Nothing to open a PR for.' }
+    // as Merge does: the card the user confirmed, and not one that took its place while they were asked
+    if (head !== ready.head) return { ok: false, error: 'The Ready card changed since you looked at it. Check it again, then open the pull request.' }
+    // the card's commit, as Merge would take: a commit the Lead made after finishing is not in it
+    const at = ready.head
+    if (!at) return { ok: false, error: NO_HEAD }
+    const gone = () => s.ready !== ready || lead.status === 'closed' || closing.has(lead.id) || merging.has(projectId)
+    const meanwhile = { ok: false, error: 'Nothing was pushed: meanwhile this work was merged or discarded, or the team finished again. If its card is still there, look at it and try again.' }
+    const into = await intoBranch(s.projectPath, shown).catch((e: Error) => e)
+    if (into instanceof Error) return { ok: false, error: into.message }
+    // right before the upload too: a Discard that came earlier has found none to end
+    if (gone()) return meanwhile
+    const held = await uploadLfs(lead.cwd, at, (message) => trouble(s, message, 'info'), 'have the Lead commit it and finish again')
+    if (gone()) return meanwhile
+    if (held) return { ok: false, error: held }
+    const summary = ready.summary.trim()
+    const title = ((summary.split('\n')[0] ?? '').replace(/^[-*#\s]+/, '').slice(0, 72) || lead.task?.slice(0, 72) || lead.branch).replace(/\.$/, '')
+    const body = `${summary}\n\n---\nGoal: ${lead.task ?? ''}\n\nBuilt by a Fleetboard team (${lead.name} and ${Object.values(s.members).filter((x) => x.leadId === lead.id).length} helpers). ${ready.commits} commits, ${ready.files.length} files.`
+    const r = await openDraft(lead.cwd, at, lead.branch, into, title, body)
+    if ('error' in r) return { ok: false, error: r.error }
+    ready.prUrl = r.url
+    changed(s)
+    return { ok: true, url: r.url }
+  }
   /** Close the team. A pushed branch (PR) is kept; an empty report-only branch is deleted. */
   ipc.handle('fleet:done', async (_e, projectId: string) => {
     const s = states.get(projectId)
@@ -1612,6 +1793,8 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       // would otherwise be merged without being seen. It is also the one checked below.
       const at = s.ready.head ?? (await commitOf(s.projectPath, lead.branch))
       if (!at) return { ok: false, error: `The team's branch ${lead.branch} is not a commit git can find, so there is nothing to merge.` }
+      const stray = await strayFolder(s.projectPath)
+      if (stray) return { ok: false, error: `Not merged: ${stray} The work stays on ${lead.branch}.` }
       // What the user ruled out is enforced here rather than only on the card, because this is the
       // function every client reaches: the Ready card, and the phone's /api/merge. Checked against
       // what the merge would actually bring in, not the file list the card was drawn from, which the
@@ -1620,7 +1803,10 @@ export async function mergeReady(projectId: string, head?: string): Promise<{ ok
       if (!d.ok) return { ok: false, error: `The team's changes could not be checked before merging: ${d.error}` }
       const refusal = excludedMergeRefusal(d.files, s.charter?.wontTouch, s.repoPrefix)
       if (refusal) return { ok: false, error: refusal }
-      const local = await ignoredInTheWay(s.projectPath, d.files)
+      const link = await linkInTheWay(s.projectPath, d.files)
+      if (link) return { ok: false, error: `Not merged: ${link} The work stays on ${lead.branch}.` }
+      const local = await ignoredInTheWay(s.projectPath, d.files).catch((e: Error) => e)
+      if (local instanceof Error) return { ok: false, error: `${local.message} The work stays on ${lead.branch}.` }
       if (local.length) {
         const list = `${local.slice(0, 5).join(', ')}${local.length > 5 ? `, and ${local.length - 5} more` : ''}`
         return { ok: false, error: `Not merged: the team's work brings in ${list}, which you have here as ${local.length === 1 ? 'a file' : 'files'} git ignores, so the merge would overwrite ${local.length === 1 ? 'it' : 'them'} without asking. Move ${local.length === 1 ? 'it' : 'them'} aside, then merge again; the work stays on ${lead.branch}.` }
@@ -1679,6 +1865,8 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   if (!/^[0-9a-f]{7,64}$/.test(commit)) return { ok: false, error: 'That is not a commit id.' }
   const s = states.get(projectId)
   if (!s) return { ok: false, error: 'That project is not open.' }
+  const stray = await strayFolder(s.projectPath)
+  if (stray) return { ok: false, error: `Not undone: ${stray}` }
   const busy = await unfinishedOperation(s.projectPath)
   if (busy) return { ok: false, error: `Your checkout is in the middle of ${busy}. Finish or abort it, then undo the merge.` }
   const head = (await git(s.projectPath, ['rev-parse', 'HEAD'])).out.trim()
@@ -1686,6 +1874,10 @@ export async function revertMerge(projectId: string, commit: string): Promise<{ 
   const parents = (await git(s.projectPath, ['rev-list', '--parents', '-n', '1', commit])).out.split(' ').length - 1
   if (parents < 2) return { ok: false, error: 'That commit is not a merge, so there is no merge to undo.' }
   if (head !== commit) return { ok: false, error: 'Your checkout has moved on since that merge, so undoing it here would bury the commits made since. Revert it yourself.' }
+  const d = await wouldTouch(s.projectPath, commit, true)
+  if (!d.ok) return { ok: false, error: `Not undone: what that would change could not be read: ${d.error}` }
+  const link = await linkInTheWay(s.projectPath, d.files)
+  if (link) return { ok: false, error: `Not undone: ${link}` }
   const r = await git(s.projectPath, ['revert', '-m', '1', '--no-edit', commit])
   if (!r.ok) {
     if (await unfinishedOperation(s.projectPath)) await git(s.projectPath, ['revert', '--abort'])
@@ -1719,11 +1911,16 @@ export async function commitsSinceReady(s: FleetState, lead: FleetMember): Promi
   return r.ok ? Number(r.out) || 0 : 1
 }
 
+/** Leads whose team is closed or being closed: its card stays until the last console has ended, but nothing is pushed for it (openPr). */
+const closing = new Set<string>()
+
 async function dismissTeam(s: FleetState, lead: FleetMember, branch: 'merged' | 'force' | 'keep') {
+  closing.add(lead.id)
   verifications.get(s.projectId)?.abort()
   verifications.delete(s.projectId)
   // its worktree is about to go: a check still running in it has nothing left to check
   stopCheck(s.projectId)
+  await endUpload(lead.cwd)
   const crew = Object.values(s.members).filter((m) => m.leadId === lead.id && m.status !== 'closed')
   // A worker's branch is only safe to delete once the lead's branch actually contains its commits.
   // It used to be deleted with -D either way, so a worker that reported "blocked", or whose console

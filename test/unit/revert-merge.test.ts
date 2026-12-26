@@ -59,4 +59,5 @@ test('a merge finds the ignored files of the user’s it would overwrite (a real
   const incoming = ['.env', 'local/notes.txt', 'readme.md', 'src/new.ts']
   assert.deepEqual((await ignoredInTheWay(repo, incoming)).sort(), ['.env', 'local/notes.txt'], 'tracked, and not here yet, are not in the way')
   assert.deepEqual(await ignoredInTheWay(repo, ['readme.md', 'src/new.ts']), [])
+  await assert.rejects(ignoredInTheWay(path.join(repo, '.git'), incoming), /^Error: Not merged: whether .* could not be checked \(fatal: /, 'nor is it none where git does not say which folder it is')
 })

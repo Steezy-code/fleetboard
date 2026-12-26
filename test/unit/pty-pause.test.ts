@@ -44,6 +44,8 @@ async function gated(run: (g: { freezes: ((did: string) => void)[]; thaws: ((ok:
 }
 const settle = () => new Promise((r) => setTimeout(r, 5))
 const said = (id: string) => sent.filter((a) => a[0] === 'pty:status' && a[1] === id).map((a) => a[2])
+/** what a window that is loaded now is told of this console's pause */
+const doubtOf = (id: string) => ptys.list().find((i) => i.id === id)?.doubt
 
 test('a freeze that fails is an error, the console is not paused, and pressing again tries again', async () => {
   put('gone', NOBODY)
@@ -136,8 +138,57 @@ for (const doubt of ['partial', 'unconfirmed'] as const)
       const back = ptys.resumeMany(['half'])
       g.thaws[0]!(true)
       assert.deepEqual(await back, [])
-      assert.deepEqual(told(), [doubt, null, doubt, null])
+      assert.deepEqual(told(), ['pausing', doubt, 'pausing', doubt, null])
       assert.notEqual(ptys.status('half'), 'paused')
+    }))
+
+test('a console is pausing until its freeze is confirmed, and counts as paused from the press on', () =>
+  gated(async (g) => {
+    put('slow', NOBODY)
+    sent.length = 0
+    const one = ptys.pause('slow')
+    assert.equal(doubtOf('slow'), 'pausing')
+    assert.equal(ptys.status('slow'), 'paused')
+    assert.equal(await ptys.say('slow', 'hello'), false, 'nothing is typed into it')
+    assert.equal(ptys.readyForInput('slow'), false)
+    // pressed again it is waited for: Windows counts freezes, and two would take two thaws
+    const two = ptys.pause('slow')
+    assert.equal(g.freezes.length, 1)
+    g.freezes[0]!('ok')
+    assert.deepEqual(await Promise.all([one, two]), ['ok', 'ok'])
+    assert.equal(doubtOf('slow'), undefined)
+    assert.equal(ptys.status('slow'), 'paused')
+    // the doubt first: a tile told of the status alone would say "paused" until the next message
+    assert.deepEqual(sent, [['pty:doubt', 'slow', 'pausing'], ['pty:status', 'slow', 'paused'], ['pty:doubt', 'slow', null]])
+  }))
+
+for (const did of ['failed', 'ended'] as const)
+  test(`a freeze that comes to "${did}" leaves no "pausing" behind, and the tile never says "paused"`, () =>
+    gated(async (g) => {
+      put('not', NOBODY)
+      sent.length = 0
+      const one = ptys.pauseMany(['not'])
+      g.freezes[0]!(did)
+      assert.deepEqual(await one, [did])
+      assert.equal(doubtOf('not'), undefined)
+      assert.notEqual(ptys.status('not'), 'paused')
+      assert.deepEqual(sent.map((a) => a[0]), ['pty:doubt', 'pty:status', 'pty:status', 'pty:doubt'], 'on the way back the status first')
+    }))
+
+for (const late of ['ok', 'partial', 'unconfirmed', 'failed'] as const)
+  test(`Resume pressed while a console is pausing ends that at once, and the freeze that then comes to "${late}" changes nothing`, () =>
+    gated(async (g) => {
+      put('back', NOBODY)
+      const one = ptys.pauseMany(['back'])
+      const resume = ptys.resumeMany(['back'])
+      assert.equal(doubtOf('back'), undefined)
+      assert.notEqual(ptys.status('back'), 'paused')
+      g.freezes[0]!(late)
+      await one
+      g.thaws[0]!(true)
+      assert.deepEqual(await resume, [])
+      assert.equal(doubtOf('back'), undefined)
+      assert.notEqual(ptys.status('back'), 'paused')
     }))
 
 test('a console that ends during the freeze is reported as ended, and what was frozen of it is let go', () =>
@@ -147,9 +198,14 @@ test('a console that ends during the freeze is reported as ended, and what was f
     const one = ptys.pause('brief')
     ;(ptys as any).sessions.delete('brief')
     s.tree.held.push({ pid: NOBODY })
+    // and one started under its id since hears nothing of a pause that was not its own
+    put('brief', NOBODY)
+    sent.length = 0
     g.freezes[0]!('ok')
     assert.equal(await one, 'ended', 'not an error: it is not running')
     assert.equal(g.thaws.length, 1)
+    assert.deepEqual(sent, [])
+    assert.equal(doubtOf('brief'), undefined)
   }))
 
 // ---------------------------------------------------------------- with the panic stop (main/stop.ts) over it
@@ -232,6 +288,19 @@ test('a stop with a console in part, one not confirmed and one that ended: the f
     g.thaws.forEach((t) => t(true))
     assert.deepEqual(await back, [])
     assert.deepEqual(stop.stopState('p').paused, [])
+  }))
+
+test('a second stop waits for the consoles the first is still pausing, and freezes none of them again', () =>
+  gated(async (g) => {
+    fresh()
+    const first = stop.stopBoard(ctx, 'p', board)
+    const second = stop.stopBoard(ctx, 'p', board)
+    assert.equal(g.freezes.length, 2)
+    g.freezes.forEach((f) => f('ok'))
+    assert.deepEqual((await first).paused, board)
+    assert.deepEqual(await second, { paused: [], partial: [], unconfirmed: [], failed: [] }, 'they are the first one’s')
+    assert.deepEqual(stop.stopState('p'), { paused: board, failed: [], pausing: false })
+    assert.deepEqual(board.map(doubtOf), [undefined, undefined])
   }))
 
 for (const doubt of ['partial', 'unconfirmed'] as const)

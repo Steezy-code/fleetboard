@@ -681,6 +681,19 @@ describe('the gate', () => {
     assert.ok(!useThread.getState().entries.some((e) => /Started a Lead/.test(e.text)), 'a dismissed charter is not reported as a team started')
   })
 
+  test('a Lead the user closed before it had started is reported as started by neither door', async () => {
+    ipc.handle('fleet:startLead', () => ({ id: 'lead-new', name: 'Nova', role: 'lead', status: 'closed' }))
+    for (const door of [() => sendGoal('fix the split thing', coerceCharter({ understood: 'x' }, 'r')), () => runPlaybook('hotfix', { bug: 'b' })]) {
+      withProject()
+      drafts({ understood: 'x' })
+      const run = door()
+      await cardUp()
+      useCharter.getState().confirm()
+      assert.equal((await run) ?? null, null)
+    }
+    assert.equal(started().length, 2, 'both had asked for one')
+  })
+
   // ------------------------------------------------------------ door 2: runPlaybook
 
   test('a playbook drafts a charter from its brief and starts nothing until it is confirmed', async () => {

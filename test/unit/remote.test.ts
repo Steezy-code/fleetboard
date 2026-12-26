@@ -234,6 +234,14 @@ const command = {
   options: [{ label: 'Yes, proceed (y)', selected: true }, { label: 'No (esc)', selected: false }]
 }
 
+test('the phone is told which consoles are still pausing; to it a pause in part or not confirmed is a pause, as before', async () => {
+  const { register, remoteState } = await import('../../src/main/remote')
+  const doubts: Record<string, string | undefined> = { a: 'pausing', b: undefined, c: 'partial', d: 'unconfirmed' }
+  const ptys = { list: () => Object.entries(doubts).map(([id, doubt]) => ({ id, agentId: 'codex', doubt })), status: () => 'paused' }
+  await register({ ipc: { handle: () => {} }, emit: () => {}, ptys } as any)
+  assert.deepEqual(remoteState().consoles.map((c) => [c.id, c.status, c.pausing]), [['a', 'paused', true], ['b', 'paused', false], ['c', 'paused', false], ['d', 'paused', false]])
+})
+
 test('the phone is told why a command needs the user, and nothing for a prompt that is no command', async () => {
   const { register, remoteState } = await import('../../src/main/remote')
   const prompts: Record<string, unknown> = { a: command, b: { reason: 'test', kind: 'yes-no', question: 'Continue?', lines: ['Continue?'] } }

@@ -5,12 +5,14 @@ import type { MainContext } from './context'
 import { which } from './env'
 import { readRegularFile } from './paths'
 import { allowed } from './roots'
-import { ghEnv, run, git as runGit, type GitOpts, type RunOut } from './run'
+import { ghEnv, run, git as runGit, strayFolder, type GitOpts, type RunOut } from './run'
 
 // Git card / GitHub panel IPC. Every handler resolves to { ok: true, ... } or { ok: false, error }.
 
+/** What the user clicks: their hooks run, as in their own shell. What the card only shows it asks for by itself, and none run. */
+const CLICKED = new Set(['add', 'commit', 'push', 'fetch', 'merge', 'checkout', 'init'])
 // a diff of a large working tree is the reason for the generous buffer
-const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, ...opts })
+const git = (cwd: string, args: string[], opts: GitOpts = {}) => runGit(cwd, args, { maxBuffer: 64 * 1024 * 1024, byConfig: true, hooks: CLICKED.has(args.find((a) => !a.startsWith('-')) ?? ''), ...opts })
 
 /** The useful part of git's stderr (drops hints and blank lines). */
 function cleanErr(r: RunOut, fallback = 'git failed') {
@@ -96,8 +98,8 @@ export function parseStatus(out: string, root: string): GitStatus {
   return st
 }
 
-async function repoRoot(cwd: string): Promise<string | null> {
-  const r = await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000 })
+async function repoRoot(cwd: string, byConfig = true): Promise<string | null> {
+  const r = await git(cwd, ['rev-parse', '--show-toplevel'], { timeout: 5000, byConfig })
   return r.code === 0 ? r.stdout.trim() : null
 }
 
@@ -215,20 +217,26 @@ async function show(cwd: string, hash: string): Promise<GitResult<{ diff: string
  * `files` null commits everything, which the Git card does when every file is ticked. `shown` is the
  * list that was on screen then: an agent may have written more files since (a new .env.local), and
  * "everything" must not grow past what the user looked at, so the commit is refused if it would.
+ *
+ * `finishing`: for a console's Finish, where no hook runs on the merge or the push that follows, and so none on this. Nor
+ * does it take files from another folder (core.worktree), and the list that was on screen may be of that one, so it asks.
  */
-async function commit(cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[]): Promise<GitResult<{ hash: string; count: number }>> {
+async function commit(cwd: string, message: string, files?: { path: string; from?: string }[] | null, shown?: string[], finishing = false): Promise<GitResult<{ hash: string; count: number }>> {
   if (!validCwd(cwd)) return fail('Folder not found')
   const msg = (message ?? '').trim()
   if (!msg) return fail('Write a commit message first')
-  const root = (await repoRoot(cwd)) ?? cwd
+  const stray = finishing && (await strayFolder(cwd))
+  if (stray) return fail(`Not committed: ${stray}`)
+  const own = { hooks: !finishing, byConfig: !finishing }
+  const root = (await repoRoot(cwd, own.byConfig)) ?? cwd
   let count = 0
   if (files && files.length) {
     const addPaths = files.map((f) => f.path)
     // literal: a path like app/[id]/page.tsx is a file name, not a glob that could stage app/i/page.tsx
-    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths])
+    const add = await git(root, ['--literal-pathspecs', 'add', '-A', '--', ...addPaths], own)
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
     const spec = [...new Set(files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path])))]
-    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000 })
+    const r = await git(root, ['--literal-pathspecs', 'commit', '-F', '-', '--', ...spec], { input: msg, timeout: 60000, ...own })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
     count = files.length
   } else {
@@ -239,9 +247,9 @@ async function commit(cwd: string, message: string, files?: { path: string; from
       const added = now.status.files.map((f) => f.path).filter((p) => !seen.has(p))
       if (added.length) return fail(`${added.length === 1 ? `${added[0]} changed` : `${added.length} more files changed`} since you looked. Check the list and commit again.`)
     }
-    const add = await git(root, ['add', '-A'])
+    const add = await git(root, ['add', '-A'], own)
     if (add.code !== 0) return fail(cleanErr(add, 'git add failed'))
-    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000 })
+    const r = await git(root, ['commit', '-F', '-'], { input: msg, timeout: 60000, ...own })
     if (r.code !== 0) return fail(cleanErr(r, 'git commit failed'))
   }
   const h = await git(root, ['rev-parse', '--short', 'HEAD'])
@@ -272,6 +280,9 @@ async function pull(cwd: string): Promise<GitResult<{ output: string }>> {
   // edits and still refuses (safely) when the branches have diverged.
   const f = await git(cwd, ['fetch', '--prune'], { timeout: 120000 })
   if (f.code !== 0) return fail(cleanErr(f, 'git fetch failed'))
+  // after the fetch, which can take long enough for that to change
+  const stray = await strayFolder(cwd)
+  if (stray) return fail(`Not pulled: ${stray}`)
   const r = await git(cwd, ['merge', '--ff-only', '@{u}'], { timeout: 60000 })
   if (r.code !== 0) {
     const msg = cleanErr(r, 'git pull failed')
@@ -310,6 +321,8 @@ async function checkout(cwd: string, branch: string, create = false): Promise<Gi
   if (!validCwd(cwd)) return fail('Folder not found')
   const name = (branch ?? '').trim()
   if (!name || name.startsWith('-')) return fail('Bad branch name')
+  const stray = await strayFolder(cwd)
+  if (stray) return fail(`Not checked out: ${stray}`)
   // "--": without it git reads a name that happens to match a path as a pathspec, so a checkout of
   // "." or "src" quietly threw away the uncommitted work there instead of switching branch. Real
   // branches and a bare commit id (a detached HEAD, as remote branches use) are unaffected.

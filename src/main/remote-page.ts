@@ -220,7 +220,7 @@ export const PAGE_JS = `'use strict'
     s.consoles.forEach(function (c) {
       var row = el('div', 'row')
       row.appendChild(el('span', 'name', c.name))
-      row.appendChild(el('span', 'st ' + c.status, c.status === 'needs-you' ? 'needs you' : c.status))
+      row.appendChild(el('span', 'st ' + c.status, c.status === 'needs-you' ? 'needs you' : c.pausing ? 'pausing…' : c.status))
       row.appendChild(button('Screen', 'ghost', function () { showTail(c) }))
       main.appendChild(row)
     })

@@ -70,11 +70,15 @@ export function register(ctx: MainContext) {
   ctx.ipc.handle('recovery:apply', (_e, token: string) => {
     const p = current()
     if (!pending || pending.token !== token || pending.projectId !== p.id) throw new Error('Preview expired; select the board again')
-    if (ctx.ptys.size) throw new Error('Close running consoles before replacing the board')
+    const consoles = ctx.ptys.list()
+    // a closed one has no tile to close any more, also when it could not be ended (`ending` is false then)
+    if (consoles.some((c) => c.ending === undefined)) throw new Error('Close running consoles before replacing the board')
+    if (consoles.length) throw new Error('A console you closed has not ended yet. Try again in a few seconds; if that does not help, restart Fleetboard.')
     if (Object.values(fleetState(p.id)?.members ?? {}).some((m) => m.status !== 'closed')) throw new Error('Finish or discard the current team before replacing the board')
     const board = pending.board
-    // A dedicated snapshot, even inside the normal five-minute snapshot interval.
-    writeJsonAtomic(path.join(dirs.history, `${p.id}-${Date.now()}.json`), p)
+    // A dedicated snapshot, even inside the normal five-minute snapshot interval. On one line, as those
+    // are: indented, a very large board passed MAX_BYTES and its backup was never listed.
+    writeJsonAtomic(path.join(dirs.history, `${p.id}-${Date.now()}.json`), p, undefined, { pretty: false })
     saveProject(board)
     pending = undefined
     return board

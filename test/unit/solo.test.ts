@@ -10,7 +10,8 @@ import { ipcMain } from '../support/electron-stub'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-solo-'))
 process.env.FLEETBOARD_HOME = path.join(tmp, 'fb')
-const { createSolo, existingPr, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
+const { createSolo, forgottenByGit, mergeSolo, notMerged, previewSolo, prSolo, register, sweepSolo } = await import('../../src/main/solo')
+const { existingPr } = await import('../../src/main/fleet')
 
 const repo = path.join(tmp, 'repo')
 const g = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...a], { cwd, encoding: 'utf8' }).trim()
@@ -106,8 +107,8 @@ test('a team’s worktree is not one of these, whatever its goal was called', as
   assert.ok(fs.existsSync(path.join(lead, 'app', 'a.txt')), 'the sweep left it')
   const head = g(lead, 'rev-parse', 'HEAD')
   await assert.rejects(previewSolo(repo, 'proj', lead), /no worktree of its own/)
-  await assert.rejects(mergeSolo(repo, 'proj', lead, head, 'main'), /no worktree of its own/)
-  await assert.rejects(prSolo(repo, 'proj', lead, head, 'main', 'title', ''), /no worktree of its own/)
+  await assert.rejects(mergeSolo(repo, 'proj', lead, 'fleet/x', head, 'main'), /no worktree of its own/)
+  await assert.rejects(prSolo(repo, 'proj', lead, 'fleet/x', head, 'main', 'title', '', () => {}), /no worktree of its own/)
   // one whose agent went to a branch of its own is kept too: nothing says any more whose it is
   const w = await make()
   g(w.cwd, 'switch', '-qc', 'feature')
@@ -145,11 +146,11 @@ test('finishing: what was looked at is merged, not a commit made since; then it 
   put(path.join(w.cwd, 'late.txt'))
   g(w.cwd, 'add', 'late.txt')
   g(w.cwd, 'commit', '-qm', 'later')
-  assert.deepEqual(await mergeSolo(repo, 'proj', w.cwd, p.head, 'main'), { into: 'main' })
+  assert.deepEqual(await mergeSolo(repo, 'proj', w.cwd, w.branch, p.head, 'main'), { into: 'main' })
   assert.ok(fs.existsSync(path.join(repo, 'zażółć.txt')))
   assert.equal(fs.existsSync(path.join(repo, 'late.txt')), false)
   assert.equal(await sweep(), 0, 'the later commit keeps it')
-  await mergeSolo(repo, 'proj', w.cwd, (await previewSolo(repo, 'proj', w.cwd)).head, 'main')
+  await mergeSolo(repo, 'proj', w.cwd, w.branch, (await previewSolo(repo, 'proj', w.cwd)).head, 'main')
   assert.equal(await sweep(), 1)
 })
 
@@ -160,13 +161,47 @@ test('a merge that cannot be made leaves the checkout as it was', async () => {
   commit(w.cwd, '.env', 'KEY=theirs')
   const { head } = await previewSolo(repo, 'proj', w.cwd)
   put(path.join(repo, '.env'), 'KEY=mine')
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head, 'main'), /would overwrite \.env/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /would overwrite \.env/)
   assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'KEY=mine')
   fs.rmSync(path.join(repo, '.env'))
   commit(repo, 'app/a.txt', 'mine')
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head, 'main'), /your checkout is as it was/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was/)
   assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'mine')
   assert.equal(g(repo, 'status', '--porcelain'), '')
+})
+
+test('where git cannot say which files it ignores, nothing is merged over them', async (t) => {
+  const w = await make()
+  put(path.join(w.cwd, '.env'), 'KEY=theirs')
+  g(w.cwd, 'add', '-f', '.env')
+  g(w.cwd, 'commit', '-qm', '.env')
+  const { head } = await previewSolo(repo, 'proj', w.cwd)
+  put(path.join(repo, '.env'), 'KEY=mine')
+  const real = childProcess.execFile as any
+  let how: (done: (e: unknown, out: string, err: string) => void) => void
+  t.mock.method(childProcess, 'execFile', (file: string, args: string[], opts: object, cb: any) => {
+    if (!args.includes('check-ignore')) return real(file, args, opts, cb)
+    how(cb)
+    return { stdin: { write() {}, end() {} } }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    fs.rmSync(path.join(repo, '.env'), { force: true })
+  })
+  const failed = (e: object) => Object.assign(new Error('Command failed'), e)
+  for (const [what, says] of [
+    [(done) => done(failed({ code: 128 }), '', "fatal: Pathspec 'sub/x' is in submodule 'sub'\n"), /^Not merged: .* could not be checked \(fatal: Pathspec 'sub\/x' is in submodule 'sub'\)/],
+    // ended by the time limit: such a program has no exit code
+    [(done) => done(failed({ code: null, killed: true, signal: 'SIGTERM' }), '', ''), /could not be checked \(git timed out\)/],
+    [(done) => done(failed({ code: 'ENOENT' }), '', ''), /could not be checked \(git is not installed\)/]
+  ] as [typeof how, RegExp][]) {
+    how = what
+    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), (e: Error) => says.test(e.message) || assert.fail(e.message))
+    assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'KEY=mine')
+    assert.notEqual(g(repo, 'rev-parse', 'HEAD'), head)
+  }
 })
 
 test('a merge over uncommitted work is refused, also where git is set to stash that work first', async () => {
@@ -177,7 +212,7 @@ test('a merge over uncommitted work is refused, also where git is set to stash t
   g(repo, 'config', 'merge.autoStash', 'true')
   put(path.join(repo, 'app', 'a.txt'), 'being written')
   try {
-    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head, 'main'), /your checkout is as it was: [\s\S]*overwritten by merge/)
+    await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'main'), /your checkout is as it was: [\s\S]*overwritten by merge/)
     assert.equal(fs.readFileSync(path.join(repo, 'app', 'a.txt'), 'utf8'), 'being written')
     assert.equal(g(repo, 'stash', 'list'), '')
   } finally {
@@ -214,14 +249,14 @@ test('only this project’s own worktrees, and only a commit they have', async (
   const { head } = await previewSolo(repo, 'proj', w.cwd)
   await assert.rejects(previewSolo(repo, 'proj', repo), /no worktree of its own/)
   await assert.rejects(previewSolo(repo, 'proj', path.join(w.cwd, '..', '..', 'proj')), /no worktree of its own/)
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, 'main', 'main'), /changed since you looked/)
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head.replace(/./g, 'a'), 'main'), /changed since you looked/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, 'main', 'main'), /changed since you looked/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head.replace(/./g, 'a'), 'main'), /changed since you looked/)
 })
 
 test('it goes into the branch that was shown, or nowhere', async () => {
   const w = await make()
   const { head } = await previewSolo(repo, 'proj', w.cwd)
-  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, head, 'other'), /on main now, not other/)
+  await assert.rejects(mergeSolo(repo, 'proj', w.cwd, w.branch, head, 'other'), /on main now, not other/)
 })
 
 test('a branch that has a pull request already is not a failure', () => {
@@ -458,8 +493,8 @@ test('the handlers take the project and the worktree only as folders Fleetboard 
   const secret = path.join(process.env.FLEETBOARD_HOME!, 'profiles', 'claude-1')
   const calls = (project: string, cwd: string): [string, ...unknown[]][] => [
     ['solo:preview', project, 'proj', cwd],
-    ['solo:merge', project, 'proj', cwd, head, 'main'],
-    ['solo:pr', project, 'proj', cwd, head, 'main', 'title', ''],
+    ['solo:merge', project, 'proj', cwd, w.branch, head, 'main'],
+    ['solo:pr', project, 'proj', cwd, w.branch, head, 'main', 'title', ''],
     ['solo:remove', project, 'proj', cwd]
   ]
   for (const [ch, ...args] of [['solo:create', outside, 'proj', 'x'] as [string, ...unknown[]], ['solo:sweep', outside, 'proj', []] as [string, ...unknown[]], ...calls(outside, w.cwd), ...[outside, secret].flatMap((cwd) => calls(repo, cwd))])

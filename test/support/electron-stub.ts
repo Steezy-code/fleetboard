@@ -1,5 +1,6 @@
 // Stands in for the `electron` module when main-process code is imported by unit tests.
 // Every call is recorded in `calls`; nothing touches a real window or the desktop.
+import { EventEmitter } from 'node:events'
 
 export const calls: { api: string; args: unknown[] }[] = []
 const record =
@@ -57,10 +58,13 @@ export class BrowserWindow {
   }
 }
 
+/** tests emit 'suspend' and 'resume' on it */
+export const powerMonitor = new EventEmitter()
+
 export const webContents = { fromId: () => null }
 export const Menu = { setApplicationMenu: record('Menu.setApplicationMenu') }
 export const net = { fetch: (...a: Parameters<typeof fetch>) => fetch(...a) }
 export const protocol = { handle: record('protocol.handle'), registerSchemesAsPrivileged: record('protocol.registerSchemesAsPrivileged') }
 export const session = { defaultSession: { setPermissionRequestHandler: record('session.setPermissionRequestHandler') } }
 
-export default { shell, dialog, ipcMain, app, BrowserWindow, webContents, Menu, net, protocol, session }
+export default { shell, dialog, ipcMain, app, BrowserWindow, powerMonitor, webContents, Menu, net, protocol, session }
