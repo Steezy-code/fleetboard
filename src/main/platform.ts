@@ -48,7 +48,10 @@ const isFile = (p: string) => {
   }
 }
 
-/** Where an executable is, searched like a shell does: PATH, plus PATHEXT on Windows. */
+/**
+ * Where an executable is, as a full path, searched like a shell does: PATH, plus PATHEXT on Windows. A PATH
+ * entry that is not itself a full path (".", "bin") is skipped: it means whatever folder the caller is in.
+ */
 export function findExecutable(bin: string, env: Record<string, string | undefined>): string | null {
   const exts = pathExts(env)
   const hasExt = IS_WIN && exts.includes(path.extname(bin).toLowerCase())
@@ -57,11 +60,60 @@ export function findExecutable(bin: string, env: Record<string, string | undefin
     for (const c of candidates(bin)) if (isFile(c)) return path.resolve(c)
     return null
   }
-  for (const dir of pathOf(env).split(path.delimiter)) {
-    if (!dir) continue
-    for (const c of candidates(path.join(dir, bin))) if (isFile(c)) return c
+  for (const entry of pathOf(env).split(path.delimiter)) {
+    // Windows allows an entry in quotes
+    const dir = IS_WIN ? entry.replace(/"/g, '') : entry
+    if (!path.isAbsolute(dir)) continue
+    for (const c of candidates(path.resolve(dir, bin))) if (isFile(c)) return c
   }
   return null
+}
+
+const programs = new Map<string, string>()
+/**
+ * The file to start for a program named without a path. Given the bare name, Windows looks in the folder
+ * the program is to run in before it looks on PATH, and the app runs git and gh in worktrees and strangers'
+ * repositories: a git.exe there would run as Fleetboard. So the name is looked up here, on PATH alone.
+ * Null when it is not there: the bare name is never a fallback. POSIX looks only on PATH, and gets the name.
+ */
+export function programFile(bin: string, env: Record<string, string | undefined>): string | null {
+  if (!IS_WIN || /[\\/]/.test(bin)) return bin
+  const key = [bin, env.PATHEXT, pathOf(env)].join('\n')
+  const known = programs.get(key)
+  if (known && isFile(known)) return known
+  // what Windows can start itself first, wherever on PATH it is, as it does; then a .cmd (see launch)
+  const file = findExecutable(bin, { ...env, PATHEXT: '.COM;.EXE' }) ?? findExecutable(bin, env)
+  if (file) programs.set(key, file)
+  return file
+}
+
+/** One of Windows' own programs, by full path (see programFile). */
+export const systemProgram = (...rel: string[]) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', ...rel)
+
+/** The user's command processor. */
+const commandShell = (env: Record<string, string | undefined>) => [env.ComSpec, env.COMSPEC].find((p) => p && path.isAbsolute(p)) ?? systemProgram('cmd.exe')
+
+/**
+ * Set, it stops Windows looking for a program in the current folder: for everything the app starts for
+ * itself, in case one is ever started by its bare name. Not for the user's consoles and checks, where
+ * typing the name of a tool in the current folder is expected to run it (withoutGuard, in loginEnv).
+ */
+const LOOKUP_GUARD = 'NoDefaultCurrentDirectoryInExePath'
+/** For the environment of a program the app starts for itself. */
+export const GUARDED: Record<string, string> = IS_WIN ? { [LOOKUP_GUARD]: '1' } : {}
+
+let guarded = false
+/** Called once, before anything is started (startup.ts). One the user has set already is theirs, for their consoles too. */
+export function guardLookup() {
+  if (!IS_WIN || process.env[LOOKUP_GUARD] !== undefined) return
+  process.env[LOOKUP_GUARD] = '1'
+  guarded = true
+}
+
+/** The app's environment as the user's own programs get it: without what guardLookup added. */
+export function withoutGuard(env: Record<string, string>): Record<string, string> {
+  if (guarded) for (const k of Object.keys(env)) if (k.toLowerCase() === LOOKUP_GUARD.toLowerCase()) delete env[k]
+  return env
 }
 
 // ---------------------------------------------------------------- starting executables
@@ -69,23 +121,46 @@ export function findExecutable(bin: string, env: Record<string, string | undefin
 export interface Launch {
   file: string
   args: string[]
+  /** cmd.exe's arguments as the one line it must be given, with nothing quoted again. `args` is then this line alone. */
+  line?: string
 }
 
+const SHIM_HEAD = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0']
+const SHIM_NODE = ['IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"', ') ELSE (', 'SET "_prog=node"', 'SET PATHEXT=%PATHEXT:;.JS;=;%', ')']
+
 /**
- * npm's Windows wrapper (claude.cmd, gemini.cmd…) ends in `"%_prog%" "%dp0%\node_modules\…\cli.js" %*`:
- * the script it runs with node. Null when the file is not such a wrapper.
+ * What npm's Windows wrapper runs, and whether with node. Its last line is one of
+ *   "%_prog%"  "%dp0%\node_modules\…\cli.js" %*    a script, with or without .js
+ *   "%dp0%\node_modules\…\claude.exe"   %*         a program
+ * Null when the file is not such a wrapper, or what it names is not a file.
+ *
+ * A .js file is taken from any wrapper that names one this way (pnpm's does, by %~dp0), wherever the file
+ * is: a project's node_modules\.bin and pnpm's global bin both name a script beside their own folder.
+ * The other two only from a file that is npm's line for line, since a wrapper of someone's own may set
+ * things up first, which starting the program skips; and only when the file is inside the wrapper's own
+ * folder, where npm puts it.
  */
-export function shimScript(cmdFile: string): string | null {
+export function shimTarget(cmdFile: string): { file: string; node: boolean } | null {
   let text: string
   try {
     text = fs.readFileSync(cmdFile, 'utf8')
   } catch {
     return null
   }
-  const rel = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const last = lines.pop() ?? ''
+  const npms = (...head: string[]) => lines.join('\n') === head.join('\n')
+  const js = /"%~?dp0%?\\?([^"%]+\.(?:c?js|mjs))"\s+%\*/i.exec(text)?.[1]
+  const exe = npms(...SHIM_HEAD) ? /^"%dp0%\\([^"%]+\.exe)"\s+%\*$/i.exec(last)?.[1] : undefined
+  const bare = npms(...SHIM_HEAD, ...SHIM_NODE) ? /& "%_prog%"\s+"%dp0%\\([^"%]*?[^"%.\\/]+)"\s+%\*$/.exec(last)?.[1] : undefined
+  const rel = js ?? exe ?? bare
   if (!rel) return null
-  const script = path.join(path.dirname(cmdFile), ...rel.split(/[\\/]+/))
-  return fs.existsSync(script) ? script : null
+  const dir = path.resolve(path.dirname(cmdFile))
+  const file = path.join(dir, ...rel.split(/[\\/]+/))
+  const inside = path.relative(dir, file)
+  if (!js && (inside.split(path.sep)[0] === '..' || path.isAbsolute(inside))) return null
+  if (!isFile(file)) return null
+  return { file, node: rel !== exe }
 }
 
 /**
@@ -98,12 +173,12 @@ export function shimScript(cmdFile: string): string | null {
  * model-written prompts to a CLI installed as a .cmd that is not an npm shim. "" is read as a
  * literal quote both by cmd and by the C runtime that parses argv on the other side.
  *
- * Not neutralised: % inside quotes is expanded by cmd and cannot be escaped on a command line, so
- * an argument naming an existing variable has its value substituted. That reads an environment
- * value into the prompt; it does not end the quoted run, so it cannot start a command.
+ * Not neutralised: % and ! inside quotes, a line break, and what a codepage makes of anything outside
+ * ASCII, which no quoting protects on a command line. launch() refuses text that has one (PLAIN), and
+ * a batch file whose own path has one (PLAIN_PATH).
  */
 export function cmdQuote(arg: string): string {
-  if (arg && !/[\s"&|<>^%(),;=!]/.test(arg)) return arg
+  if (arg && !/[^\x21-\x7e]|["&|<>^%(),;=!]/.test(arg)) return arg
   // backslashes mean something to the C runtime only right before a quote: a run of them there is
   // doubled (it reads 2n as n, then the quote), as is a run before the closing quote. Left single, a
   // \" in a prompt read as an escaped quote, the next one closed the argument early, and the rest of
@@ -113,32 +188,60 @@ export function cmdQuote(arg: string): string {
 
 /**
  * How to start `file` with `args`. On Windows a .cmd/.bat can't be started directly (Node refuses since
- * 20.12, and quoting through cmd.exe mangles multi-line prompts), so an npm wrapper runs its script with
- * node instead; any other batch file goes through cmd.exe.
+ * 20.12, and quoting through cmd.exe mangles multi-line prompts), so for an npm wrapper what it runs is
+ * started instead, with node if it is a script; any other batch file goes through cmd.exe.
  */
 export function launch(file: string, args: string[], env: Record<string, string | undefined>): Launch {
   if (!IS_WIN || !/\.(cmd|bat)$/i.test(file)) return { file, args }
-  const script = shimScript(file)
-  if (script) {
+  const target = shimTarget(file)
+  if (target && !target.node) return { file: target.file, args }
+  if (target) {
     const local = path.join(path.dirname(file), 'node.exe')
-    const node = fs.existsSync(local) ? local : (findExecutable('node', env) ?? 'node')
-    return { file: node, args: [script, ...args] }
+    const node = fs.existsSync(local) ? local : programFile('node', env)
+    if (!node) throw Object.assign(new Error(`${path.basename(file, path.extname(file))} runs with Node, and node was not found on your PATH.`), { code: 'ENOENT' })
+    return { file: node, args: [target.file, ...args] }
   }
-  // cmd.exe expands %NAME% before anything else reads the line, quotes or not, and no escape survives
-  // that on a command line (^ is literal inside quotes). A prompt quoting a PR comment or a terminal
-  // that says %GITHUB_TOKEN% would reach the model as the token itself, so such an argument is refused
-  // here rather than sent. A lone % (100%) is not a variable and passes.
-  const expands = args.find((a) => CMD_VARIABLE.test(a))
-  if (expands !== undefined) throw new Error(`${path.basename(file)} runs through cmd.exe, which would replace ${CMD_VARIABLE.exec(expands)![0]} in its arguments with that variable's value, so it was not started. Install it so it has a .exe or an npm shim, or leave the %…% out.`)
-  const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
-  return { file: comspec, args: ['/d', '/s', '/c', `"${[file, ...args].map(cmdQuote).join(' ')}"`] }
+  const ext = path.extname(file).toLowerCase()
+  const name = path.basename(file, path.extname(file))
+  if (!PLAIN_PATH.test(file))
+    throw new Error(`${name} starts through a ${ext} file whose path has a character Windows could change on the way. Move or reinstall ${name} into a folder named with plain letters and digits to run it from here.`)
+  if (!args.every((a) => PLAIN.test(a)))
+    throw new Error(`${name} starts through a ${ext} file, and the text passed to it has a character Windows could change on the way (anything other than plain English letters, digits and punctuation, or a % or !). Install a version of ${name} that is a .exe or a Node script to run it from here.`)
+  const line = `/d /s /c "${[file, ...args].map(cmdQuote).join(' ')}"`
+  return { file: commandShell(env), args: [line], line }
 }
 
-/** What cmd.exe expands on a command line: %NAME% (a name with no spaces, quotes or %) */
-export const CMD_VARIABLE = /%[^%\s"]+%/
+/**
+ * An argument cmd.exe, and any batch file it runs, hands on as it was: printable ASCII and tabs, without
+ * % and !. Everything else is refused rather than searched for harm:
+ *
+ * %NAME% and, with delayed expansion, !NAME! become a variable's value, so a prompt quoting a PR comment
+ * that says %GITHUB_TOKEN% would reach the model as the token. How often a line is expanded, and what is
+ * dropped from it in between, is up to the batch file. A line break ends the command line, and every
+ * argument after it is lost. And text a batch file prints and reads back goes through the console's
+ * codepage, which turns many characters into ones cmd acts on: a curly quote into a double quote, which
+ * ends the quoting, and what follows can run as a command.
+ */
+const PLAIN = /^[\t\x20\x22-\x24\x26-\x7e]*$/
+
+/**
+ * The batch file's own path may be in any language, so that a user folder like C:\Users\José does not stop
+ * even --version: printable ASCII without % and !, and outside ASCII only letters and digits (Unicode's
+ * Lu, Ll, Lt, Lo and Nd).
+ *
+ * The rest is refused because a batch file can print its own path and read it back (`for /f` over
+ * `echo "%~f0"` or `dir /b /s`), and that goes through the console's codepage like any other text: a
+ * folder named `a‟ & ver›x.txt & rem` came back as `a" & ver>x.txt & rem` and ran. Punctuation, symbols,
+ * spaces and controls outside ASCII are where the codepages put such characters; combining marks and
+ * modifier letters hold more of them (U+0308 and U+02BA become a double quote), so a letter written with
+ * a separate accent is refused too. Two letters are refused by name: U+01C0 becomes | and U+01C3 becomes !.
+ * One that does is accepted: U+0161 (š) becomes | under codepage 860, the Portuguese DOS one, and nowhere
+ * else, and it is an everyday letter of Czech, Slovak, Slovenian, Croatian and other names.
+ */
+const PLAIN_PATH = /^(?:(?![%!\u01C0\u01C3])[\x20-\x7e\p{Lu}\p{Ll}\p{Lt}\p{Lo}\p{Nd}])*$/u
 
 /** child_process options a launch needs (cmd.exe's own quoting must reach it as written). */
-export const launchOptions = (l: Launch) => (IS_WIN && /cmd\.exe$/i.test(l.file) ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
+export const launchOptions = (l: Launch) => (IS_WIN && (l.line !== undefined || path.win32.basename(l.file).toLowerCase() === 'cmd.exe') ? { windowsVerbatimArguments: true, windowsHide: true } : { windowsHide: true })
 
 /**
  * The user's home as agent CLIs see it: $HOME on POSIX; on Windows the profile folder (USERPROFILE),
@@ -155,7 +258,7 @@ let winShell: string | null = null
 /** The shell a console runs: $SHELL on POSIX; PowerShell 7 if installed, else Windows PowerShell. */
 export function defaultShell(env: Record<string, string | undefined> = process.env): string {
   if (!IS_WIN) return process.env.SHELL || '/bin/bash'
-  winShell ??= findExecutable('pwsh', env) ?? findExecutable('powershell', env) ?? (env.ComSpec || 'cmd.exe')
+  winShell ??= findExecutable('pwsh', env) ?? findExecutable('powershell', env) ?? commandShell(env)
   return winShell
 }
 
@@ -176,8 +279,7 @@ export function shellCommandArgs(shell: string, command: string): string[] {
 /** Run a command line and exit (goal checks): [file, args]. */
 export function oneShot(command: string, env: Record<string, string | undefined> = process.env): Launch {
   if (!IS_WIN) return { file: defaultShell(env), args: ['-lc', command] }
-  const comspec = env.ComSpec || env.COMSPEC || 'cmd.exe'
-  return { file: comspec, args: ['/d', '/s', '/c', `"${command}"`] }
+  return { file: commandShell(env), args: ['/d', '/s', '/c', `"${command}"`] }
 }
 
 // ---------------------------------------------------------------- ending processes
@@ -190,7 +292,7 @@ export function killTree(pid: number | undefined, signal: NodeJS.Signals = 'SIGK
   if (!pid) return
   if (IS_WIN) {
     try {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+      execFile(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
     } catch {
       /* gone */
     }
@@ -212,7 +314,7 @@ export function killTreeSync(pid: number | undefined) {
   if (!pid) return
   if (!IS_WIN) return killTree(pid)
   try {
-    execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 })
+    execFileSync(systemProgram('taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 })
   } catch {
     /* gone */
   }
@@ -233,3 +335,52 @@ export function linkPath(target: string, link: string) {
   }
 }
 
+/**
+ * Delete a folder with everything in it, and nothing outside it: a link, in it or `dir` itself, is taken
+ * out and never entered. For every folder the app deletes, in place of Node's own recursive deletes: in
+ * Electron 44 on Windows fs.rmSync goes through a junction and empties the folder behind it, which can be
+ * the user's own (linkPath), without an error. In plain Node it does not, so a test there does not see it.
+ *
+ * Nothing there is no error. What another program holds for a moment is tried again, five times. What still
+ * cannot be removed stays, the rest goes, and it is an error at the end.
+ */
+export function removeTree(dir: string) {
+  // resolved, because a link's path with a separator at its end means the folder behind it
+  const top = path.resolve(dir)
+  for (let tries = 1; ; tries++) {
+    const error = removeOnce(top)
+    if (!error) return
+    if (tries > 5) throw error
+    const until = Date.now() + 100 * tries
+    while (Date.now() < until) {
+      /* a short synchronous wait, as in renameRetrying: the callers are synchronous */
+    }
+  }
+}
+
+/**
+ * Whether this is a folder and no link. On Windows the folder it is in says so, because lstat calls a
+ * mounted volume, and a junction by volume id, a folder. What is not found there is not entered.
+ */
+function isFolder(at: string): boolean {
+  if (!IS_WIN) return fs.lstatSync(at).isDirectory()
+  // the name may be in another case than on disk
+  const name = path.basename(at).toLowerCase()
+  const found = fs.readdirSync(path.dirname(at), { withFileTypes: true }).filter((e) => e.name.toLowerCase() === name)
+  return found.length > 0 && found.every((e) => e.isDirectory())
+}
+
+/** One go at it. What could not be removed is returned, not thrown, so that the rest still goes. */
+function removeOnce(at: string, isDir?: boolean): unknown {
+  let error: unknown
+  try {
+    if (isDir ?? isFolder(at)) {
+      // a link is no directory here, whatever it leads to
+      for (const e of fs.readdirSync(at, { withFileTypes: true })) error = removeOnce(path.join(at, e.name), e.isDirectory()) ?? error
+      if (!error) fs.rmdirSync(at)
+    } else fs.unlinkSync(at)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') error = e
+  }
+  return error
+}

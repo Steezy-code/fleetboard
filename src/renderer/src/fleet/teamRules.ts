@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { FleetState } from '@shared/fleet'
+import { teamIdOf, type FleetState } from '@shared/fleet'
 import { teamRuleAllowed } from '@shared/approvals'
 
 // One yes for a whole team. Four workers each stop to ask whether they may run `npm test`, and the
@@ -16,7 +16,8 @@ import { teamRuleAllowed } from '@shared/approvals'
 // The command's text is not all a rule is bound to: `npm test` runs whatever package.json says. A
 // rule carries a fingerprint of the files that define such commands, taken in the folder of the
 // console the user said yes to (main/teamrules.ts), and main answers for a member only while its own
-// folder still matches. A worker that rewrites the "test" script is asked again.
+// folder still matches. A worker that rewrites the "test" script is asked again. Allowing it for the
+// team on that card binds the rule to that worker's files, and the ones it was bound to ask again.
 //
 // ponytail: in memory, so a reload forgets the rules and the team asks again — the safe direction
 // to fail in. Persist them with the fleet state only if re-approving after a restart proves a chore.
@@ -35,17 +36,22 @@ export const useTeamRules = create<{ rules: TeamRule[] }>(() => ({ rules: [] }))
 /** The team a console is on, by its Lead's id; null for a console that is on no team. */
 export function teamOf(fleet: FleetState | null | undefined, consoleId: string): string | null {
   const m = fleet?.members[consoleId]
-  if (!m) return null
-  return m.role === 'lead' ? m.id : (m.leadId ?? null)
+  return m ? teamIdOf(m) : null
 }
 
 /** Whether "Allow for the team" may be offered for this console's command. */
 export const canRule = (fleet: FleetState | null | undefined, consoleId: string, command: string | undefined): command is string =>
   !!command && !!teamOf(fleet, consoleId) && teamRuleAllowed(command)
 
+/**
+ * The user said "Allow for the team": a new rule, or the one there is bound to these files instead of
+ * the ones it had. Called for that press and nothing else: a rule must never move to new files by itself.
+ */
 export function addRule(leadId: string, command: string, fingerprint: string) {
-  if (!teamRuleAllowed(command) || !fingerprint || ruleFor(leadId, command)) return
-  useTeamRules.setState((s) => ({ rules: [...s.rules, { leadId, command, fingerprint, at: Date.now() }] }))
+  const had = ruleOf(leadId, command)
+  if (!teamRuleAllowed(command) || !fingerprint || had?.fingerprint === fingerprint) return
+  const rule: TeamRule = { leadId, command, fingerprint, at: Date.now() }
+  useTeamRules.setState((s) => ({ rules: had ? s.rules.map((r) => (r === had ? rule : r)) : [...s.rules, rule] }))
 }
 
 export function removeRule(leadId: string, command: string) {

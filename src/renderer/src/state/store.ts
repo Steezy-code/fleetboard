@@ -19,6 +19,7 @@ import { baseName } from '../workbench/paths'
 import { mayDropUnsaved } from '../lib/unsaved'
 import { currentMotion } from '../ui/motion'
 import { motionDuration } from '@shared/motion'
+import type { Doubt } from '@shared/stop'
 
 /**
  * Per-window memory that outlives the page (a crash, a reload) but not the app: sessionStorage belongs
@@ -58,6 +59,13 @@ export interface Toast {
   action?: { label: string; run: () => void }
 }
 
+/**
+ * How long a toast stays, in ms: 4.2 s (9 s with a button), or 60 ms for each character when that is
+ * longer, and 20 s at most. A toast cannot be selected or brought back, so a reason of 300 characters
+ * needs the time it takes to read.
+ */
+export const toastMs = (text: string, action = false) => Math.max(action ? 9000 : 4200, Math.min(20_000, text.length * 60))
+
 export interface ConfirmRequest {
   id: string
   title: string
@@ -82,6 +90,8 @@ interface AppState {
   live: Record<string, boolean>
   /** the live ones whose process was started with auto-approval: what they do now, not the setting */
   approving: Record<string, boolean>
+  /** paused consoles whose pause is only in part, or not for sure */
+  doubts: Record<string, Doubt>
   /** node shown full-window (maximize button) */
   focusedNode: string | null
   panel: PanelState | null
@@ -368,6 +378,7 @@ export const useApp = create<AppState>((set, get) => {
     statuses: {},
     live: {},
     approving: {},
+    doubts: {},
     focusedNode: null,
     panel: null,
     drawer: null,
@@ -385,13 +396,14 @@ export const useApp = create<AppState>((set, get) => {
       set({
         live: Object.fromEntries(live.map((l) => [l.id, true])),
         approving: Object.fromEntries(live.filter((l) => l.autoApproves).map((l) => [l.id, true])),
+        doubts: Object.fromEntries(live.flatMap((l) => (l.doubt ? [[l.id, l.doubt]] : []))),
         statuses: Object.fromEntries(live.map((l) => [l.id, l.status]))
       })
       // the page was reloaded (after a crash, or by hand): back to the board it showed
       const reopen = windowSession.get(OPEN_PROJECT)
       if (reopen && !get().project) await get().openProject(reopen)
       if (await invoke<boolean>('app:crashRecovered').catch(() => false))
-        get().toast(`The window crashed and was reloaded.${live.length ? ' Your consoles kept running.' : ''}`, 'warn')
+        get().toast(`The window crashed and was reloaded.${afterCrash(live.length, live.filter((l) => l.status === 'paused').length)}`, 'warn')
     },
     setSettings: async (patch) => {
       const settings = await request('store:setSettings', patch)
@@ -709,7 +721,7 @@ export const useApp = create<AppState>((set, get) => {
     toast: (text, tone = 'info', action) => {
       const id = uid('t')
       set((s) => ({ toasts: [...s.toasts, { id, text, tone, ...(action ? { action } : {}) }] }))
-      window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), action ? 9000 : 4200)
+      window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), toastMs(text, !!action))
     },
     confirm: (req) =>
       new Promise<boolean>((resolve) => {
@@ -741,6 +753,9 @@ export const useApp = create<AppState>((set, get) => {
       })
   }
 })
+
+/** What became of the consoles while the window was gone: a stopped board did not keep running. */
+export const afterCrash = (n: number, paused: number) => (!n ? '' : paused ? ` No console was closed: ${paused} of ${n} ${paused === 1 ? 'is' : 'are'} still paused.` : ' Your consoles kept running.')
 
 /** The active workspace (non-reactive read). */
 export const activeWs = (): Workspace | null => {

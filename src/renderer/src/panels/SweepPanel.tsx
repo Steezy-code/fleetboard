@@ -173,9 +173,12 @@ export default function SweepPanel() {
       'Name repos and PR numbers. End with one line on what can wait. No preamble, no headings, no tables. ' +
       'Do not use any tools or read files; everything you need is here.\n\n' +
       JSON.stringify(briefPayload(res))
-    const run = runCli({ prompt, cwd: homeDir || '/' }, (_c, all) => alive.current && setBrief(all))
-    cancelBrief.current = run.cancel
     try {
+      // everything it needs is in the prompt: a folder of the app's own, not the home folder and all it holds
+      const { assets } = await invoke<{ assets: string }>('app:paths')
+      if (!alive.current) return
+      const run = runCli({ prompt, cwd: assets }, (_c, all) => alive.current && setBrief(all))
+      cancelBrief.current = run.cancel
       const out = await run.promise
       if (!alive.current) return
       const text = (out.text || '').trim()

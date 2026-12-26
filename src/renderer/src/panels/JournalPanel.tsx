@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, CheckCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
-import { invoke } from '../lib/api'
+import { AlertTriangle, CheckCheck, ClipboardCheck, FolderOpen, GitMerge, Repeat, RefreshCw, ShieldAlert, SquareTerminal } from 'lucide-react'
+import { invoke, request } from '../lib/api'
 import { Drawer } from '../ui/Modal'
 
 // What happened while you were not watching, newest first (src/main/journal.ts writes it).
 //
-// A toast lives 4200 ms, so the night's loops, the goal verdicts, the team's merges and every prompt
+// A toast lives a few seconds, so the night's loops, the goal verdicts, the team's merges and every prompt
 // answered on your behalf used to leave nothing behind. The thing you want at 7am is to read down the
 // list once: so one line each, the time on the left, and "what did it decide" separable from the rest.
 
@@ -19,6 +19,7 @@ interface Entry {
 
 const ICONS: Record<string, typeof Repeat> = {
   loop: Repeat,
+  check: ClipboardCheck,
   prompt: ShieldAlert,
   fleet: GitMerge,
   guard: AlertTriangle,
@@ -64,7 +65,7 @@ export default function JournalPanel() {
       width={420}
       headerRight={
         <>
-          <button className="icon-btn sm" title="Open the folder" onClick={() => void invoke('journal:dir').then((d) => invoke('shell:openPath', d))}>
+          <button className="icon-btn sm" title="Open the folder" onClick={() => void request('journal:open')}>
             <FolderOpen size={13} />
           </button>
           <button className="icon-btn sm" title="Read it again" onClick={() => void load()}>
@@ -85,7 +86,7 @@ export default function JournalPanel() {
       ) : !shown.length ? (
         <div className="muted small" style={{ lineHeight: 1.5 }}>
           {group === 'all'
-            ? 'Nothing yet. Loops, goal verdicts, a team’s merges and anything answered on your behalf are written down here as they happen.'
+            ? 'Nothing yet. Loops, goal verdicts, a team’s checks and merges and anything answered on your behalf are written down here as they happen.'
             : 'Nothing of that kind in the last week.'}
         </div>
       ) : (

@@ -9,7 +9,7 @@ import { coerceCharter, type Charter } from '@shared/charter'
 const { useApp } = await import('@/state/store')
 const { clearGate, openGate, useCharter } = await import('@/fleet/charter')
 const { useFleet } = await import('@/engine/fleet')
-const { charterHead, fullCard, refreshInbox, runAction, useInbox } = await import('@/fleet/inboxModel')
+const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, useInbox } = await import('@/fleet/inboxModel')
 
 const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
 
@@ -282,6 +282,115 @@ describe('the Ready card', () => {
     assert.equal(item.kind === 'ready' && item.review?.blocked, false)
     assert.equal(labels(item)[0], 'Merge')
     assert.equal(item.actions[0]?.primary, true)
+  })
+})
+
+// ---------------------------------------------------------------- "Sent" means the agent will get it
+
+describe('a message main did not take is never reported as sent', () => {
+  let toasts: string[] = []
+  beforeEach(() => {
+    toasts = []
+    useApp.setState({ toast: (t: string) => void toasts.push(t), confirm: async () => true } as any)
+  })
+  const press = async (kind: string, label: string) => {
+    const item = (await list()).find((i) => i.kind === kind && labels(i).includes(label))
+    assert.ok(item, `a ${kind} card with ${label}`)
+    await runAction(item, labels(item).indexOf(label))
+  }
+  const ready = { leadId: lead.id, branch: 'fleet/x', summary: 'did it', commits: 2, files: ['src/a.ts'], at: 5 }
+
+  for (const [taken, said] of [[true, 'Sent to Rowan'], [false, 'Rowan is not running, so nothing was sent.']] as const) {
+    test(`a reply on a Ready card, ${taken ? 'taken' : 'refused'}`, async () => {
+      ipc.handle('fleet:userMessage', () => taken)
+      fleet({ members: { [lead.id]: lead }, ready })
+      const item = (await list()).find((i) => i.kind === 'ready')
+      const sent = item!.replyTo!.send('also cover the empty case')
+      await new Promise((r) => setTimeout(r, 10))
+      useCharter.getState().confirm()
+      await sent
+      assert.equal(ipc.callsTo('fleet:userMessage').length, 1)
+      assert.deepEqual(toasts, [said])
+    })
+  }
+
+  for (const [taken, said] of [[true, 'Asked Rowan for a status'], [false, 'Rowan is not running, so nothing was sent.']] as const) {
+    test(`asking a silent member for a status, ${taken ? 'taken' : 'refused'}`, async () => {
+      ipc.handle('fleet:userMessage', () => taken)
+      // a card of its own for each run: a notice acted on is not shown again
+      const quiet = { ...lead, id: `quiet-${taken}`, createdAt: Date.now() - 3 * 3600_000 }
+      fleet({ members: { [quiet.id]: quiet } })
+      await press('notice', 'Ask for a status')
+      assert.deepEqual(toasts, [said])
+      assert.equal((await list()).some((i) => i.key === `stalled:${quiet.id}`), !taken, taken ? 'acted on: the card goes' : 'nothing was sent: the card stays')
+    })
+  }
+
+  test('a red CI card and a review card stay when their Lead did not get them, and go when it did', async () => {
+    const { useCi } = await import('@/workbench/ciStore')
+    const { useFeedback } = await import('@/workbench/prFeedback')
+    const pr = { number: 3, title: 't', branch: 'feature', url: 'u', author: 'me', fork: false }
+    const comments = [{ id: 'c1', kind: 'comment', author: 'bob', body: 'nit', createdAt: '2026-01-01T00:00:00Z', url: 'u' }]
+    useCi.setState({ path: '/tmp/p', status: { ok: true, at: 1, branch: 'main', slug: 'o/r', runs: [], prs: [{ ...pr, isDraft: false, state: 'failing', checks: [{ name: 'test', state: 'failing', runId: 30 }] }] } } as any)
+    const keys = async () => (await list()).filter((i) => i.kind === 'notice').map((i) => i.key.split(':')[0])
+    useApp.setState((s) => ({ live: { [lead.id]: true }, settings: { ...s.settings, autoApprove: false } }))
+    ipc.handle('ci:failedLog', () => ({ ok: true, log: 'boom' }))
+    try {
+      // the Lead owns the branch when the card is pressed; before that it is anybody's, which is when it shows
+      const owned = () => fleet({ members: { [lead.id]: { ...lead, branch: 'feature' } } })
+      const free = () => fleet({ members: { [lead.id]: lead } })
+      for (const [name, label] of [['ci', 'Fix it'], ['review', 'Send to an agent']] as const) {
+        if (name === 'review') {
+          useCi.setState({ status: null } as any)
+          useFeedback.setState({ result: { ok: true, at: 1, viewer: 'me', prs: [{ ...pr, comments }] } } as any)
+        }
+        for (const taken of [false, true]) {
+          free()
+          ipc.handle('fleet:fromGitHub', () => taken)
+          const item = (await list()).find((i) => i.key.startsWith(`${name}:`))
+          assert.ok(item, `the ${name} card is there`)
+          owned()
+          await runAction(item, labels(item).indexOf(label))
+          free()
+          assert.equal((await keys()).includes(name), !taken, `${name}, ${taken ? 'taken' : 'refused'}`)
+        }
+      }
+    } finally {
+      useCi.setState({ path: null, status: null } as any)
+      useFeedback.setState({ result: null })
+    }
+  })
+
+  test("an answer to a question that is gone says so, and tells the bar it was not sent", async () => {
+    ipc.handle('fleet:answer', () => false)
+    fleet({ members: { [lead.id]: lead }, asks: [{ id: 'a1', from: lead.id, question: 'which?', options: ['x'], at: 1 }] })
+    const item = (await list()).find((i) => i.kind === 'ask')!
+    assert.equal(await item.replyTo!.send('the second'), false)
+    await press('ask', 'x')
+    assert.deepEqual(toasts, Array(2).fill('That question is no longer waiting for an answer, so nothing was sent.'))
+    ipc.handle('fleet:answer', () => true)
+    assert.equal(await item.replyTo!.send('the second'), true)
+    assert.equal(toasts.length, 2, 'the bar says it was sent, not this')
+  })
+
+  test('an answer to a Lead that has stopped is said to wait for it, not to have been sent', async () => {
+    fleet({ members: { [lead.id]: lead }, asks: [{ id: 'a1', from: lead.id, question: 'which?', options: ['x'], at: 1 }] })
+    const item = (await list()).find((i) => i.kind === 'ask')!
+    assert.ok(item.kind === 'ask')
+    useApp.setState({ live: { [lead.id]: true } })
+    sayAnswered(item)
+    useApp.setState({ live: {} })
+    sayAnswered(item)
+    assert.deepEqual(toasts, ['Sent to Rowan', 'Rowan has stopped. It gets your answer when you start it again.'])
+  })
+
+  test('discarding a team that is gone says nothing was discarded', async () => {
+    ipc.handle('fleet:discard', () => false)
+    await discardTeam('p', lead.id)
+    assert.deepEqual(toasts, ['That team is no longer there, so nothing was discarded.'])
+    ipc.handle('fleet:discard', () => true)
+    await discardTeam('p', lead.id)
+    assert.equal(toasts.length, 1)
   })
 })
 

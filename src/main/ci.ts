@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import type { MainContext } from './context'
 import { which } from './env'
+import { allowedPath } from './roots'
 import { ghEnv, git, run } from './run'
 import { stripAnsi } from '@shared/ansi'
 import { isFailing } from '@shared/ci'
@@ -324,23 +325,31 @@ async function failedLog(cwd: string, runId: number): Promise<{ ok: true; log: s
 }
 
 export function register(ctx: MainContext) {
+  // gh carries the user's sign-in and reads the repository it is started in, so its folder is held to
+  // the ones Fleetboard may use, and refused in the words git.ts uses (roots.ts logs which it was)
   ctx.ipc.handle('ci:status', async (_e, cwd: string) => {
+    const abs = allowedPath(cwd, 'ci:status')
+    if (!abs) return { ok: false, at: Date.now(), error: 'Folder not found', reason: 'not-repo' } satisfies CiStatus
     try {
-      return await status(cwd)
+      return await status(abs)
     } catch (e: any) {
       return { ok: false, at: Date.now(), error: e?.message ?? String(e), reason: 'error' } satisfies CiStatus
     }
   })
   ctx.ipc.handle('ci:prFeedback', async (_e, cwd: string) => {
+    const abs = allowedPath(cwd, 'ci:prFeedback')
+    if (!abs) return { ok: false, at: Date.now(), error: 'Folder not found' } satisfies PrFeedbackResult
     try {
-      return await prFeedback(cwd)
+      return await prFeedback(abs)
     } catch (e: any) {
       return { ok: false, at: Date.now(), error: e?.message ?? String(e) } satisfies PrFeedbackResult
     }
   })
   ctx.ipc.handle('ci:failedLog', async (_e, cwd: string, runId: number) => {
+    const abs = allowedPath(cwd, 'ci:failedLog')
+    if (!abs) return { ok: false, error: 'Folder not found' }
     try {
-      return await failedLog(cwd, runId)
+      return await failedLog(abs, runId)
     } catch (e: any) {
       return { ok: false, error: e?.message ?? String(e) }
     }

@@ -52,7 +52,7 @@ export const INVOKE_CHANNELS = [
   "git:status",
   "goal:check",
   "journal:append",
-  "journal:dir",
+  "journal:open",
   "journal:read",
   "knowledge:read",
   "pdf:fromHtml",
@@ -65,6 +65,7 @@ export const INVOKE_CHANNELS = [
   "profiles:saveCurrent",
   "pty:answer",
   "pty:answerByRule",
+  "pty:askReason",
   "pty:buffer",
   "pty:deliver",
   "pty:info",
@@ -74,8 +75,10 @@ export const INVOKE_CHANNELS = [
   "pty:prompt",
   "pty:resume",
   "pty:ruleFingerprint",
+  "pty:say",
   "pty:spawn",
   "pty:tail",
+  "pty:teamRules",
   "recovery:apply",
   "recovery:export",
   "recovery:import",
@@ -104,6 +107,9 @@ export const INVOKE_CHANNELS = [
   "solo:remove",
   "solo:sweep",
   "starter:goals",
+  "stop:pauseAll",
+  "stop:resume",
+  "stop:state",
   "store:forgetProject",
   "store:getGlobal",
   "store:loadProject",
@@ -157,6 +163,7 @@ export const EVENT_CHANNELS = [
   "fs:grantDropped",
   "pty:activity",
   "pty:data",
+  "pty:doubt",
   "pty:exit",
   "pty:held",
   "pty:lostSession",
@@ -166,6 +173,8 @@ export const EVENT_CHANNELS = [
   "pty:status",
   "pty:write",
   "remote:changed",
+  "remote:paused",
+  "stop:changed",
   "remote:status",
   "store:recovered",
   "sweep:progress",
@@ -182,7 +191,7 @@ const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'o
 const projectId = (v: unknown) => str(v) && /^[\w-]+$/.test(String(v))
 const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 
-const stringFirst = new Set(['store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:openPr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
+const stringFirst = new Set(['stop:state', 'stop:pauseAll', 'stop:resume', 'store:projectId', 'store:loadProject', 'store:forgetProject', 'store:getGlobal', 'fs:read', 'fs:tree', 'fs:exists', 'fs:mkdir', 'fs:stat', 'fs:grantDropped', 'shell:openExternal', 'shell:openPath', 'shell:showItem', 'cli:cancel', 'pty:kill', 'pty:pause', 'pty:resume', 'pty:buffer', 'pty:tail', 'pty:prompt', 'pty:info', 'pty:ruleFingerprint', 'fleet:state', 'fleet:isolation', 'fleet:diff', 'fleet:discard', 'fleet:done', 'fleet:openPr', 'fleet:mergeReady', 'fleet:revertMerge', 'fleet:runCheck', 'fleet:checkOff', 'ci:status', 'ci:failedLog', 'ci:prFeedback', 'git:isRepo', 'git:init', 'git:status', 'git:diff', 'git:show', 'git:commit', 'git:log', 'git:push', 'git:pull', 'git:fetch', 'git:branches', 'git:checkout', 'git:remote', 'git:prList'])
 
 /** Validate high-privilege requests before touching a process, filesystem or shell. */
 export function validateIpc(channel: string, args: unknown[]): void {
@@ -192,7 +201,7 @@ export function validateIpc(channel: string, args: unknown[]): void {
   let ok = args.length <= 8
   switch (channel) {
     case 'pty:spawn': ok &&= obj(a) && str(a.id) && str(a.agentId) && str(a.cwd); break
-    case 'pty:write': case 'pty:deliver': case 'fs:writeBase64': case 'goal:check':
+    case 'pty:write': case 'pty:deliver': case 'pty:say': case 'pty:askReason': case 'fs:writeBase64': case 'goal:check':
     case 'fleet:verifyReady': case 'fleet:userMessage': case 'fleet:fromGitHub': case 'fleet:answer':
     case 'pdf:fromHtml': ok &&= str(a) && str(b); break
     case 'solo:create': ok &&= str(a) && projectId(b) && str(c); break
@@ -211,8 +220,10 @@ export function validateIpc(channel: string, args: unknown[]): void {
     case 'store:saveProject': ok &&= obj(a) && str(a.id) && str(a.path) && Array.isArray(a.workspaces); break
     case 'recovery:apply': case 'recovery:preview': ok &&= str(a) && args.length === 1; break
     case 'store:setSettings': ok &&= obj(a); break
+    case 'stop:pauseAll': ok &&= Array.isArray(b) && b.every(str); break
     case 'store:setGlobal': ok &&= str(a) && !['__proto__', 'constructor', 'prototype'].includes(String(a)); break
     case 'remote:enable': ok &&= ['tailscale', 'lan', 'local'].includes(String(a)); break
+    case 'pty:teamRules': ok &&= Array.isArray(a) && a.every((r) => obj(r) && str(r.leadId) && str(r.command) && str(r.fingerprint)); break
     case 'pty:answer': case 'pty:answerByRule': ok &&= str(a) && obj(b) && (str(b.option) || typeof b.yes === 'boolean' || b.enter === true) && (b.seen === undefined || str(b.seen)) && (channel !== 'pty:answerByRule' || (str(c) && str(d) && str(e))); break
   }
   if (!ok) throw new Error(`Invalid arguments for ${channel}`)

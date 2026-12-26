@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { PtySpawnRequest } from '@shared/types'
-import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask } from '@shared/fleet'
-import { LINKED_DIRS, emptyFleet } from '@shared/fleet'
+import type { FleetAsk, FleetMember, FleetMessage, FleetReady, FleetRole, FleetState, FleetTask, StartLeadRequest } from '@shared/fleet'
+import { LINKED_DIRS, emptyFleet, teamIdOf } from '@shared/fleet'
 import type { Charter } from '@shared/charter'
 import { charterMessage, coerceCharter } from '@shared/charter'
 import { excludedBy } from '@shared/mergeReview'
@@ -22,6 +22,7 @@ import { homeOf, linkPath } from './platform'
 import { newSecret, refuse, sameSecret } from './localserver'
 import { findTask, guessTask } from './plan'
 import { geminiTeamHome, geminiTrusts, removeGeminiTeamHome } from './gemini-home'
+import { stopState } from './stop'
 import { observeCheck, outsideWork, runCheck, startLive, stopCheck, stopLive } from './live'
 
 // Lead/worker teams. Every fleet console is connected to this local MCP server, which gives the lead
@@ -205,7 +206,8 @@ export function unlinkHeavyDirs(wt: string): boolean {
   for (const d of LINKED_DIRS) {
     const p = path.join(wt, d)
     try {
-      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.rmSync(p)
+      // not rmSync: in Electron it takes a junction for a folder and refuses
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(p)
     } catch {
       return false
     }
@@ -312,14 +314,7 @@ async function removeWorktree(s: FleetState, m: FleetMember, deleteBranch: 'merg
   if (!ownWorktree(m, Object.values(s.members), treesDir)) return
   const kept = await keepUncommitted(s, m)
   if (kept === 'failed') return
-  for (const d of LINKED_DIRS) {
-    const p = path.join(m.cwd, d)
-    try {
-      if (fs.lstatSync(p).isSymbolicLink()) fs.rmSync(p)
-    } catch {
-      /* not there */
-    }
-  }
+  unlinkHeavyDirs(m.cwd)
   const rm = await git(projectPath, ['worktree', 'remove', '--force', m.cwd])
   if (!rm.ok) return trouble(s, `${m.name}'s folder could not be removed (${rm.err.slice(0, 160)}); it is kept at ${m.cwd}.`)
   const how = branchToDelete(deleteBranch, kept)
@@ -427,6 +422,8 @@ export function fleetLaunch(req: PtySpawnRequest, loginEnvFor: Record<string, st
   if (m.agentId === 'gemini') {
     // Gemini takes MCP servers only from settings: a home of its own with the fleet server added
     env.GEMINI_CLI_HOME = geminiTeamHome(m.id, { url, token: memberToken(m.id) }, loginEnvFor)
+    // its settings name the variable, as Claude's config does: the token is only in the environment
+    env.FB_MCP_TOKEN = memberToken(m.id)
     const args: string[] = []
     if (m.role === 'worker') args.push(...(agentById('gemini')?.editsArgs ?? []))
     // its worktree is a new folder: trusted for this session when the user trusts the project itself
@@ -442,6 +439,12 @@ export function fleetLaunch(req: PtySpawnRequest, loginEnvFor: Record<string, st
 
 /** Whether a console belongs to a team (its launch arguments come from fleetLaunch). */
 export const isTeamConsole = (id: string) => !!memberOf(id)
+
+/** The team a console is on, by its Lead's id; null for a console that is on no team. */
+export function teamOfConsole(id: string): string | null {
+  const found = memberOf(id)
+  return found ? teamIdOf(found.m) : null
+}
 
 // ---------------------------------------------------------------- messaging
 
@@ -552,6 +555,8 @@ function deliverTick() {
 
 /** Ask the board to add a node for a new team console, then start its process. */
 async function startConsole(s: FleetState, m: FleetMember) {
+  // asked for just before a panic stop froze its Lead: the stop did not see it, so it must not start now
+  if (m.leadId && stopState(s.projectId).paused.includes(m.leadId)) throw new Error('the board was paused before it had started. Its Lead can start it again after Resume.')
   // before the board can mount the node and start it: this is a first start, not a restart
   startedThisRun.add(m.id)
   const reqId = uid('req')
@@ -567,7 +572,9 @@ async function startConsole(s: FleetState, m: FleetMember) {
   await ctx.ptys.spawn({ id: m.id, agentId: m.agentId, cwd: m.cwd, cols: 100, rows: 30 })
 }
 
-function pickName(s: FleetState, wanted?: string) {
+/** A free name for a member: the one the Lead asked for, reduced to plain characters since a model wrote it, else the next usual one. */
+export function pickName(s: FleetState, asked?: unknown) {
+  const wanted = (typeof asked === 'string' ? asked : '').replace(/\s+/g, ' ').replace(/[^A-Za-z0-9 _-]/g, '').replace(/ +/g, ' ').trim().slice(0, 40).trim()
   const used = new Set(Object.values(s.members).filter((m) => m.status !== 'closed').map((m) => m.name.toLowerCase()))
   if (wanted && !used.has(wanted.toLowerCase())) return wanted
   for (let round = 1; round < 9; round++)
@@ -601,7 +608,7 @@ export function leadRestartNote(o: { how: string; team: string; task: string; ch
   return `[Fleet] ${o.how}${goal} Team: ${o.team}. Merge any finished work that is not merged yet, call fleet_wait for reports, then carry on.`
 }
 
-export async function startLead(opts: { projectId: string; projectPath: string; goal: string; agentId?: string; /** short display name (playbooks pass one; the goal is the full brief) */ title?: string; /** what the user agreed the job is; without one the Lead is given `goal` as typed */ charter?: Charter }): Promise<FleetMember> {
+export async function startLead(opts: StartLeadRequest): Promise<FleetMember> {
   if (!port) throw new Error('Teams are unavailable: Fleetboard could not start its local team server. The log says why.')
   const agentId = opts.agentId ?? ctx.settings().teamAgent ?? 'claude'
   if (!TEAM_AGENTS.includes(agentId)) throw new Error('This CLI cannot join a team: ' + agentId)
@@ -1003,7 +1010,9 @@ async function callTool(callerId: string, name: string, raw: unknown, signal?: A
         if (ref) delete ref.owner
         await dismiss(s, w, 'merged')
         changed(s)
-        return fail(`${w.name} could not start: ${String(e?.message ?? e).slice(0, 300)}`)
+        const why = `${w.name} could not start: ${String(e?.message ?? e).slice(0, 500)}`
+        trouble(s, why)
+        return fail(why)
       }
       post(s, { from: m.id, to: id, kind: 'brief', text: briefFor(w, m, s.charter?.wontTouch) })
       return text(
@@ -1186,12 +1195,18 @@ async function dismiss(s: FleetState, m: FleetMember, branch: 'merged' | 'force'
   // session into them again (Gemini CLI saves on SIGHUP)
   await ctx.ptys.stop(m.id)
   await removeWorktree(s, m, branch)
-  if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
-  if (m.agentId === 'antigravity' || m.agentId === 'freebuff') {
-    try { removeAgentProfile(m.agentId, m.id) } catch (e) { logError('fleet', 'Could not remove stopped agent profile: ' + String(e)) }
+  try {
+    if (m.agentId === 'gemini') removeGeminiTeamHome(m.id)
+    if (m.agentId === 'antigravity' || m.agentId === 'freebuff') removeAgentProfile(m.agentId, m.id)
+  } catch (e) {
+    // one that is still held stays, and the member and the rest of its team are dismissed all the same
+    logError('fleet', 'Could not remove stopped agent profile: ' + String(e))
   }
-  // its MCP config holds its bearer token
-  fs.rmSync(mcpFile(m.id), { force: true })
+  try {
+    fs.rmSync(mcpFile(m.id), { force: true })
+  } catch (e) {
+    logError('fleet', `Could not remove the MCP config of a stopped member, ${mcpFile(m.id)}: ${String(e)}`)
+  }
   changed(s)
 }
 
@@ -1405,7 +1420,7 @@ export async function register(c: MainContext) {
     const controller = new AbortController()
     verifications.set(projectId, controller)
     try {
-      const run = await observeCheck(lead.cwd, command, head, controller.signal)
+      const run = await observeCheck(s, lead.cwd, command, head, controller.signal)
       if (controller.signal.aborted || s.ready !== ready) throw new Error('The Ready card changed during the check; look again')
       ready.evidence = { command, run }
       changed(s)
@@ -1417,7 +1432,7 @@ export async function register(c: MainContext) {
   // team state already holds) once it has passed.
   const teamFolder = (p: unknown, what: string): string | null => (typeof p === 'string' && path.isAbsolute(p) && allowedPath(p, what) ? p : null)
   ipc.handle('fleet:state', (_e, projectId: string, projectPath?: string) => state(projectId, teamFolder(projectPath, 'fleet:state') ?? ''))
-  ipc.handle('fleet:startLead', (_e, opts: Parameters<typeof startLead>[0]) => {
+  ipc.handle('fleet:startLead', (_e, opts: StartLeadRequest) => {
     const projectPath = teamFolder(opts?.projectPath, 'fleet:startLead')
     if (!projectPath) throw new Error(outsideMessage(opts?.projectPath))
     return startLead({ ...opts, projectPath })
@@ -1433,15 +1448,26 @@ export async function register(c: MainContext) {
     acks.get(reqId)?.(v ?? {})
     acks.delete(reqId)
   })
+  /**
+   * A member a message can still reach: on its team, with a console running or being started (one that
+   * is starting, busy or paused gets it when it is ready). For anyone else the handlers below answer false and queue nothing, because
+   * the board says "Sent" on a true.
+   */
+  const reachable = (id: string) => {
+    const f = memberOf(id)
+    if (!f || f.m.status === 'closed') return null
+    const status = ctx.ptys.status(id)
+    return (status && status !== 'exited') || ctx.ptys.isStarting(id) ? f : null
+  }
   /** The user writes to a team member (usually the lead). */
   ipc.handle('fleet:userMessage', (_e, toId: string, text: string) => {
-    const f = memberOf(toId)
+    const f = reachable(toId)
     if (!f) return false
     post(f.s, { from: 'user', to: toId, kind: 'goal', text })
     return true
   })
   ipc.handle('fleet:fromGitHub', (_e, toId: string, text: string) => {
-    const f = memberOf(toId)
+    const f = reachable(toId)
     if (!f) return false
     post(f.s, { from: GITHUB, to: toId, kind: 'message', text: String(text) })
     return true

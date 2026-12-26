@@ -6,6 +6,8 @@ import type { MainContext } from './context'
 import { readRegularText } from './paths'
 import { writeText } from './fsops'
 import { userEnv } from './env'
+import { removeTree } from './platform'
+import { allowedPath, outsideMessage } from './roots'
 
 // Claude Code skills: folders with a SKILL.md (YAML frontmatter name + description) under
 // ~/.claude/skills/ (personal) and <project>/.claude/skills/ (shared with the repo).
@@ -23,7 +25,14 @@ export interface SkillInfo {
 }
 
 const userRoot = () => path.join(userEnv().CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills')
-const projectRoot = (projectPath: string) => path.join(projectPath, '.claude', 'skills')
+/**
+ * The project's skills folder, or null: with no project, or one that is not a folder Fleetboard may use.
+ * The checks below hold a path to this folder, so whoever names the project decides what they allow.
+ */
+function projectRoot(projectPath?: string): string | null {
+  const abs = projectPath ? allowedPath(projectPath, 'skills') : null
+  return abs && path.join(abs, '.claude', 'skills')
+}
 /** a skill is prose: far more than this is not one */
 const MAX_SKILL = 2 * 1024 * 1024
 
@@ -87,7 +96,7 @@ const slugify = (s: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
 
-const rootsFor = (projectPath?: string) => [userRoot(), projectPath ? projectRoot(projectPath) : null].filter(Boolean) as string[]
+const rootsFor = (projectPath?: string) => [userRoot(), projectRoot(projectPath)].filter(Boolean) as string[]
 
 function insideRoots(p: string, projectPath?: string) {
   const r = path.resolve(p)
@@ -102,11 +111,14 @@ function isRoot(p: string, projectPath?: string) {
 
 export function register(ctx: MainContext) {
   const { ipc } = ctx
-  ipc.handle('skills:list', (_e, projectPath?: string) => ({
-    user: listIn(userRoot(), 'user'),
-    project: projectPath ? listIn(projectRoot(projectPath), 'project') : [],
-    roots: { user: userRoot(), project: projectPath ? projectRoot(projectPath) : null }
-  }))
+  ipc.handle('skills:list', (_e, projectPath?: string) => {
+    const project = projectRoot(projectPath)
+    return {
+      user: listIn(userRoot(), 'user'),
+      project: project ? listIn(project, 'project') : [],
+      roots: { user: userRoot(), project }
+    }
+  })
 
   ipc.handle('skills:read', (_e, file: string, projectPath?: string) => {
     if (!insideRoots(file, projectPath)) throw new Error('Not a skill file')
@@ -124,6 +136,7 @@ export function register(ctx: MainContext) {
     'skills:create',
     (_e, req: { scope: 'user' | 'project'; projectPath?: string; name: string; description: string; body?: string }) => {
       const root = req.scope === 'project' && req.projectPath ? projectRoot(req.projectPath) : userRoot()
+      if (!root) throw new Error(outsideMessage(req.projectPath))
       const slug = slugify(req.name)
       if (!slug) throw new Error('Give the skill a name')
       const dir = path.join(root, slug)
@@ -142,7 +155,7 @@ export function register(ctx: MainContext) {
 
   ipc.handle('skills:delete', (_e, dir: string, projectPath?: string) => {
     if (!insideRoots(dir, projectPath) || !fs.existsSync(path.join(dir, 'SKILL.md'))) throw new Error('Not a skill folder')
-    fs.rmSync(dir, { recursive: true, force: true })
+    removeTree(dir)
     return true
   })
 

@@ -1,5 +1,5 @@
 // The night log: what the app did while nobody was watching, and what it agreed to on their behalf.
-// A toast lives 4200 ms, so before this there was nothing to read in the morning.
+// A toast lives a few seconds, so before this there was nothing to read in the morning.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

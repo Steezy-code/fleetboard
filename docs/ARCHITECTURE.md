@@ -14,19 +14,22 @@ src/shared/recovery.ts   BoardPreview / SnapshotInfo, and portableBoard(): valid
                          start processes (launch mode, command, profile)
 src/shared/ipc.ts, ipc-contract.ts  channel payload validation; the typed IpcContract and UNTYPED_CHANNELS
 src/main/                Electron main process
+  startup.ts             imported first by index.ts: what must be so before anything can start a program
   index.ts               window, core IPC (pty:*, pdf:fromHtml, win:*, app:*), registers modules
   context.ts             MainContext passed to each module's register(ctx)
   ipc.ts                 guardedIpc: only our window's top frame may call a handler; payloads checked by shared/ipc.ts
   env.ts                 loginEnv() (the login shell's environment, read once), which(bin)
   paths.ts               ~/.fleetboard folders (FLEETBOARD_HOME overrides), writeJsonAtomic, readRegularText
-  roots.ts               which paths the fs handlers, fbfile:// and git may touch: the project, what the
+  roots.ts               which paths IPC handlers and fbfile:// may touch: the project, what the
                          user granted, the app's own folders minus its private parts (sign-ins, tokens,
                          board files, app.json). allowedPath() returns the path as checked: act on that one
   teamrules.ts           what a team rule is bound to besides its command: a fingerprint of the files
-                         that define commands (package.json, Makefile, runner configs) in a console's folder
+                         that define commands (package.json, Makefile, runner configs) in a console's folder;
+                         whyAsked() names the check that left a command to the user, for the card and the phone
   platform.ts            Linux/Windows differences in one place: console shell (PowerShell on Windows),
                          PATHEXT lookup, npm .cmd wrappers run as node <script>, kill a process tree,
-                         junctions instead of symlinks, forward-slash paths for the renderer.
+                         junctions instead of symlinks, forward-slash paths for the renderer; removeTree,
+                         the one way the app deletes a folder with its contents: links in it are never entered
   pty.ts                 PtyManager: real PTYs (node-pty), raw buffer, answer(), onSpawn/onExit listeners;
                          closing a console ends an agent CLI's whole process group (a shell's like a terminal)
   orphans.ts             the consoles running, on disk: the next launch ends what a run that died left running
@@ -78,7 +81,8 @@ src/main/                Electron main process
   transcripts.ts         every Claude Code, Codex and Gemini CLI conversation on this computer: list, search, context size (reads only)
   starter.ts             first goals for an empty board, read from the repo (a plan, a TODO), never generated
   activity.ts            what a console is doing, from the tool-call bullets its terminal shows
-  suspend.ts             pause on Windows: a console's process tree frozen through Windows' own suspend
+  suspend.ts             pause: a console's process tree frozen (Windows' own suspend, SIGSTOP elsewhere), and what Resume has to thaw; ends a tree that is still growing
+  stop.ts                panic stop: pauses a board's running consoles and keeps which, per board, for Resume
   usage.ts               token usage from the CLIs' own logs, read on from where the last read stopped
   profiles.ts            several sign-ins per CLI (its config dir per profile)
 src/shared/prompt.ts     Prompt / PromptAnswer: a question a console is waiting on, and how to answer it
@@ -97,9 +101,11 @@ src/renderer/src/
   workbench/paths.ts     the renderer's path maths: joinPath, dirname, baseName, relativeTo, isInside
   state/store.ts         zustand store useApp (project, workspaces, nodes, groups, wires, ink, panels, toasts, confirm)
   engine/consoles.ts     spawnConsoles(), sendToConsole(), killConsoles(), pauseAll/resumeAll, resolveTargets(), consoleTail(), onConsoleData()
+  engine/panic.ts        panic stop: the shortcut and what the top bar says; main/stop.ts does it and keeps what it paused
   engine/limits.ts       pauses a console that used its token limit (shared/limit.ts), from usage.ts totals
   engine/popouts.ts      which consoles are in windows of their own; chrome/Popouts.tsx draws into them with a
-                         portal: they are the board's page, have no preload and are not trusted senders
+                         portal: they are the board's page, have no preload and are not trusted senders. A key pressed there
+                         does not reach the board's window, so the panic shortcut is wired in each
   engine/engines.ts      registerEngine(fn) — background engines started once at boot
   board/                 Board (pan/zoom/marquee/drop), NodeFrame, GroupFrame, Wires, InkLayer, BoardOverlays
   nodes/registry.tsx     NODE_DEFS: node type → component; nodes/*Node.tsx
@@ -162,8 +168,9 @@ src/renderer/src/
   and `pty:tail` (rendered text, not the raw stream). Answer a question with `pty:answer` (it re-reads the
   live screen and refuses if the question changed); never type option digits blindly.
 - **Local HTTP servers** take a per-run secret (hooks: in the URL, from the console's environment; fleet
-  MCP: a bearer token in the console's environment for Claude and Codex — Claude's 0600 config file names
-  the variable — and in its own settings file for Gemini; never on a command line) and
+  MCP: a bearer token in the console's environment for Claude, Codex and Gemini — Claude's 0600 config file
+  and Gemini's settings name the variable — and in its own profile file for Antigravity and Freebuff; never
+  on a command line) and
   check requests with `refuse()` (no browser Origin, Host must be 127.0.0.1/localhost). A fleet tool call is
   then checked against the caller's **role**: `tools/list` only decides what a member is told about.
 - **IPC is typed through `IpcContract`** (`shared/ipc-contract.ts`) and called with `request()`. The older
@@ -196,7 +203,9 @@ src/renderer/src/
   model API (test/support/mock-responses.ts), so no account is needed.
 - test/unit/agent-flags.test.ts checks every flag passed to Claude Code, Codex and Gemini CLI against the
   installed CLI's `--help` (skipped for a CLI that is not installed; `FLEETBOARD_CLI_PATH` adds places to
-  look). CLIs drop flags: run it after upgrading one.
+  look). CLIs drop flags: run it after upgrading one. It also fails when an installed one is newer than
+  `TESTED` (src/shared/capabilities.ts), the newest version any cast was recorded with (which screens is
+  noted there): re-record, then raise it.
 - test/e2e/leaks.test.ts opens and closes panels, consoles and workspaces over and over and checks that
   memory, DOM nodes, listeners and processes do not pile up.
 - **Invariant tests** encode rules a reviewer would otherwise have to remember. They read the source, so
@@ -204,14 +213,17 @@ src/renderer/src/
   modules may import `marked`; every raw-HTML site sits in a file that names a sanitizer; no secret from
   `Math.random`), `argv-safety.test.ts` (every `headless` definition in the AGENTS catalogue wraps its
   prompt in `promptArg`), `fleet-roles.test.ts` (`callTool` consults `toolDenial` before the first tool
-  runs). When you add an agent, a panel that renders HTML, or a fleet tool, these are what will fail.
+  runs), `handlers-confined.test.ts` (every IPC handler that takes a path confines it with `allowedPath`,
+  or is exempt there with a reason). When you add an agent, a panel that renders HTML, a fleet tool or an
+  IPC handler, these are what will fail.
 - Races show up under load, so CI runs the suite three files at a time (`FB_E2E_JOBS=3 npm run test:e2e`;
   the default is 1, which is what to use when reproducing a failure). That found a note opening as an
   empty editor, which one at a time never showed. `npm run test:e2e:one -- test/e2e/<file>.test.ts`
   runs a single file against the current build.
 - CI (.github/workflows/ci.yml) runs typecheck (twice: `tsconfig.json` and `tsconfig.strict.json`),
   the linter, two `npm audit` passes, unit and end-to-end tests on Linux, and typecheck, unit tests,
-  a build and the Windows-specific e2e files (windows.test.ts, smoke.test.ts, solo-sessions.test.ts, claude-user.test.ts) on Windows. It runs on a pull request and on a push to master —
+  a build and the Windows-specific e2e files (windows.test.ts, windows-pause.test.ts, smoke.test.ts,
+  solo-sessions.test.ts, claude-user.test.ts) on Windows. It runs on a pull request and on a push to master —
   a branch with a pull request open would otherwise run all of it twice. The Windows installer is
   built on master as a packaging check and not kept: release.yml builds the shipped one from a
   vX.Y.Z tag on master, after the tests pass.

@@ -9,6 +9,7 @@ import { loginEnv, which } from './env'
 import { profileEnv } from './profiles'
 import { stripAnsi } from './pty'
 import { IS_WIN, killTree, launch, launchOptions } from './platform'
+import { allowedPath, outsideMessage } from './roots'
 
 // Headless one-shot runs of the user's own CLIs. Powers the planner, studios, memory scans,
 // handoff summaries and loop goal checks, on the subscription the CLI is already logged into.
@@ -37,6 +38,9 @@ const READ_ONLY_TOOLS = 'Read,Grep,Glob'
 
 export function register(ctx: MainContext) {
   ctx.ipc.handle('cli:run', async (_e, req: CliRunRequest) => {
+    // read-only is not harmless: the CLI reads whatever is under its folder without asking
+    const cwd = allowedPath(req.cwd, 'cli:run')
+    if (!cwd) throw new Error(outsideMessage(req.cwd, true))
     const settings = ctx.settings()
     // a run that names no agent is one of the planner's, which reads untrusted text: never a CLI that may write
     const agentId = req.agentId ?? readOnlyAgent(settings.plannerAgent)
@@ -77,7 +81,7 @@ export function register(ctx: MainContext) {
       let child: ChildProcess
       try {
         const l = launch(bin, args, env)
-        child = spawn(l.file, l.args, { cwd: req.cwd, env, stdio: [isClaude || isAntigravity ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...launchOptions(l) })
+        child = spawn(l.file, l.args, { cwd, env, stdio: [isClaude || isAntigravity ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...launchOptions(l) })
       } catch (e) {
         cleanup()
         return resolve({ code: 1, text: String(e) })

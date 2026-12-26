@@ -1,10 +1,11 @@
 import { create } from 'zustand'
-import { invoke } from '../lib/api'
+import { invoke, request } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { isLive, sendToConsole, spawnConsoles } from '../engine/consoles'
-import { useFleet } from '../engine/fleet'
+import { delivered, useFleet } from '../engine/fleet'
 import { useCi } from './ciStore'
 import { maySpendOn } from '../engine/guards'
+import { stopHolds } from '../engine/panic'
 import { journal } from '../lib/journal'
 import type { PrComment, PrFeedback, PrFeedbackResult } from '../../../main/ci'
 
@@ -165,6 +166,10 @@ export async function routeFeedback(pr: PrFeedback, opts: { list?: PrComment[]; 
   if (!app.project) return null
   const list = opts.list ?? (unsent(pr).length ? unsent(pr) : pr.comments)
   if (!list.length) return null
+  if (opts.auto && stopHolds()) {
+    app.toast(`The board is paused, so the review comments on PR #${pr.number} were not sent to an agent. Send them from the CI drawer.`, 'warn')
+    return null
+  }
   const msg = feedbackMessage(pr, list)
   const owner = ownerOf(pr)
   if (owner && autoApproves(owner.id)) {
@@ -180,8 +185,9 @@ export async function routeFeedback(pr: PrFeedback, opts: { list?: PrComment[]; 
   if (owner && opts.auto && !maySpendOn(String(allConsoles().find((c) => c.id === owner.id)?.data.agentId ?? ''), 'sending review comments to an agent')) return null
   if (owner) {
     // to a Lead as reviewers' words, not as the user's goal, which its brief says is not to be questioned
-    if (owner.lead) await invoke('fleet:fromGitHub', owner.id, msg)
-    else sendToConsole(owner.id, msg)
+    if (owner.lead) {
+      if (!delivered(await request('fleet:fromGitHub', owner.id, msg), owner.name)) return null
+    } else sendToConsole(owner.id, msg)
     markSent(pr, list)
     app.toast(`Sent ${list.length} review comment${list.length === 1 ? '' : 's'} on PR #${pr.number} to ${owner.name}`, 'info')
     if (opts.auto) journal('pr.route', `${list.length} review comment${list.length === 1 ? '' : 's'} on PR #${pr.number} sent to ${owner.name}`, { pr: pr.number, consoleId: owner.id, comments: list.map((c) => c.id) })

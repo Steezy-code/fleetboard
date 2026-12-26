@@ -6,7 +6,7 @@ import { activeWs, allConsoles, useApp } from '../state/store'
 import { agentColor, agentLabel } from '../engine/consoles'
 import { STATUS_TEXT } from '../orchestration/fleet'
 import { nameOf, norm } from './actions'
-import { barConsole, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
+import { barConsole, isReply, runSlash, switchBar, tellClaude, toTeam, useBar, useToTeam } from './bar'
 import { ModelPicker } from './ModelPicker'
 import { parseSlash, slashOptions } from './slash'
 import { cancelPending, runCommand } from './planner'
@@ -14,7 +14,7 @@ import { cancelListening, toggleListening } from './stt'
 import { stopSpeaking } from './tts'
 import { useThread, useVoice } from './thread'
 import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
-import { cycleFront, frontItem, runAction, settled, toggleInbox, useInbox } from '../fleet/inboxModel'
+import { cycleFront, frontItem, runAction, sayAnswered, settled, toggleInbox, useInbox } from '../fleet/inboxModel'
 import { OracleOrb } from './OracleOrb'
 
 // Bottom command bar: orb · input (@mentions) · ^ thread · stop · Helm toggle · mic.
@@ -295,13 +295,13 @@ export function CommandInput({
     const f = primary && !useHelm.getState().card ? frontItem() : null
     // "/data" can be the answer to it: then only a command known here is one
     if (primary && (!f?.replyTo || parseSlash(t)?.known) && runSlash(t)) return void useBar.setState({ once: false })
-    if (f?.replyTo && !t.startsWith('@')) {
+    if (f?.replyTo && isReply(t)) {
       useThread.getState().add('user', `→ ${f.replyTo.label}: ${t}`, 'typed', t)
-      void f.replyTo.send(t)
+      const sent = Promise.resolve(f.replyTo.send(t))
       // only a reply that leaves at once is reported as sent: a charter is edited in front of you,
       // and work for a team waits at the gate, where the card that comes up is the feedback
       if (f.kind === 'charter') useApp.getState().toast('The charter now says that', 'ok')
-      else if (f.kind === 'ask') useApp.getState().toast(`Sent to ${f.replyTo.label}`, 'ok')
+      else if (f.kind === 'ask') void sent.then((ok) => ok && sayAnswered(f))
       return
     }
     // an answer to Oracle's card or to "confirm?", and "@name …", are the planner's in either mode

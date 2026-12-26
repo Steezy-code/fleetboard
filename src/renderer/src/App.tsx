@@ -4,6 +4,7 @@ import { useApp } from './state/store'
 import { SCHEMA_VERSION, type Recovery } from '@shared/types'
 import { request, errorText, fb, on, invoke } from './lib/api'
 import { wireConsoleEvents } from './engine/consoles'
+import { wirePanic } from './engine/panic'
 import { wireFleet } from './engine/fleet'
 import { startEngines } from './engine/engines'
 import { Board } from './board/Board'
@@ -74,6 +75,7 @@ export function App() {
   useEffect(() => {
     useApp.getState().init()
     wireConsoleEvents()
+    wirePanic()
     wireFleet()
     startEngines()
     /** Save the board now (the normal save is debounced), then quit. */

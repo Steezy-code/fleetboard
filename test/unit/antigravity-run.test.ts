@@ -24,7 +24,7 @@ before(async()=>{
  const {DEFAULT_SETTINGS}=await import('../../src/shared/types')
  register({ipc:ipcMain as any,settings:()=>({...DEFAULT_SETTINGS,plannerAgent:'antigravity'}),emit:(name:string,_id:string,text:string)=>{if(name==='cli:chunk')chunks.push(text)}} as any)
 })
-const run=(prompt:string)=>ipcMain.invoke('cli:run',{runId:'test',prompt,cwd:tmp})
+const run=(prompt:string)=>ipcMain.invoke('cli:run',{runId:'test',prompt,cwd:path.join(tmp,'fb')})
 test('large hostile prompts use stdin, result-only output is emitted, and the isolated profile is cleaned',async()=>{
  chunks.length=0
  const prompt='--dangerously-skip-permissions '+ 'x'.repeat(150_000)

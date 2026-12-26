@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { transformWithOxc } from 'vite'
+import { refusedHere } from './posix-only.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const ALIASES = [
@@ -48,6 +49,7 @@ export async function load(url, context, next) {
   }
   if (/\.(ts|tsx)$/.test(url) && url.startsWith('file:') && !url.includes('/node_modules/')) {
     const file = fileURLToPath(url)
+    if (refusedHere(file)) throw new Error(`${path.basename(file)} is for Linux and macOS only: on Windows it would start the real CLI (test/support/posix-only.mjs)`)
     const code = fs.readFileSync(file, 'utf8')
     const out = await transformWithOxc(code, file, {
       lang: file.endsWith('.tsx') ? 'tsx' : 'ts',

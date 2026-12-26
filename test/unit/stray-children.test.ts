@@ -50,7 +50,7 @@ before(async () => {
 
 test('quitting ends a headless run instead of leaving it to spend tokens', async () => {
   const before = new Set(pids())
-  const promise = ipcMain.invoke('cli:run', { runId: 'stray-1', prompt: 'hello', cwd: dir })
+  const promise = ipcMain.invoke('cli:run', { runId: 'stray-1', prompt: 'hello', cwd: path.join(dir, 'fb') })
   assert.ok(await until(() => pids().some((p) => !before.has(p))), 'the run started')
   const mine = pids().filter((p) => !before.has(p))
 

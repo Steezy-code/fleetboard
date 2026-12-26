@@ -1,8 +1,9 @@
 import { LayoutGrid, Lightbulb, Map as MapIcon, Minus, Plus, Scan } from 'lucide-react'
+import { PAUSE_REACH } from '@shared/stop'
 import { draftInBar } from '../voice/bar'
 import { zoomToSelection } from '../board/Board'
 import { useApp, activeWs } from '../state/store'
-import { consoleNodes, pauseAll, resumeAll, spawnConsoles } from '../engine/consoles'
+import { consoleNodes, pauseConsoles, resumeAll, spawnConsoles } from '../engine/consoles'
 import { CommandBar } from '../voice/CommandBar'
 import { BranchBadge } from './BranchBadge'
 import { CiBadge } from './CiBadge'
@@ -83,13 +84,13 @@ export function BottomBar() {
           Presets
         </button>
         {running && (
-          <button className="chip" onClick={() => pauseAll()}>
-            Pause all
+          <button className="chip" title={PAUSE_REACH} onClick={() => pauseConsoles(consoleNodes().map((n) => n.id))}>
+            Pause workspace
           </button>
         )}
         {paused && (
-          <button className="chip" title="Let the paused consoles go on" onClick={() => resumeAll()}>
-            Unpause all
+          <button className="chip" title="Let this workspace's paused consoles go on" onClick={() => resumeAll(consoleNodes().map((n) => n.id))}>
+            Unpause workspace
           </button>
         )}
         <button className="chip" onClick={() => app.openPanel('memory')}>

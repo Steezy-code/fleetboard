@@ -179,3 +179,110 @@ test('on Wi-Fi a link lasts a day; on Tailscale it lasts until New link', async 
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, old, 'Tailscale is encrypted: its link is kept')
   remoteStatus()
 })
+
+test('Pause all from the phone pauses the open board, needs the secret and its own origin, and is in the Night log', async () => {
+  const { register } = await import('../../src/main/remote')
+  const { saveProject } = await import('../../src/main/store')
+  const { read } = await import('../../src/main/journal')
+  const node = (id: string) => ({ id, type: 'console', x: 0, y: 0, w: 1, h: 1, z: 1, data: { name: id, agentId: 'claude' } })
+  const ws = (id: string, ids: string[]) => ({ id, name: id, nodes: ids.map(node), groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} })
+  saveProject({ schema: 1, id: 'pause-all', name: 'p', path: process.env.FLEETBOARD_HOME!, activeWorkspaceId: 'w1', lastOpened: 0, extras: {}, workspaces: [ws('w1', ['a', 'mine', 'stuck', 'half']), ws('w2', ['b'])] } as any)
+  const status = new Map([['a', 'working'], ['mine', 'paused'], ['stuck', 'idle'], ['b', 'needs-you'], ['half', 'working'], ['elsewhere', 'working']])
+  const ptys = {
+    startingIds: () => [],
+    list: () => [...status.keys()].map((id) => ({ id })),
+    status: (id: string) => status.get(id) ?? null,
+    // the answer waits for the freezes: they take a second or more, and may fail
+    pauseMany: async (ids: string[]) => {
+      await new Promise((r) => setTimeout(r, 20))
+      for (const id of ids) if (id !== 'stuck') status.set(id, 'paused')
+      return ids.map((id) => (id === 'stuck' ? 'failed' : id === 'half' ? 'partial' : 'ok'))
+    }
+  }
+  const handlers = new Map<string, (...a: any[]) => any>()
+  const events: unknown[][] = []
+  await register({ ipc: { handle: (ch: string, fn: any) => handlers.set(ch, fn) }, emit: (...e: unknown[]) => events.push(e), ptys } as any)
+  const u = new URL((await handlers.get('remote:enable')!({}, 'local')).url)
+  const post = (secret: string, more: Record<string, string> = {}) =>
+    fetch(`${u.origin}/api/pause-all`, { method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', ...more }, body: '{}' })
+  try {
+    assert.equal((await post('f'.repeat(48))).status, 401)
+    assert.equal((await post(u.hash.slice(1), { Origin: 'http://evil.example' })).status, 403)
+    assert.equal(status.get('a'), 'working', 'refused means nothing was paused')
+
+    const r = await post(u.hash.slice(1))
+    assert.equal(r.status, 200)
+    assert.deepEqual(await r.json(), { ok: false, paused: 3, notes: ['stuck could not be paused', 'half only in part: something it started is still running'], others: 1 })
+    assert.equal(status.get('a'), 'paused')
+    assert.equal(status.get('b'), 'paused', 'the other workspace too')
+    assert.equal(status.get('elsewhere'), 'working', 'not another project’s')
+    assert.deepEqual(events.filter(([ch]) => ch === 'stop:changed').at(-1), ['stop:changed', 'pause-all', { paused: ['a', 'b', 'half'], failed: ['stuck'], pausing: false }], 'the board is told which, for its Resume')
+    assert.deepEqual(events.at(-1), ['remote:paused', 'pause-all'])
+    const logged = read().filter((e) => e.kind === 'console.pause')
+    assert.deepEqual(logged.map((e) => e.text), ['your phone paused 3 consoles; stuck could not be paused; half only in part: something it started is still running'])
+  } finally {
+    await handlers.get('remote:disable')!({})
+  }
+})
+
+/** a CLI asking to run `npm test` */
+const command = {
+  reason: 'test',
+  kind: 'menu',
+  question: 'Would you like to run the following command?',
+  lines: ['Would you like to run the following command?', '$ npm test', '1. Yes, proceed (y)', '2. No (esc)'],
+  options: [{ label: 'Yes, proceed (y)', selected: true }, { label: 'No (esc)', selected: false }]
+}
+
+test('the phone is told why a command needs the user, and nothing for a prompt that is no command', async () => {
+  const { register, remoteState } = await import('../../src/main/remote')
+  const prompts: Record<string, unknown> = { a: command, b: { reason: 'test', kind: 'yes-no', question: 'Continue?', lines: ['Continue?'] } }
+  const ptys = { list: () => Object.keys(prompts).map((id) => ({ id, agentId: 'codex' })), status: () => 'needs-you', screen: (id: string) => ({ prompt: prompts[id] }), cwdOf: () => null }
+  await register({ ipc: { handle: () => {} }, emit: () => {}, ptys } as any)
+  const [a, b] = remoteState().approvals
+  assert.match(a!.detail ?? '', /npm test/)
+  assert.equal(a!.why, 'This console is not in a team.')
+  assert.equal(b!.why, undefined)
+})
+
+test("a team member's card on the phone is judged by its own team's rules, in its own folder", async (t) => {
+  const fs = await import('node:fs')
+  const http = (await import('node:http')).default
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const fleet = await import('../../src/main/fleet')
+  const { dirs } = await import('../../src/main/paths')
+  const { definitionFingerprint, setTeamRules } = await import('../../src/main/teamrules')
+  const { register, remoteState } = await import('../../src/main/remote')
+  const { emptyFleet } = await import('../../src/shared/fleet')
+  const folder = (script: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-remote-wt-'))
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: script } }))
+    return dir
+  }
+  const cwds: Record<string, string> = { same: folder('node --test'), other: folder('node --test && node extra.js'), stranger: folder('node --test') }
+
+  // teams as the app finds them on disk
+  const s = emptyFleet('p', cwds.same!)
+  const member = (id: string, leadId: string) => ({ id, name: id, role: 'worker' as const, leadId, agentId: 'codex', projectId: 'p', cwd: cwds[id]!, status: 'working' as const, createdAt: 0 })
+  s.members = { same: member('same', 'lead'), other: member('other', 'lead'), stranger: member('stranger', 'lead-2') }
+  fs.mkdirSync(path.join(dirs.root, 'fleet'), { recursive: true })
+  fs.writeFileSync(path.join(dirs.root, 'fleet', 'p.json'), JSON.stringify(s))
+
+  const ptys = { list: () => Object.keys(cwds).map((id) => ({ id, agentId: 'codex' })), status: () => 'needs-you', screen: () => ({ prompt: command }), cwdOf: (id: string) => cwds[id] ?? null, onExit: () => {}, onSpawn: () => {} }
+  const ctx = { ipc: { handle: () => {}, on: () => {} }, emit: () => {}, ptys } as any
+  // the fleet's own server would hold this process open: nothing here talks to it
+  const create = http.createServer.bind(http) as (...a: any[]) => import('node:http').Server
+  t.mock.method(http, 'createServer', (...a: any[]) => create(...a).unref())
+  await fleet.register(ctx)
+  fleet.stopFleetTicks()
+  await register(ctx)
+
+  setTeamRules([{ leadId: 'lead', command: 'npm test', fingerprint: definitionFingerprint(cwds.same!)! }])
+  const why = Object.fromEntries(remoteState().approvals.map((a) => [a.consoleId, a.why]))
+  assert.deepEqual(why, {
+    same: undefined,
+    other: 'The files that define this command differ from the ones you allowed it with.',
+    stranger: 'No team rule covers this command.'
+  })
+})

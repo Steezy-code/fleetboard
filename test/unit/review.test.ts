@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ipc } from '../support/renderer-env'
 import { diffLines, reviewMessage, sameSpot } from '../../src/renderer/src/workbench/review'
+const { sendReview, useReview } = await import('@/workbench/DiffView')
+const { useApp } = await import('@/state/store')
 
 const diff = ['diff --git a/x.sql b/x.sql', '--- a/x.sql', '+++ b/x.sql', '@@ -3,3 +3,3 @@ fn', ' keep', '--- old note', '+++ new', ' end', '\\ No newline at end of file', '@@ -20 +20,2 @@', ' a', '+b', ''].join('\n')
 
@@ -28,4 +31,37 @@ test('a comment on a commit names it, and shows under that commit only', () => {
   assert.match(reviewMessage([c]), /a\.ts:1 in commit abc1234 `b`: no$/)
   const l = { text: '+b', cls: 'add' as const, line: 1, path: 'a.ts' }
   assert.deepEqual([sameSpot(c, l, 'abc1234'), sameSpot(c, l)], [true, false])
+})
+
+test('comments are cleared and said to be sent only once the console took them', async () => {
+  const c = (text: string) => ({ path: 'a.ts', line: 1, removed: false, code: 'b', text })
+  const toasts = () => (useApp.getState() as any).toasts.map((t: any) => t.text)
+  const left = () => (useReview.getState().of.r ?? []).map((x) => x.text)
+  const maya = { id: 'maya', name: 'Maya' }
+  useReview.setState({ of: { r: [c('one'), c('two')] } })
+  useApp.setState({ toasts: [] } as any)
+  // paused, or asking something: main says no
+  ipc.handle('pty:say', () => false)
+  await sendReview('r', maya)
+  assert.deepEqual(left(), ['one', 'two'])
+  assert.match(toasts().join(), /Maya cannot take your comments now: it is still starting, paused, asking something or no longer running\. They are still here/)
+  // on its way: pressed again it is not sent twice, and one written meanwhile is not lost
+  let took!: (ok: boolean) => void
+  ipc.calls.length = 0
+  ipc.handle('pty:say', () => new Promise((r) => (took = r)))
+  useApp.setState({ toasts: [] } as any)
+  const sending = sendReview('r', maya)
+  await sendReview('r', maya)
+  useReview.setState((s) => ({ of: { r: [...s.of.r!, c('three')] } }))
+  assert.deepEqual([left(), toasts()], [['one', 'two', 'three'], []])
+  took(true)
+  await sending
+  assert.equal(ipc.callsTo('pty:say').length, 1)
+  assert.match(String(ipc.callsTo('pty:say')[0]![1]), /one.*two/)
+  assert.deepEqual([left(), toasts()], [['three'], ['Sent 2 comments to Maya']])
+  // a Lead gets them as a message to its team
+  await sendReview('r', maya, async () => false)
+  assert.deepEqual(left(), ['three'])
+  await sendReview('r', maya, async () => true)
+  assert.deepEqual(left(), [])
 })

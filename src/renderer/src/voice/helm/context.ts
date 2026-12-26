@@ -15,7 +15,7 @@ import { checkTrend, diffLabel, elapsedLabel, minutes, span } from '@shared/live
 import { activityOf } from '../../engine/activity'
 import { knowledgeBlock } from '@shared/knowledge'
 import { refreshKnowledge } from '../../fleet/knowledge'
-import { invoke } from '../../lib/api'
+import { invoke, request } from '../../lib/api'
 import { relativeTo } from '../../workbench/paths'
 import { activeWs, allConsoles, useApp } from '../../state/store'
 import { consoleTail, isLive } from '../../engine/consoles'
@@ -62,13 +62,13 @@ const STATUS_ORDER: Record<string, number> = { 'needs-you': 0, working: 1, start
 async function gitLine(path: string): Promise<string> {
   try {
     const r = await Promise.race([
-      invoke<any>('git:status', path),
+      request('git:status', path),
       new Promise<null>((res) => window.setTimeout(() => res(null), 2500))
     ])
     if (!r) return 'git: (status timed out)'
     if (!r.ok) return `git: ${r.error ?? 'not a repository'}`
     const s = r.status
-    const files: any[] = s.files ?? []
+    const files = s.files ?? []
     const sync = [s.ahead ? `${s.ahead} ahead` : '', s.behind ? `${s.behind} behind` : ''].filter(Boolean).join(', ')
     const sample = files.slice(0, 6).map((f) => `${f.code} ${f.path}`).join(', ')
     return `git: branch ${s.detached ? '(detached)' : s.branch}${s.upstream ? ` → ${s.upstream}` : ''}${sync ? ` (${sync})` : ''}; ${files.length} changed file${files.length === 1 ? '' : 's'}${sample ? `: ${sample}${files.length > 6 ? ', …' : ''}` : ''}`

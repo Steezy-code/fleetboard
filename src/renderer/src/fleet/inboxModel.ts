@@ -4,8 +4,8 @@ import { useShallow } from 'zustand/react/shallow'
 import { request, invoke } from '../lib/api'
 import { allConsoles, useApp } from '../state/store'
 import { agentLabel, consoleTail } from '../engine/consoles'
-import { useFleet } from '../engine/fleet'
-import { approvalFor, commandNote, type Approval } from '@shared/approvals'
+import { delivered, useFleet } from '../engine/fleet'
+import { approvalFor, commandNote, type Approval, type AskReason } from '@shared/approvals'
 import { gateCharter, useCharter } from './charter'
 import { addRule, canRule, pruneRules, ruleOf, rulesOf, teamOf, useTeamRules } from './teamRules'
 import { awayItem, useAway, useAwayWatcher } from './away'
@@ -29,6 +29,7 @@ export interface InboxAction {
   /** the button the highlighted / Enter answer runs */
   primary?: boolean
   tone?: 'allow' | 'deny' | 'other'
+  /** false: nothing was sent, so a notice stays (runAction) */
   run: () => unknown
   /** keeps the item (opens something) instead of answering it */
   keeps?: boolean
@@ -50,7 +51,7 @@ interface Base {
 
 export type InboxItem =
   | (Base & { kind: 'charter'; charter: Charter })
-  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; note: string | null; team: string | null; rules: string[] })
+  | (Base & { kind: 'approval'; approval: Approval | null; context: string[]; why: AskReason | null; note: string | null; team: string | null; rules: string[] })
   | (Base & { kind: 'ask'; ask: FleetAsk; progress: string })
   | (Base & { kind: 'ready'; ready: FleetReady; lead?: FleetMember; workers: number; review: MergeReview | null; spend: Record<string, Spent | null> })
   | (Base & { kind: 'stopped' })
@@ -115,13 +116,14 @@ export const settled = () => Date.now() - useInbox.getState().shownAt > 600
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
- * answered, the team is merged); a notice leaves as soon as it is acted on.
+ * answered, the team is merged); a notice leaves as soon as it is acted on, and comes back if that
+ * sent nothing.
  */
 export async function runAction(item: InboxItem, i: number) {
   const a = item.actions[i]
   if (!a) return
   if (item.kind === 'notice' && !a.keeps) dismissed.add(item.key)
-  await a.run()
+  if ((await a.run()) === false) dismissed.delete(item.key)
   refreshInbox()
 }
 
@@ -148,19 +150,21 @@ export function contextBefore(tail: string, prompt: Prompt | null, n = 2): strin
 
 // ---------------------------------------------------------------- answers
 
-async function answerPrompt(consoleId: string, a: PromptAnswer) {
+/** Whether the answer landed; when it did not, the user is told. */
+async function answerPrompt(consoleId: string, a: PromptAnswer): Promise<boolean> {
   const res = await request('pty:answer', consoleId, a).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
-  if (res.ok) return useApp.getState().setStatus(consoleId, 'working')
-  useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  if (res.ok) useApp.getState().setStatus(consoleId, 'working')
+  else useApp.getState().toast(res.reason === 'not-live' ? 'That console has stopped' : 'That question changed; nothing was sent. Check the console.', 'warn')
+  return res.ok
 }
 
 /** Consoles a team rule is answering right now: their card stays out of the tray meanwhile. */
 const byRule = new Set<string>()
-/** console + command already told that its definition files changed: said once, not on every refresh */
+/** console + command already told that its definition files differ: said once, not on every refresh */
 const redefinedSaid = new Set<string>()
 
 /** Answer a team member's prompt with the team's rule, if it has one for exactly this command. */
-async function answerByRule(id: string, ap: Approval | null) {
+export async function answerByRule(id: string, ap: Approval | null) {
   const fleet = useFleet.getState().state
   const lead = teamOf(fleet, id)
   const allow = ap?.options.find((o) => o.tone === 'allow')
@@ -171,10 +175,10 @@ async function answerByRule(id: string, ap: Approval | null) {
   try {
     const res = await request('pty:answerByRule', id, allow.answer, ap.command, name, rule.fingerprint).catch((): AnswerResult => ({ ok: false, reason: 'not-live' }))
     if (!res.ok) {
-      // the card shows as usual: the question changed, the console is gone, or what the command runs did
+      // the card shows as usual: the question changed, the console is gone, or its files define the command differently
       if (res.reason === 'redefined' && !redefinedSaid.has(`${id}\0${ap.command}`)) {
         redefinedSaid.add(`${id}\0${ap.command}`)
-        useApp.getState().toast(`What \`${ap.command.split('\n')[0]!.slice(0, 40)}\` runs has changed in ${name}'s folder since you allowed it, so it asks you again`, 'warn')
+        useApp.getState().toast(`The files that define \`${ap.command.split('\n')[0]!.slice(0, 40)}\` in ${name}'s folder differ from the ones you allowed it with, so it asks you again`, 'warn')
       }
       return
     }
@@ -188,15 +192,17 @@ async function answerByRule(id: string, ap: Approval | null) {
 }
 
 /** "Allow for the team": answer this one, then everyone on the team already waiting on the same command. */
-async function allowForTeam(id: string, lead: string, ap: Approval) {
+export async function allowForTeam(id: string, lead: string, ap: Approval) {
   const allow = ap.options.find((o) => o.tone === 'allow')
   if (!ap.command || !allow) return
-  // bound to what the command means where the user said yes; without that, this is a plain Allow
+  // bound to what the command means where the user said yes, a rule there already is included; without
+  // that, this is a plain Allow. Read before answering, since the command may change those files itself;
+  // made a rule only once the answer landed, or a yes that reached nobody would allow it from then on.
   const fingerprint = await request('pty:ruleFingerprint', id).catch(() => null)
+  if (!(await answerPrompt(id, allow.answer))) return
   if (fingerprint) addRule(lead, ap.command, fingerprint)
   const fleet = useFleet.getState().state
   for (const [other, a] of Object.entries(approvals)) if (other !== id && teamOf(fleet, other) === lead) void answerByRule(other, a.approval)
-  return answerPrompt(id, allow.answer)
 }
 
 export function openConsole(id: string) {
@@ -224,7 +230,7 @@ let lastMerge: Merge | null = null
 
 async function mergeReady(projectId: string, head: string | undefined) {
   const app = useApp.getState()
-  const r = await invoke<{ ok: boolean; into?: string; error?: string; commit?: string }>('fleet:mergeReady', projectId, head)
+  const r = await request('fleet:mergeReady', projectId, head)
   if (r.ok) {
     app.toast(r.into ? `Merged into ${r.into}. The team is dismissed.` : 'Done. The team is dismissed.', 'ok')
     lastMerge = r.commit ? { projectId, commit: r.commit, into: r.into ?? '', at: Date.now() } : null
@@ -235,7 +241,7 @@ async function mergeReady(projectId: string, head: string | undefined) {
 async function undoMerge(m: Merge) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: `Undo the merge into ${m.into}?`, body: 'Adds a commit that reverses everything the team merged. Its branches and worktrees are already gone, so this cannot be re-merged with one click.', confirm: 'Undo the merge', danger: true }))) return
-  const r = await invoke<{ ok: boolean; error?: string }>('fleet:revertMerge', m.projectId, m.commit)
+  const r = await request('fleet:revertMerge', m.projectId, m.commit)
   if (r.ok) {
     app.toast(`Reverted. ${m.into} is back where it was.`, 'ok')
     lastMerge = null
@@ -274,20 +280,35 @@ function fetchSpend(key: string, cwds: string[]) {
 async function replyToLead(lead: FleetMember, text: string) {
   const confirmed = await gateCharter(coerceCharter(null, text), lead)
   if (!confirmed) return
-  await invoke('fleet:userMessage', lead.id, charterMessage(confirmed, text))
+  if (!delivered(await request('fleet:userMessage', lead.id, charterMessage(confirmed, text)), lead.name)) return
   useApp.getState().toast(`Sent to ${lead.name}`, 'ok')
 }
 
-/** Ask a member that has gone quiet for a status, in its own console. */
-const nudge = (id: string, who: string) => {
-  invoke('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`)
+/** Ask a member that has gone quiet for a status, in its own console. False when it did not get it. */
+async function nudge(id: string, who: string): Promise<boolean> {
+  if (!delivered(await request('fleet:userMessage', id, `${who}, where are you up to? Reply with what is done, what is left, and anything you are stuck on.`), who)) return false
   useApp.getState().toast(`Asked ${who} for a status`, 'ok')
+  return true
+}
+
+/** The user's answer to a Lead's question. False, and said so, when the question is gone or was answered elsewhere (the phone). */
+async function answerLead(askId: string, text: string): Promise<boolean> {
+  const ok = await request('fleet:answer', askId, text)
+  if (!ok) useApp.getState().toast('That question is no longer waiting for an answer, so nothing was sent.', 'warn')
+  return ok
+}
+
+/** What the bar says once main has taken a typed answer: a Lead whose console has stopped hears it only when it is back. */
+export function sayAnswered(item: Extract<InboxItem, { kind: 'ask' }>) {
+  const app = useApp.getState()
+  if (app.live[item.ask.from]) app.toast(`Sent to ${item.who}`, 'ok')
+  else app.toast(`${item.who} has stopped. It gets your answer when you start it again.`, 'warn')
 }
 
 async function openPr(projectId: string, ready: FleetReady) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Push this branch and open a draft PR?', body: `Pushes ${ready.branch} to origin and opens a draft pull request with the team's summary as its description.`, confirm: 'Open draft PR' }))) return
-  const r = await invoke<{ ok: boolean; url?: string; error?: string }>('fleet:openPr', projectId)
+  const r = await request('fleet:openPr', projectId)
   if (r.ok) {
     app.toast('Draft PR opened', 'ok')
     if (r.url) invoke('shell:openExternal', r.url)
@@ -297,7 +318,7 @@ async function openPr(projectId: string, ready: FleetReady) {
 export async function discardTeam(projectId: string, leadId?: string) {
   const app = useApp.getState()
   if (!(await app.confirm({ title: 'Discard the team’s work?', body: 'Deletes the team’s branches and worktrees and closes its consoles.', confirm: 'Discard', danger: true }))) return
-  await invoke('fleet:discard', projectId, leadId)
+  if (!(await request('fleet:discard', projectId, leadId))) app.toast('That team is no longer there, so nothing was discarded.', 'warn')
 }
 
 // ---------------------------------------------------------------- the charter nothing has started on
@@ -364,7 +385,7 @@ let fronted = ''
 
 // ---------------------------------------------------------------- building the list
 
-let approvals: Record<string, { approval: Approval | null; context: string[] }> = {}
+let approvals: Record<string, { approval: Approval | null; context: string[]; why: AskReason | null }> = {}
 let refreshTimer = 0
 
 export function refreshInbox() {
@@ -421,6 +442,8 @@ function build() {
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],
+      // main's answer is up to one read old: a rule made since then is not "no rule"
+      why: ap?.why === 'no-rule' && approval?.command && rules.includes(approval.command) ? null : (ap?.why ?? null),
       note: commandNote(approval?.command ?? approval?.detail?.split('\n')[0]),
       team,
       rules,
@@ -434,7 +457,7 @@ function build() {
     const lead = fleet?.members[a.from]
     const done = fleet?.tasks.filter((t) => t.status === 'done').length ?? 0
     const total = fleet?.tasks.length ?? 0
-    const send = (text: string) => invoke('fleet:answer', a.id, text)
+    const send = (text: string) => answerLead(a.id, text)
     items.push({
       kind: 'ask',
       key,
@@ -478,7 +501,7 @@ function build() {
     // refuses the same work on the Lead's side. Reading the diff is what is left to do.
     const blocked = !!review?.blocked
     const actions: InboxAction[] = closeOnly(ready)
-      ? [{ label: 'Done', primary: true, run: () => invoke('fleet:done', project.id) }]
+      ? [{ label: 'Done', primary: true, run: () => request('fleet:done', project.id) }]
       : blocked
         ? []
         : [{ label: 'Merge', primary: true, run: () => mergeReady(project.id, ready.head) }]
@@ -568,7 +591,7 @@ function ciNotice(key: string, item: CiItem, failing: string[]): InboxItem {
     lines,
     since: item.run ? Date.parse(item.run.createdAt) || seen(key) : seen(key),
     actions: [
-      { label: 'Fix it', primary: true, run: () => fixCi(item) },
+      { label: 'Fix it', primary: true, run: async () => (await fixCi(item)) !== null },
       { label: 'Details', keeps: true, run: () => useApp.getState().openDrawer('ci') },
       { label: 'Dismiss', tone: 'deny', run: () => undefined }
     ]
@@ -623,7 +646,7 @@ function reviewNotice(key: string, pr: PrFeedback, n: number): InboxItem {
     lines: fresh.slice(-2).map((c) => `${c.kind === 'inline' && c.path ? `${c.path.split('/').pop()}${c.line ? `:${c.line}` : ''} · ` : ''}${c.body.replace(/\s+/g, ' ').slice(0, 140)}`),
     since: Date.parse(fresh[0]?.createdAt ?? '') || seen(key),
     actions: [
-      { label: 'Send to an agent', primary: true, run: () => routeFeedback(pr) },
+      { label: 'Send to an agent', primary: true, run: async () => (await routeFeedback(pr)) !== null },
       { label: 'Mark handled', run: () => markSent(pr, fresh) },
       { label: 'Open PR', keeps: true, run: () => invoke('shell:openExternal', pr.url) }
     ]
@@ -644,6 +667,12 @@ export function useInboxWatcher() {
   const away = useAway((s) => s.summary)
   useAwayWatcher()
 
+  // main says why a card is asking, for the phone too, so it hears of every change to the rules
+  useEffect(() => {
+    const tell = () => void request('pty:teamRules', useTeamRules.getState().rules).catch(() => {})
+    tell()
+    return useTeamRules.subscribe(tell)
+  }, [])
   useEffect(() => pruneRules(fleet), [fleet])
   useEffect(refreshInbox, [projectId, blocked.join(','), sig.join('|'), fleet, ci, fb, sent, charter, rules, away])
 
@@ -659,7 +688,9 @@ export function useInboxWatcher() {
       const entries = await Promise.all(
         blocked.map(async (id) => {
           const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
-          return [id, { approval: approvalFor(p), context: contextBefore(tail, p) }] as const
+          const approval = approvalFor(p)
+          const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
+          return [id, { approval, context: contextBefore(tail, p), why }] as const
         })
       )
       if (!live) return

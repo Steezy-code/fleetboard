@@ -8,7 +8,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ipcMain } from '../support/electron-stub'
-import { parseFrontmatter } from '../../src/main/skills'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-skills-'))
 process.env.FLEETBOARD_HOME = home
@@ -16,10 +15,16 @@ const claudeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-claude-'))
 const project = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-proj-'))
 const userSkills = path.join(claudeHome, 'skills')
 const projectSkills = path.join(project, '.claude', 'skills')
+// loaded in before(): the module reads FLEETBOARD_HOME as it loads, and must not find the real one
+let parseFrontmatter: typeof import('../../src/main/skills').parseFrontmatter
 
 before(async () => {
   process.env.CLAUDE_CONFIG_DIR = claudeHome
   const skills = await import('../../src/main/skills')
+  parseFrontmatter = skills.parseFrontmatter
+  // as opening the project does: only a folder Fleetboard may use has project skills
+  const { declareProject } = await import('../../src/main/roots')
+  declareProject(project)
   skills.register({ ipc: ipcMain as never, win: () => null, ptys: null as never, settings: (() => ({})) as never, emit: () => {} })
 })
 

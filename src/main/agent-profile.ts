@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { dirs, writeJsonAtomic } from './paths'
-import { homeOf, linkPath } from './platform'
+import { homeOf, linkPath, removeTree } from './platform'
 import { parseJsonc } from './gemini-home'
 
 // These CLIs discover MCP through their home directory. Never put a per-member token into a
@@ -80,7 +80,5 @@ export function agentProfile(agent: 'antigravity' | 'freebuff', id: string, env:
 }
 
 export function removeAgentProfile(agent: string, id: string) {
-  const home = profileDir(agent, id)
-  // rm removes links/junctions themselves, never their targets.
-  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  removeTree(profileDir(agent, id))
 }

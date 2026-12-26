@@ -52,7 +52,7 @@ export function normalize(text: string): string {
   let t = ` ${text.toLowerCase()} `
     .replace(/[“”"]/g, '')
     .replace(/[!?;]+/g, ' ')
-    .replace(/\.(\s|$)/g, ' ')
+    .replace(/\.+(\s|$)/g, ' ')
     .replace(/,/g, ' , ')
   t = t.replace(new RegExp(`\\b(${DIGIT_WORDS})\\b`, 'g'), (w) => String(NUMBER_WORDS[w]))
   t = t.replace(/\s+/g, ' ').trim()
@@ -215,6 +215,14 @@ function ruleFocus(t: string): LocalPlan | null {
   return { actions: [{ type: 'focus', target }], say: '' }
 }
 
+const STOP_ALL = /^(panic( stop)?|(stop|halt) (everything|everyone|everybody|all|all of them|all (the )?(agents|consoles|terminals)))$/
+
+/** The panic stop: the whole board, every workspace ("pause everyone" is the one in front of the user). */
+function ruleStopAll(t: string): LocalPlan | null {
+  if (!STOP_ALL.test(t)) return null
+  return { actions: [{ type: 'pauseAll' }], say: '' }
+}
+
 function rulePauseResume(t: string): LocalPlan | null {
   const m = /^(pause|freeze|hold|suspend|resume|unpause|un-pause|continue|unfreeze|wake up)\s+(.+)$/.exec(t)
   if (!m) return null
@@ -365,7 +373,7 @@ function ruleTell(t: string, original: string): LocalPlan | null {
         // "ask Maya what she's doing" is a question for the planner; "tell Maya the build broke" is a message
         if (m[0].split(' ')[0] !== 'tell' && !/^(to|,)\s/.test(after)) return null
         who = c
-        body = after.replace(/^(to|that|,)\s+/, '').trim()
+        body = after.replace(/^(to|that|[,:])\s+/, '').trim()
         break
       }
     }
@@ -373,13 +381,29 @@ function ruleTell(t: string, original: string): LocalPlan | null {
   if (!who || !body) return null
   const targets = /^(everyone|everybody|all agents|all consoles|all of them|all of you|the team|all)$/.test(who) ? ['all'] : splitList(who.replace(/^the\s+/, '').replace(/\s+(group|team)$/, ''))
   if (!refsOrNull(targets)) return null
-  // keep the user's own casing for the message
-  const idx = original.toLowerCase().lastIndexOf(body.slice(0, 12))
-  const text = idx >= 0 ? original.slice(idx).replace(/[.]+$/, '') : body
-  return { actions: [{ type: 'send', targets, text, submit: true }], say: '' }
+  return { actions: [{ type: 'send', targets, text: ownWords(original, body), submit: true }], say: '' }
+}
+
+/**
+ * The end of what the user said that reads as `body`, in their own words: with their capitals, and the full stops
+ * and quotes a command does without ("cd .. && ls"). It is the first place from which the rest is all of `body`,
+ * not one that only starts like it: a message may say a thing twice.
+ */
+function ownWords(original: string, body: string): string {
+  // behind a word, as the message is in the command: at the very start "please" and "now" are dropped
+  const want = `x ${body}`
+  for (let i = 0; i < original.length; i++) {
+    const rest = normalize(`x ${original.slice(i)}`)
+    // without what ended the address: "Maya. Fix", "“Maya” fix", "Maya;fix"
+    if (rest === want) return original.slice(i).replace(/^(["“”!?;.]*\s+|[!?;]+)/, '').replace(/\b\.+$/, '')
+    // past it: no use in reading a long message again from each of its letters
+    if (rest.length < want.length) break
+  }
+  return body
 }
 
 const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
+  ruleStopAll,
   ruleWorkspace,
   ruleZoom,
   rulePanel,
@@ -392,6 +416,13 @@ const RULES: ((t: string, original: string) => LocalPlan | null)[] = [
   ruleTell,
   ruleFocus
 ]
+
+/** The words of the panic stop, with a "please" or a "now" at most, for where any other words are an answer: "yes, stop everything" is one. */
+export const onlyStopAll = (text: string) =>
+  STOP_ALL.test(text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[ .,;!?]+$/, '').replace(/^please,? /, '').replace(/,? (now|please)$/, ''))
+
+/** The words of the panic stop, and no other command with them; a "please" or a "now" is as good as nothing. */
+export const saysStopAll = (text: string) => !!parseLocal(text)?.actions.every((a) => a.type === 'pauseAll')
 
 /** Try the local rules. Compound commands ("spawn 3 codex then group them as reviewers") work when every part does. */
 export function parseLocal(text: string): LocalPlan | null {
@@ -461,6 +492,7 @@ export const ACTION_SCHEMA = `Action schema (use console ids or exact console na
 - {"type":"spawn","agent":"<agent id>","count":N,"team":"<new or existing team name>?","role":"Frontend|Backend|Testers|Reviewers|Design|Docs|Security|General?","prompt":"<first message for each new console>?"}
 - {"type":"send","targets":["<console/team/agent/'all'>"],"text":"<message typed into the console>","submit":true}
 - {"type":"pause","targets":[...]} / {"type":"resume","targets":[...]} / {"type":"kill","targets":[...]}
+- {"type":"pauseAll"} (pauses every console in every workspace; only for "stop everything")
 - {"type":"group","targets":[...consoles],"name":"<team name>","role":"<role>"}
 - {"type":"ungroup","team":"<team>"} / {"type":"deleteTeam","team":"<team>"}
 - {"type":"orchestrator"} (adds an orchestrator node) / {"type":"wire","from":"orchestrator|<id/name>","to":"<team or console>"}
@@ -658,6 +690,16 @@ export async function runCommand(raw: string, source: Source) {
   thread().add('user', text, source)
   setVoice({ transcript: text, reply: '', captionUntil: Date.now() + 8000 })
   const light = text.toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+  // 0. "stop everything" comes before whatever else its "stop" could mean: a no to a waiting plan, or
+  // quiet, please
+  const stop = parseLocal(text)
+  if (stop?.actions.every((a) => a.type === 'pauseAll')) {
+    stopSpeaking()
+    useVoice.getState().cancelThinking?.()
+    setVoice({ pending: null })
+    return plan(stop.actions, stop.say, text, false)
+  }
 
   // 1. confirmation
   if (livePending()) {

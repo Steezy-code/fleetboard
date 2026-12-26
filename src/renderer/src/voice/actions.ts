@@ -4,8 +4,10 @@ import type { BoardNode, ConsoleData, Group, Role } from '@shared/types'
 import { ROLES } from '@shared/types'
 import { AGENTS, AGENT_ALIASES } from '@shared/agents'
 import { charterMessage, coerceCharter } from '@shared/charter'
+import { pauseNotes, type PauseResult } from '@shared/stop'
 import { activeWs, allConsoles, useApp } from '../state/store'
-import { agentLabel, isLive, killConsoles, nameKey, pauseAll, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
+import { agentLabel, isLive, killConsoles, nameKey, pauseConsoles, resumeAll, sendToConsole, spawnConsoles } from '../engine/consoles'
+import { panicStop } from '../engine/panic'
 import { handoff } from '../engine/handoff'
 import { memberOf } from '../engine/fleet'
 import { gateCharter } from '../fleet/charter'
@@ -18,6 +20,7 @@ export type Action =
   | { type: 'send'; targets: string[]; text: string; submit: boolean }
   | { type: 'pause'; targets: string[] }
   | { type: 'resume'; targets: string[] }
+  | { type: 'pauseAll' }
   | { type: 'kill'; targets: string[] }
   | { type: 'group'; targets: string[]; name: string; role?: Role | string }
   | { type: 'ungroup'; team: string }
@@ -268,6 +271,13 @@ export function currentConsole(): string | null {
 
 export const nameOf = (id: string) => consoles().find((c) => c.id === id)?.data.name ?? wsGroups().find((g) => g.id === id)?.name ?? id
 
+/** What a pause came to, in one line. */
+function pausedLine(r: PauseResult): { ok: boolean; line: string } {
+  const notes = pauseNotes(r, namesOf)
+  const sure = r.paused.filter((id) => !r.unconfirmed.includes(id))
+  return { ok: !notes.length, line: [...(sure.length ? [`Paused ${namesOf(sure)}`] : []), ...notes].join('. ') || 'No running consoles to pause.' }
+}
+
 export const namesOf = (ids: string[], max = 6) => {
   const names = ids.map(nameOf)
   return names.length > max ? `${names.slice(0, max).join(', ')} +${names.length - max}` : names.join(', ')
@@ -318,6 +328,8 @@ export function describe(a: Action): string {
       return `pause ${who(a.targets)}`
     case 'resume':
       return `resume ${who(a.targets)}`
+    case 'pauseAll':
+      return 'pause every console'
     case 'kill': {
       const ids = resolveRefs(a.targets, 'workspace').ids
       return `close ${ids.length} console${ids.length === 1 ? '' : 's'} · ${namesOf(ids)}`
@@ -376,6 +388,7 @@ const ASKED: Partial<Record<Action['type'], RegExp>> = {
   send: /\b(tell|ask|send|say|type|run|have|get|make|let|instruct|order|message|notify|remind|assign|give|everyone|all)\b/i,
   pause: /\b(pause|freeze|hold|suspend|stop|wait)\b/i,
   resume: /\b(resume|unpause|continue|unfreeze|restart|wake)\b/i,
+  pauseAll: /\b(pause|freeze|hold|suspend|stop|halt|panic)\b/i,
   kill: /\b(kill|close|delete|remove|terminate|shut|end|destroy|get rid|clear)\b/i,
   group: /\b(group|team|put|move|organi[sz]e|together|squad|crew)\b/i,
   ungroup: /\b(ungroup|disband|split|break|dissolve|remove)\b/i,
@@ -513,9 +526,20 @@ export async function runAction(a: Action): Promise<ActionResult> {
     case 'resume': {
       const { ids } = resolveRefs(a.targets)
       if (!ids.length) return { ok: false, line: `No console matches ${a.targets.join(', ')}.` }
-      await (a.type === 'pause' ? pauseAll(ids) : resumeAll(ids))
+      if (a.type === 'pause') {
+        const r = await pauseConsoles(ids)
+        touch(ids)
+        return pausedLine(r)
+      }
+      const failed = await resumeAll(ids)
       touch(ids)
-      return { ok: true, line: `${a.type === 'pause' ? 'Paused' : 'Resumed'} ${namesOf(ids)}` }
+      if (failed.length) return { ok: false, line: `${namesOf(failed)} could not be fully resumed.` }
+      return { ok: true, line: `Resumed ${namesOf(ids)}` }
+    }
+    case 'pauseAll': {
+      const r = await panicStop()
+      touch(r.paused)
+      return pausedLine(r)
     }
     case 'kill': {
       const { ids } = resolveRefs(a.targets, 'workspace')
@@ -664,7 +688,8 @@ export function coerceAction(raw: any): Action | null {
     case 'wire':
       return { type: 'wire', from: s(raw.from), to: s(raw.to) }
     case 'orchestrator':
-      return { type: 'orchestrator' }
+    case 'pauseAll':
+      return { type: raw.type }
     case 'handoff':
       return { type: 'handoff', from: arr(raw.from), toAgent: raw.toAgent ? s(raw.toAgent) : undefined, to: raw.to ? arr(raw.to) : undefined, note: raw.note ? s(raw.note) : undefined }
     case 'openPanel':
