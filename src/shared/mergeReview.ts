@@ -473,7 +473,7 @@ const OFF: { files: RegExp; only?: RegExp; skip: RegExp }[] = [
     only: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+){0,9}\.only\b|f(?:it|describe|context)(?:\.\w+){0,9}\()|[{,]\s*only:\s*true\b/,
     skip: /(?<![\w.$'"`+-])(?:(?:(?:Deno|QUnit|t)\.)?(?:it|test|specify|describe|context|suite)(?:\.\w+){0,9}\.(?:skip|skipIf|todo|fixme|ignore)\b|x(?:it|test|specify|describe|context)(?:\.\w+){0,9}\(|(?:t|this|ctx|QUnit)\.(?:skip|todo)\()|[{,]\s*skip:\s*(?:true\b|(?:"[^"]*"|'[^']*'|`[^`]*`)\s*[,}])/
   },
-  { files: /\.py$/, skip: /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)|\.skipTest\(/ },
+  { files: /\.py$/, skip: /\bpytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\(|@unittest\.(?:skip|expectedFailure)|\.skipTest\(/ },
   { files: /\.go$/, skip: /\bt\.Skip(?:f|Now)?\(/ },
   { files: /\.rs$/, skip: /#\[ignore\b/ },
   { files: /\.rb$/, only: /^\s*f(?:it|describe|context)\b/, skip: /^\s*(?:x(?:it|describe|context)|skip|pending)\b/ },
@@ -510,12 +510,14 @@ const LOCKS: Record<string, string> = {
   'go.sum': 'go.mod'
 }
 
+const PEM = /-----BEGIN ([A-Z]+ )?PRIVATE KEY-----/
 /** Published shapes of the keys that matter most, as docs/engineering-audit.md §11 scans for. */
 const SECRETS: { kind: string; re: RegExp }[] = [
   { kind: 'a GitHub token', re: /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{22}/g },
   { kind: 'an Anthropic key', re: /\bsk-ant-[\w-]{20}/g },
   { kind: 'an OpenAI key', re: /\bsk-(proj|svcacct|admin)-[\w-]{20}|\bsk-[A-Za-z0-9]{32}/g },
-  { kind: 'an AWS key', re: /\b(AKIA|ASIA)[A-Z0-9]{16}\b/g },
+  // but not one from its manual, all of which end in EXAMPLE
+  { kind: 'an AWS key', re: /\b(AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE\b)[A-Z0-9]{16}\b/g },
   { kind: 'a Google key', re: /\bAIza[\w-]{35}/g },
   { kind: 'a Slack token', re: /\bxox[abeoprs]-[A-Za-z0-9-]{20,500}/g },
   { kind: 'a Stripe key', re: /\b[sr]k_live_[A-Za-z0-9]{20}/g },
@@ -546,6 +548,9 @@ const looksLike = (found: [string, string][]) => `what looks like ${[...new Set(
 const side = (hunks: string[], sign: '+' | '-') => hunks.filter((l) => l.startsWith(sign)).map((l) => l.slice(1))
 
 const RUNS_CHANGED = 'changes what a check or build runs'
+const SCRIPTS_CHANGED = 'changes the scripts that checks run'
+/** Where a runner, git or a script looks for such a file unless told otherwise. */
+const AT_TOP = /^((\.husky|\.githooks|\.cargo|scripts)\/)?[^/]+$/
 /** Blocks of a package.json, besides `scripts`, that say how a check or a hook runs. */
 const RUNS = ['jest', 'vitest', 'mocha', 'ava', 'tap', 'nyc', 'c8', 'babel', 'eslintConfig', 'husky', 'lint-staged', 'simple-git-hooks', 'wireit', 'nx']
 
@@ -554,20 +559,19 @@ const RUNS = ['jest', 'vitest', 'mocha', 'ava', 'tap', 'nyc', 'c8', 'babel', 'es
  * not matter how a change is written. What cannot be read, a part of the file too, counts as changed.
  */
 function changesChecks(hunks: string[]): string | null {
-  const scripts = 'changes the scripts that checks run'
   const version = (sign: string) => {
     const text = hunks.filter((l) => l[0] === ' ' || l[0] === sign).map((l) => l.slice(1)).join('\n').replace(/^\ufeff/, '')
     return text.trim() ? Object(JSON.parse(text)) : {}
   }
   const sorted = (_: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)
   if (!hunks.length) return null
-  if (!/^@@ -[01](,\d+)? \+[01](,\d+)? @@/.test(hunks[0]!)) return scripts
+  if (!/^@@ -[01](,\d+)? \+[01](,\d+)? @@/.test(hunks[0]!)) return SCRIPTS_CHANGED
   try {
     const [was, is] = [version('-'), version('+')]
     const differs = (key: string) => JSON.stringify(was[key], sorted) !== JSON.stringify(is[key], sorted)
-    return differs('scripts') ? scripts : RUNS.some(differs) ? RUNS_CHANGED : null
+    return differs('scripts') ? SCRIPTS_CHANGED : RUNS.some(differs) ? RUNS_CHANGED : null
   } catch {
-    return scripts
+    return SCRIPTS_CHANGED
   }
 }
 
@@ -622,10 +626,12 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     if (only[i]!.length) flag('tests-skipped', 'runs only the tests that are marked, and skips all others')
     else if (skip[i]!.length) flag('tests-skipped', 'skips a test')
 
+    // one that moved along with its package runs what it ran, unless it is another by its name, or was what the top folder has
+    const along = from !== null && from.endsWith(`/${name}`) && !AT_TOP.test(from) && definesCheck(from) && !binary && !head.some((l) => l.startsWith('old mode '))
     if (name === 'package.json') {
-      const why = patch === undefined || binary || from !== null ? 'changes the scripts that checks run' : changesChecks(hunks)
+      const why = patch === undefined || binary || (from !== null && !along) ? SCRIPTS_CHANGED : changesChecks(hunks)
       if (why) flag('check-definition-changed', why)
-    } else if (definesCheck(file)) flag('check-definition-changed', RUNS_CHANGED)
+    } else if (definesCheck(file) && !(along && patch !== undefined && !hunks.length)) flag('check-definition-changed', RUNS_CHANGED)
     const check = movedAway(definesCheck)
     if (check) flag('check-definition-changed', `moves what a check or build runs to ${file}`, check)
 
@@ -644,12 +650,18 @@ export function riskFlags(files: PatchFile[], commits: PatchCommit[] = []): Risk
     const ci = movedAway((p) => CI.test(p))
     if (ci) flag('ci-config-changed', `moves a workflow to ${file}, where CI does not run it`, ci)
   })
+  // what the changes as a whole take out was there before the branch
+  for (const [i, f] of files.entries()) for (const [text] of secretsIn(paths[i]!, side(splitPatch(f.patch ?? '')[1], '-'))) seen.add(text)
+  // a private key is told from another by its body, but one whose first line stays was changed, not taken out, and has its
+  // row. Any such line will do, since the file may have another name by then
+  const begins = (sign: '+' | '-') => (f: PatchFile) => side(splitPatch(f.patch ?? '')[1], sign).some((l) => PEM.test(l))
+  const stays = files.some(begins('+')) && !commits.some((c) => c.files.some(begins('-')))
   // from the oldest on: a line that a commit takes out before any has put it in was there before the branch
   for (const { id, files: changed } of commits.toReversed()) {
     const sides = changed.map((f) => ({ file: norm(f.path), hunks: splitPatch(f.patch ?? '')[1] }))
     for (const { file, hunks } of sides) for (const [text] of secretsIn(file, side(hunks, '-'))) seen.add(text)
     for (const { file, hunks } of sides) {
-      const found = secretsIn(file, side(hunks, '+')).filter(([text]) => !seen.has(text))
+      const found = secretsIn(file, side(hunks, '+')).filter(([text]) => !seen.has(text) && !(stays && PEM.test(text)))
       for (const [text] of found) seen.add(text)
       if (found.length) out.push({ flag: 'secrets-in-history', file, why: `${looksLike(found)} was taken out again, but stays in the history (commit ${id.slice(0, 7)})`, commit: id })
     }

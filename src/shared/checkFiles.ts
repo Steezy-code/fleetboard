@@ -42,9 +42,10 @@ const ALSO = /(^|\/)(\.(husky|githooks)\/[^/]+|\.?lefthook\.ya?ml|\.pre-commit-c
 /**
  * Does this file (forward slashes, from the repo root) define what a check runs? At any depth, since a
  * workspace package has its own. Any `*.config.*` counts here, wider than the fingerprint: naming a
- * file to read costs less than asking the user again.
+ * file to read costs less than asking the user again. All but `go.mod`: it says what is pulled in, which each new
+ * dependency changes, and no check.
  */
 export const definesCheck = (file: string): boolean => {
   const name = file.slice(file.lastIndexOf('/') + 1)
-  return DEFINES.some((d) => file === d || file.endsWith(`/${d}`)) || RUNNER_CONFIG.test(name) || /.\.config\.[^.]+$/.test(name) || ALSO.test(file)
+  return (name !== 'go.mod' && DEFINES.some((d) => file === d || file.endsWith(`/${d}`))) || RUNNER_CONFIG.test(name) || /.\.config\.[^.]+$/.test(name) || ALSO.test(file)
 }

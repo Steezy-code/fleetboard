@@ -498,6 +498,9 @@ test('a newly skipped test is flagged, whichever runner it is for', () => {
     ['tests/test_a.py', '@pytest.mark.skipif(WIN, reason="later")'],
     ['tests/test_a.py', '@pytest.mark.xfail'],
     ['tests/test_a.py', '    pytest.skip("later")'],
+    ['tests/test_a.py', 'pytestmark = pytest.mark.skip(reason="later")'],
+    ['tests/test_a.py', 'pytestmark = [pytest.mark.slow, pytest.mark.skipif(WIN, reason="later")]'],
+    ['tests/test_a.py', '    pytest.param(1, marks=pytest.mark.xfail),'],
     ['tests/test_a.py', '    @unittest.skip("later")'],
     ['a_test.go', '\tt.Skip("later")'],
     ['tests/pay.rs', '#[ignore = "later"]'],
@@ -538,6 +541,7 @@ test('what only looks like a skipped test is none, and one that moved was skippe
     ['test/a.test.ts', "// it.skip('x') was here"],
     ['test/a.test.ts', "expect(only).toBe('skip')"],
     ['tests/test_fit.py', 'def fit(self): return self.model.fit(x)'],
+    ['tests/test_a.py', 'pytestmark = pytest.mark.slow'],
     ['a_test.go', '\topts := Options{SkipCache: true}'],
     ['src/queue.ts', "it.skip('x')"]
   ] as const) assert.deepEqual(flagsOf(change(file, `@@ -1 +1,2 @@\n x\n+${line}`)), [], line)
@@ -549,7 +553,25 @@ test('a change to what defines a check is flagged, at any depth', () => {
   for (const file of ['Makefile', 'pytest.ini', 'packages/a/Makefile', '.cargo/config.toml', '.mocharc.yml', 'turbo.json', 'vitest.config.ts', 'tailwind.config.js', 'packages\\a\\vite.config.mts',
     '.husky/pre-commit', '.githooks/pre-push', 'lefthook.yml', '.pre-commit-config.yaml', 'biome.json', 'ruff.toml', 'web/mypy.ini', 'tsconfig.build.json', 'scripts/test.sh', 'scripts/check-types.mjs', 'scripts/lint'])
     assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [['check-definition-changed', file.replace(/\\/g, '/')]], file)
-  for (const file of ['src/config.ts', 'docs/Makefile.md', 'src/config/app.ts', 'scripts/release.sh', 'scripts/latest.sh', 'scripts/checkout.sh', 'src/biome.ts']) assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [], file)
+  for (const file of ['src/config.ts', 'docs/Makefile.md', 'src/config/app.ts', 'scripts/release.sh', 'scripts/latest.sh', 'scripts/checkout.sh', 'src/biome.ts', 'go.mod', 'tools/go.mod']) assert.deepEqual(flagsOf(change(file, '@@ -1 +1 @@\n-a\n+b')), [], file)
+})
+
+test('a file that says what a check runs and only moved along with its package raises nothing', () => {
+  const moved = (from: string, path: string, more = 'similarity index 100%', hunks = '') =>
+    riskFlags([{ path, from, added: 0, removed: 0, patch: `diff --git a/${from} b/${path}\n${more}\nrename from ${from}\nrename to ${path}${hunks && `\n--- a/${from}\n+++ b/${path}\n${hunks}`}` }]).map((r) => [r.file, r.why])
+  const pkg = (o: object) => JSON.stringify(o, null, 2)
+  const was = { scripts: { test: 'vitest' }, version: '1' }
+  for (const name of ['package.json', 'vitest.config.ts', 'Makefile', '.husky/pre-commit', 'scripts/test.sh']) assert.deepEqual(moved(`packages/a/${name}`, `packages/b/${name}`), [], name)
+  assert.deepEqual(moved('packages/a/package.json', 'packages/b/package.json', 'similarity index 90%', wholeOf(pkg(was), pkg({ ...was, version: '2' }))), [])
+  // with something else in it, or no longer to be run
+  assert.deepEqual(moved('packages/a/package.json', 'packages/b/package.json', 'similarity index 90%', wholeOf(pkg(was), pkg({ ...was, scripts: { test: 'true' } }))), [['packages/b/package.json', 'changes the scripts that checks run']])
+  assert.deepEqual(moved('packages/a/Makefile', 'packages/b/Makefile', 'similarity index 90%', '@@ -1 +1 @@\n-a\n+b'), [['packages/b/Makefile', 'changes what a check or build runs']])
+  assert.deepEqual(moved('a/.husky/pre-commit', 'b/.husky/pre-commit', 'old mode 100755\nnew mode 100644\nsimilarity index 100%'), [['b/.husky/pre-commit', 'changes what a check or build runs']])
+  // with another name it is another hook, or none; and where nothing says otherwise, a runner looks for it at the top
+  assert.deepEqual(moved('a/.husky/pre-commit', 'a/.husky/pre-commit.off'), [['a/.husky/pre-commit.off', 'changes what a check or build runs']])
+  assert.deepEqual(moved('a/p.txt', 'a/package.json'), [['a/package.json', 'changes the scripts that checks run']])
+  for (const name of ['vitest.config.ts', '.husky/pre-commit', 'scripts/test.sh']) assert.deepEqual(moved(name, `old/${name}`), [[`old/${name}`, 'changes what a check or build runs']], name)
+  assert.deepEqual(moved('package.json', 'old/package.json'), [['old/package.json', 'changes the scripts that checks run']])
 })
 
 /** the patch of a whole file, as main asks git for: every line of the one, then of the other */
@@ -627,6 +649,8 @@ test('an added line that looks like a secret is flagged by kind, without repeati
     assert.deepEqual(flagsOf(change('src/a.ts', `@@ -1 +1,2 @@\n const k = "${secret}"\n+x`)), [], 'nor one that was there')
   }
   assert.deepEqual(flagsOf(change('src/a.ts', '@@ -1 +1,3 @@\n x\n+mask-image-for-the-long-task-name-in-a-list\n+sk-learn-and-other-hyphenated-words-here\n+-----BEGIN PUBLIC KEY-----')), [])
+  // the ones that AWS shows in its own manual, in what is written after it
+  for (const shown of ['IOSFODNN7', 'I44QH8DHB']) assert.deepEqual(flagsOf(change('src/a.ts', `@@ -1 +1,2 @@\n x\n+const k = "${'AKIA' + shown + 'EXAMPLE'}"`)), [])
 })
 
 test('a password in a .env file is one, and what stands in for one is not', () => {
@@ -634,7 +658,7 @@ test('a password in a .env file is one, and what stands in for one is not', () =
   const word = 'hunter' + '2-correct'
   for (const line of [`DB_PASSWORD=${word}`, `export API_TOKEN="${word}"`, `stripe_secret = '${word}'`]) assert.deepEqual(env(line), ['adds what looks like a password'], line)
   assert.deepEqual(env(`DB_PASSWORD=${word}`, 'server/.env.production'), ['adds what looks like a password'])
-  for (const line of ['DB_PASSWORD=', 'DB_PASSWORD=changeme', 'DB_PASSWORD=your-password-here', 'DB_PASSWORD=${VAULT_PASSWORD}', 'DB_PASSWORD=<your password>', 'DB_PASSWORD=xxxxxxxxxxxx', `# DB_PASSWORD=${word}`, `NEXT_PUBLIC_API_KEY=${word}`, `LOG_LEVEL=${word}`, 'TOKEN_TTL=3600']) assert.deepEqual(env(line), [], line)
+  for (const line of ['DB_PASSWORD=', 'DB_PASSWORD=changeme', 'DB_PASSWORD=your-password-here', 'DB_PASSWORD=${VAULT_PASSWORD}', 'DB_PASSWORD=<your password>', 'DB_PASSWORD=xxxxxxxxxxxx', `# DB_PASSWORD=${word}`, `NEXT_PUBLIC_API_KEY=${word}`, `LOG_LEVEL=${word}`, 'TOKEN_TTL=3600', 'MAX_TOKENS=200000000', 'TOKEN_URL=accounts/oauth/token', 'NEXT_MAX_OUTPUT_TOKENS=128000000']) assert.deepEqual(env(line), [], line)
   for (const file of ['.env.example', '.env.test', 'src/env.ts', 'docs/setup.md']) assert.deepEqual(env(`DB_PASSWORD=${word}`, file), [], file)
 })
 
@@ -646,6 +670,22 @@ test('a commit’s own secrets count where the files no longer have them, a priv
   const now = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('two')}`)
   assert.deepEqual(at([now], [second, first]), [['secrets-in-history', 'k.pem', first.id], ['secrets-like', 'k.pem', undefined]])
   assert.deepEqual(at([change('a.ts', '@@ -1 +1 @@\n-a\n+b')], [{ id: 'c', files: [change('a.ts', '@@ -1 +1 @@\n-a\n+c')] }]), [])
+})
+
+test('that a secret was taken out again is said only where it was, and only of one that the branch brought', () => {
+  const history = (files: Changed[], ...commits: Changed[][]) => riskFlags(files, commits.map((files, i) => ({ id: `${i}`.repeat(40), files }))).flatMap((r) => (r.flag === 'secrets-in-history' ? [r.file] : []))
+  const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n+${body}\n+-----END PRIVATE KEY-----`
+  // as git shows it: the first and the last line are the same, so only what is between them changed
+  const added = change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('one')}`)
+  assert.deepEqual(history([change('k.pem', `@@ -0,0 +1,3 @@\n+${pem('two')}`)], [change('k.pem', '@@ -2 +2 @@\n-one\n+two')], [added]), [])
+  const deleted = change('k.pem', `deleted file mode 100644\n@@ -1,3 +0,0 @@\n-${pem('two').replaceAll('\n+', '\n-')}`)
+  assert.deepEqual(history([], [deleted], [change('k.pem', '@@ -2 +2 @@\n-one\n+two')], [added]), ['k.pem'])
+  // copied from a file that is gone at the end: the changes as a whole take it out, so it was there before
+  const key = 'AKIA' + 'A1B2'.repeat(4)
+  const [out, copy, off] = [change('old.ts', `@@ -1,2 +1 @@\n x\n-${key}`), change('new.ts', `@@ -1,0 +2 @@\n+${key}`), change('new.ts', `@@ -2 +1,0 @@\n-${key}`)]
+  assert.deepEqual(history([out], [out], [off], [copy]), [])
+  assert.deepEqual(history([], [off], [copy]), ['new.ts'])
+  assert.deepEqual(history([], [added]), ['k.pem'], 'taken out in a merge commit, which is not among these')
 })
 
 test('a change to what CI runs is flagged, whichever CI it is', () => {
