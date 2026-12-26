@@ -18,6 +18,10 @@ BOARD_OVERLAYS.push(Caption, HelmCard, NoticeCard)
 registerEngine(watchNotices)
 
 const isTyping = isTypingTarget
+/** The button that was clicked last. It has the focus since, but Space is not meant for it: it may ask something else by now. */
+let clicked: Element | null = null
+/** The keyboard was brought to a button (Tab), which Space presses. */
+const onButton = (t: EventTarget | null) => !!(t as Element | null)?.matches?.('button') && t !== clicked
 
 /** Which key started the current push-to-talk (null when not held). */
 let held: 'space' | 'alt' | null = null
@@ -30,6 +34,7 @@ function onKeyDown(e: KeyboardEvent) {
     cancelListening()
     return
   }
+  if (e.key === 'Tab') clicked = null
   if (e.code !== 'Space') return
   const app = useApp.getState()
   if (!app.project) return
@@ -39,7 +44,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (alt) ok = true
   else if (plain && app.settings.pushToTalkKey !== 'AltSpace') {
     // plain Space only on the board itself: not while typing or with a dialog open
-    ok = !isTyping(e.target) && !isTyping(document.activeElement) && !app.panel && !app.confirms.length
+    ok = !onButton(e.target) && !isTyping(e.target) && !isTyping(document.activeElement) && !app.panel && !app.confirms.length
   }
   if (!ok && !held) return
   e.preventDefault()
@@ -60,6 +65,7 @@ function onKeyUp(e: KeyboardEvent) {
 registerEngine(() => {
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
+  window.addEventListener('pointerdown', (e) => (clicked = (e.target as Element | null)?.closest?.('button') ?? null), true)
   window.addEventListener('blur', () => {
     if (held && isListening()) endListening()
     held = null

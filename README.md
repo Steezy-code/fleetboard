@@ -203,7 +203,7 @@ Prefer trackpad-style (scroll pans, drag pans)? Switch it in **Settings → Navi
 
 | Keys | Action |
 |---|---|
-| Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus) |
+| Hold <kbd>Space</kbd> | Push to talk (when no terminal or input has focus, and no button that you went to with <kbd>Tab</kbd>) |
 | <kbd>Alt</kbd>+<kbd>Space</kbd> | Push to talk from anywhere |
 | <kbd>Ctrl</kbd>+<kbd>=</kbd>/<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd>, <kbd>Ctrl</kbd>+<kbd>1</kbd> | Zoom in/out, fit, 100% |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>.</kbd> | Panic stop: pause every running console on the board, in every workspace, even from inside a terminal. Nothing is closed and nothing is asked; **Resume** in the top bar brings back the ones it paused. Also "stop everything", typed in the bar or spoken, and **Pause all** on the phone. It stops consoles only: a headless run (Oracle, the planner) or a loop's or a team's check already in flight finishes. The board or a window of consoles needs the focus, and the shortcut does not fire while a web tile has it |

@@ -238,6 +238,60 @@ test('a console that hangs after an answer: its question comes back, and nothing
   await answerBoth(id)
 })
 
+test('Space presses the button that the keyboard is on, for the question that was there when it went down; on one that was clicked it is push-to-talk as before', async () => {
+  // nothing listens and nothing is loaded here
+  await app.eval(() => {
+    const w = window as any
+    w.__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, pushToTalkKey: 'Space' } }))
+    w.listened = 0
+    navigator.mediaDevices.getUserMedia = () => (w.listened++, Promise.reject(new Error('not here')))
+    w.Worker = class { postMessage() {} terminate() {} }
+  })
+  const listened = () => app.eval(() => (window as any).listened as number)
+  const space = (type: string, more = {}) => input('Key', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, ...(type === 'keyDown' ? { text: ' ' } : {}), ...more })
+  let id = await twoQuestions()
+  let before = given()
+  await app.press('Shift', 'ShiftLeft', 16)
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  await space('keyDown')
+  await wait(100)
+  await space('keyUp')
+  await front('rm -rf dist')
+  assert.deepEqual([given() - before, await listened()], [1, 0])
+  await answerBoth(id)
+
+  // held while the next question comes
+  id = await twoQuestions()
+  before = given()
+  await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
+  await space('keyDown')
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  for (let i = 0; i < 15; i++) await space('keyDown', { autoRepeat: true }).then(() => wait(60))
+  await space('keyUp')
+  await wait(300)
+  assert.deepEqual([given() - before, await app.status(id), await listened()], [1, 'needs-you', 0])
+  await answerBoth(id)
+
+  // a click too early leaves the focus on the button, and nobody means that button by Space
+  id = await twoQuestions()
+  before = given()
+  const at = await box(ALLOW, 'Allow once')
+  await app.eval((id) => (window as any).fb.send('pty:write', id, '\r'), id)
+  await front('rm -rf dist')
+  await down(at)
+  await up(at)
+  await wait(800)
+  assert.equal(await app.eval((s) => document.activeElement === document.querySelector(s), ALLOW), true)
+  await space('keyDown')
+  await wait(50)
+  await space('keyUp')
+  await wait(300)
+  assert.deepEqual([given() - before, await app.status(id), await listened()], [1, 'needs-you', 1])
+  await answerBoth(id)
+  await app.eval(() => (window as any).__fleetboard.useApp.setState((s: any) => ({ settings: { ...s.settings, pushToTalkKey: 'AltSpace' } })))
+})
+
 test('for a moment the buttons of a new question look as if they take nothing yet: they stay where they are, and keep the focus', async () => {
   const id = await twoQuestions()
   await app.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), ALLOW)
