@@ -733,10 +733,9 @@ export async function mergedTree(cwd: string, into: string, commit: string, driv
   // git names the files from the folder that it is started in
   const r = await git(workTree(cwd), ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', into, commit], undefined, { drivers })
   const tree = /^[0-9a-f]{40,64}(?=\0)/.exec(r.out)?.[0] ?? ''
-  const says = r.err.split(/\r?\n/)
-  const driven = [...new Set(says.filter((l) => l.startsWith(DRIVEN)).map((l) => l.slice(DRIVEN.length)))]
+  const driven = [...new Set([...r.err.matchAll(DRIVEN)].map((m) => m[1]!))]
   // 1 is a conflict, but also a commit that is not there. 129 is how git says that it does not know an option
-  if (r.code !== 129 && !(tree && r.code < 2)) return { tree, driven, error: says.filter((l) => !l.startsWith(DRIVEN)).join('\n') || 'git gave no reason' }
+  if (r.code !== 129 && !(tree && r.code < 2)) return { tree, driven, error: r.err.replace(DRIVEN, '') || 'git gave no reason' }
   return { tree, driven, ...(tree && !r.ok ? { conflicts: r.out.split('\0').slice(1).filter(Boolean) } : {}) }
 }
 
@@ -750,8 +749,9 @@ export async function mergedTree(cwd: string, into: string, commit: string, driv
  * mend it there. So where the user has work in a file that a driver would get (`driven`), none is run, and `here` says so.
  * And what the drivers have made of these files is put back, or their own changes would be in the way of the merge.
  *
- * ponytail: what a driver writes into other files stays there, as with git's own merge. And what someone else writes into one
- * of these while the driver runs does not stay: nobody can tell the two apart.
+ * ponytail: what a driver writes into other files stays there, as with git's own merge. What someone else writes into one of
+ * these while the driver runs does not stay: nobody can tell the two apart. And with two common commits a file that the user
+ * has renamed since can go to a driver by its new name as well, which `driven` does not have. An edit in there can be lost.
  */
 export async function foretold(cwd: string, commit: string, { tree, driven }: Touches): Promise<{ tree: string; conflicts?: string[]; error?: string; here?: string }> {
   const top = workTree(cwd)
@@ -2175,17 +2175,16 @@ async function inIndex(top: string, tree: string, files: Awaited<ReturnType<type
  * That index is a copy. `reset --merge` throws out all that is staged, and someone can have staged something since git
  * stopped. In the real one only what git has put there is put back.
  *
- * A file that an Undo has brought is taken away again. One that a merge has is named, for the user to move.
+ * A file that an Undo has brought is taken away again. One that a merge has is named, for the user to move. `written`: git had
+ * written it all, so what is not back is named also where nothing is left that is as git has made it.
  */
-async function putBack(cwd: string, tree: string, undo = false): Promise<string> {
+async function putBack(cwd: string, tree: string, undo = false, written = false): Promise<string> {
   const top = workTree(cwd)
   const files = await toWrite(top, tree)
   const its = await inIndex(top, tree, files)
   if (its.length) {
     const r = await git(top, ['reset', '-q', '--pathspec-from-file=-', '--pathspec-file-nul'], its.join('\0'), { env: { GIT_LITERAL_PATHSPECS: '1' } })
     if (!r.ok) return `what git had begun is still staged in your checkout: it could not be taken back (${r.err}). Run "git reset --merge" there yourself.`
-    // or the next commit would count as this merge, without what it brings
-    await git(top, ['merge', '--quit'])
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-index-'))
   const own = { env: { GIT_INDEX_FILE: path.join(dir, 'index') } }
@@ -2207,7 +2206,7 @@ async function putBack(cwd: string, tree: string, undo = false): Promise<string>
       if (r.ok) r.out.split('\n').forEach((id, n) => ids.set(some[n]!, id))
     }
     const done = files.filter((f) => (f.isNew ? ids.get(f.name) === f.id : !f.here || (other.ok && !differs.has(f.name))))
-    if (!its.length && !done.length && !brought.length) return ''
+    if (!written && !its.length && !done.length && !brought.length) return ''
     await git(top, ['update-index', '-z', '--index-info'], done.map((f) => f.entry).join(''), own)
     // until git has looked at them, each counts as changed since
     await git(top, ['update-index', '-q', '--refresh'], undefined, own)
@@ -2235,16 +2234,23 @@ async function putBack(cwd: string, tree: string, undo = false): Promise<string>
  * nobody saw coming (mergedTree). '', or what to say where that did not work. One that git refused to start left nothing to
  * take back, and `--abort` is not a command to run on a state that is someone else's.
  *
- * `tree` is what it was to make: see putBack, for one that failed while git was writing. And for one that is all written and
- * staged, but for the commit: `--abort` throws out all that is staged. While a signature waits for its password, that can be
- * a lot more than the merge.
+ * `tree` is what it was to make: see putBack, for one that failed while git was writing. And for any that is in no conflict:
+ * it is all written and staged, but for the commit, and `--abort` throws out all that is staged. While a signature waits for
+ * its password, that can be a lot more than the merge, and newer work in its own files.
  */
 async function takeBack(cwd: string, tree: string, where: string): Promise<string> {
   if (await unfinishedOperation(cwd)) {
-    const files = tree ? await toWrite(cwd, tree) : []
-    if (files.length && (await inIndex(cwd, tree, files)).length === files.length) return putBack(cwd, tree, true)
+    const still = (why: string) => `${where} is still in the middle of the merge, which could not be undone (${why}). Run "git merge --abort" there yourself.`
+    // from the top: in a folder below git names only what is in there
+    const open = await git(workTree(cwd), ['ls-files', '-u'])
+    if (tree && open.ok && !open.out) {
+      // before anything is put back, or the next commit could count as this merge, without what it brings
+      const r = await git(cwd, ['merge', '--quit'])
+      // git says nothing where it could not remove its file
+      return (await unfinishedOperation(cwd)) ? still(r.err || 'git gave no reason') : putBack(cwd, tree, true, true)
+    }
     const r = await git(cwd, ['merge', '--abort'])
-    return r.ok ? '' : `${where} is still in the middle of the merge, which could not be undone (${r.err}). Run "git merge --abort" there yourself.`
+    return r.ok ? '' : still(r.err)
   }
   return tree && putBack(cwd, tree)
 }

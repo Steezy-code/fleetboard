@@ -341,7 +341,7 @@ const HOW_TO_MERGE = /^(branch\..*\.mergeoptions|pull\.twohead)$/s
  * given another name can go to the driver by its old one. `true` is no program: it keeps the user's version, and may run.
  */
 const DRIVER = /^merge\..*\.driver$/s
-export const DRIVEN = 'for a merge driver: '
+export const DRIVEN = /for a merge driver: ([^\0]*)\0/g
 
 /**
  * A push that the app makes by itself sends the one commit that the user was shown, whatever the config would add: tags
@@ -388,7 +388,9 @@ async function hooksOff(cwd: string, env: Record<string, string>, first: string[
   const at = Number(env.GIT_CONFIG_COUNT)
   const merging = [...new Set(keys.filter((k) => HOW_TO_MERGE.test(k)))]
   // NO_HOOKS again, for a git that the app does not start itself (uploadLfs)
-  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : '']), ...drivers.map((k) => [k, config.get(k)!.trim() === 'true' ? 'true' : `echo ${DRIVEN}%P >&2; exit 1`]), ...(looking ? [['merge.renormalize', 'false']] : [])]
+  // not echo, which some shells have take a backslash in a name for more. Git makes one % of two, and quotes the name itself
+  const names = "printf 'for a merge driver: %%s\\0' %P >&2; exit 1"
+  const off = [...NO_HOOKS, ...hooks.map((h) => [`${h}.enabled`, 'false']), ...merging.map((k) => [k, k === 'pull.twohead' ? 'ort' : '']), ...drivers.map((k) => [k, config.get(k)!.trim() === 'true' ? 'true' : names]), ...(looking ? [['merge.renormalize', 'false']] : [])]
   return { ...Object.fromEntries(off.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${at + i}`, k], [`GIT_CONFIG_VALUE_${at + i}`, v]])), GIT_CONFIG_COUNT: String(at + off.length) }
 }
 
@@ -483,7 +485,9 @@ export async function git(cwd: string, args: string[], opts: GitOpts = {}): Prom
         return { code: 128, stdout: '', stderr: `git was not run: ${e.message}` }
       }
   }
-  return run('git', [...first, ...hardened], { cwd, env, ...rest })
+  // what a merge starts, as a driver, could write into the checkout after the merge has been given up: it ends with git
+  const stop = drivers || args[at] === 'merge' ? new AbortController().signal : undefined
+  return run('git', [...first, ...hardened], { cwd, env, stop, ...rest })
 }
 
 /**

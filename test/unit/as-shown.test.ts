@@ -138,9 +138,17 @@ let gh = OPENED
 let short = false
 /** what an agent that watches does right before git is started with these arguments, in that folder */
 let watching: ((args: string[], cwd: string) => void) | null = null
+/** and once, right after its merge or revert has ended. The next call can be too soon: the app asks git things about other folders at any time */
+let ended: (() => void) | null = null
 const real = childProcess.execFile as any
-childProcess.execFile = ((file: string, args: string[], opts: { cwd: string }, done: (...a: any[]) => void) => {
+childProcess.execFile = ((file: string, args: string[], opts: { cwd: string }, then: (...a: any[]) => void) => {
   watching?.(args, opts.cwd)
+  const done = (...a: any[]) => {
+    const now = args.includes('--no-ff') || args.includes('revert') ? ended : null
+    if (now) ended = null
+    now?.()
+    then(...a)
+  }
   if (short && args.includes('-p')) return real(file, args, opts, (_e: unknown, out: string, err: string) => done(Object.assign(new Error('failed'), { code: 128 }), out, err))
   if (!/^gh(\.exe)?$/.test(path.basename(file))) return real(file, args, opts, done)
   asked.push(args)
@@ -477,11 +485,8 @@ test('a merge that git could not finish after all is taken back, and it is said 
   assert.match(await undo(), /^Not undone, and your checkout is as it was: /)
   assert.deepEqual([head(crew.d), g(crew.d, 'status', '--porcelain')], [merged, ''])
   const lock = path.join(crew.d, '.git', 'index.lock')
-  watching = (args) => {
-    if (args.includes('revert')) watching = () => fs.writeFileSync(lock, '')
-  }
+  ended = () => fs.writeFileSync(lock, '')
   assert.match(await undo(), /^Not undone, and what git had begun is still staged in your checkout: it could not be taken back \([\s\S]*index\.lock[\s\S]*\)\. Run "git reset --merge" there yourself\. The Undo failed with: /)
-  watching = null
   fs.rmSync(lock)
   g(crew.d, 'reset', '--merge')
   // what the user has staged is theirs, and git starts nothing over it
@@ -621,7 +626,7 @@ test('nor where only the work has a file of that name, or where the file is merg
   // the driver gets the name that the file has then
   const lines = '1\n2\n3\n4\n5\n'
   const at = await solo(
-    (top) => (g(top, 'mv', LOCK, 'app/Größe  1.lock'), commit(top, 'work', { 'app/Größe  1.lock': `${lines}theirs\n` })),
+    (top) => (g(top, 'mv', LOCK, 'app/Größe  1%A.lock'), commit(top, 'work', { 'app/Größe  1%A.lock': `${lines}theirs\n` })),
     (d) => commit(d, 'before', { [LOCK]: lines }),
     ''
   )
@@ -629,7 +634,7 @@ test('nor where only the work has a file of that name, or where the file is merg
   put(at.d, { '.git/info/attributes': '*.lock merge=lock\n' })
   g(at.d, 'config', 'merge.lock.driver', 'cat %B > %P; exit 1')
   const before = files(at.d)
-  assert.match(await at.merge(await at.look()), /^Not merged: it would end in a conflict in app\/Größe {2}1\.lock\. /)
+  assert.match(await at.merge(await at.look()), /^Not merged: it would end in a conflict in app\/Größe {2}1%A\.lock\. /)
   assert.deepEqual(files(at.d), before)
 
   // or one that no file of the merge has: the user has given it another name, which the work has for a file of its own
@@ -938,9 +943,7 @@ test('an Undo that fails while git writes is taken back, but for what someone ha
   assert.deepEqual([files(d), g(d, 'status', '--porcelain')], [merged, status])
 
   // someone writes to these right after git has stopped
-  watching = (args) => {
-    if (args.includes('revert')) watching = () => ((watching = null), put(d, { 'z.txt': 'newer\n', 'gone.txt': 'newer\n' }))
-  }
+  ended = () => put(d, { 'z.txt': 'newer\n', 'gone.txt': 'newer\n' })
   const other = await undo()
   await release()
   assert.match(other, /^Not undone, and git stopped while it was writing\. z\.txt is not as in the last commit: look at it, and put it back with "git restore"\. gone\.txt is new: move it aside before you try again\. The Undo failed with: [\s\S]*held\/m\.txt/)
@@ -974,13 +977,11 @@ test('what someone stages while an Undo or a merge is taken back stays, and that
     put(d, mine)
     g(d, 'add', 'keep.txt', 'o.txt')
   }
-  const back = (args: string[]) => void (args.includes('--merge') && stage())
-  const stopped = (args: string[]) => {
-    if (args.includes('revert') || args.includes('--no-ff')) watching = stage
-  }
+  const stopped = () => void (ended = stage)
+  const back = () => void (watching = (args) => void (args.includes('--merge') && stage()))
   const tried = async (when: string, go = undo) => {
     assert.match(await go(), /^Not (undone|merged), and your checkout is as it was: /, when)
-    assert.deepEqual([watching, head(d), fs.existsSync(path.join(d, '.git', 'MERGE_HEAD'))], [null, at, false], when)
+    assert.deepEqual([watching, ended, head(d), fs.existsSync(path.join(d, '.git', 'MERGE_HEAD'))], [null, null, at, false], when)
     assert.deepEqual([files(d), g(d, 'diff', '--cached', '--name-status'), g(d, 'diff-files', '--name-only')], [{ ...merged, ...mine }, 'M\tkeep.txt\nA\to.txt', 'sub'], when)
     g(d, 'reset', '-q')
     g(d, 'checkout', '-q', '--', 'keep.txt')
@@ -990,9 +991,9 @@ test('what someone stages while an Undo or a merge is taken back stays, and that
   g(d, 'config', 'gpg.program', 'no-such-program')
   g(d, 'config', 'commit.gpgsign', 'true')
   for (const [when, then] of [['no signature, staged right after', stopped], ['no signature, staged as it is taken back', back]] as const) {
-    watching = then
+    then()
     await tried(when)
-    watching = then
+    then()
     await tried(`a merge, ${when}`, merge)
   }
   // one file cannot be put back. It is named, and the merge is over: the next commit would count as one that has it all
@@ -1001,7 +1002,8 @@ test('what someone stages while an Undo or a merge is taken back stays, and that
   g(d, 'config', 'gpg.program', sign)
   const held = path.join(d, 'app', 'a.ts')
   const going = merge()
-  for (let n = 0; n < 400 && fs.readFileSync(held, 'utf8') !== 'b\n'; n++) await new Promise((r) => setTimeout(r, 50))
+  // git writes that after the files
+  for (let n = 0; n < 400 && !fs.existsSync(path.join(d, '.git', 'MERGE_HEAD')); n++) await new Promise((r) => setTimeout(r, 50))
   const open = await hold(t, held)
   fs.writeFileSync(`${sign}.now`, '')
   const said = await going
@@ -1012,12 +1014,100 @@ test('what someone stages while an Undo or a merge is taken back stays, and that
   g(d, 'config', '--unset', 'commit.gpgsign')
   const release = await hold(t, path.join(d, 'held', 'm.txt'))
   for (const [when, then] of [['held, staged right after', stopped], ['held, staged as it is taken back', back]] as const) {
-    watching = then
+    then()
     await tried(when)
   }
   await release()
   assert.equal(await undo(), '')
   assert.deepEqual([fs.readFileSync(path.join(d, 'a.txt'), 'utf8'), fs.readFileSync(path.join(d, 'sub', 's'), 'utf8')], ['a\n', 'an edit'])
+})
+
+test('what someone stages while a merge waits for its signature stays, also in a file of the merge, or where the merge changes no file', async (t) => {
+  t.after(() => (watching = null))
+  const before = { 'a.txt': 'a\n', 'b.txt': 'b\n', 'keep.txt': 'k\n' }
+  const unsigned = (d: string) => (g(d, 'config', 'gpg.program', 'no-such-program'), g(d, 'config', 'commit.gpgsign', 'true'))
+  /** staged as soon as git has stopped, and whether the merge is still open by the time that anything of it is put back */
+  const staging = (d: string, mine: Record<string, string>) => {
+    const open: boolean[] = []
+    const reset = (args: string[]) => void (args.includes('--pathspec-from-file=-') && open.push(fs.existsSync(path.join(d, '.git', 'MERGE_HEAD'))))
+    ended = () => ((watching = reset), put(d, mine), g(d, 'add', ...Object.keys(mine)))
+    return open
+  }
+  const is = (d: string) => [files(d), g(d, 'diff', '--cached', '--name-status'), fs.existsSync(path.join(d, '.git', 'MERGE_HEAD'))]
+
+  const at = await solo((top) => commit(top, 'work', { 'a.txt': 'theirs\n', 'b.txt': 'theirs\n', 'new.txt': 'new\n' }), (d) => commit(d, 'before', before), '')
+  const p = await at.look()
+  const was = files(at.d)
+  unsigned(at.d)
+  const mine = { 'a.txt': 'mine\n', 'keep.txt': 'mine\n', 'own.txt': 'mine\n' }
+  const open = staging(at.d, mine)
+  assert.match(await at.merge(p), /^Not merged, and git stopped while it was writing\. a\.txt is not as in the last commit: look at it, /)
+  assert.deepEqual(is(at.d), [{ ...was, ...mine }, 'M\ta.txt\nM\tkeep.txt\nA\town.txt', false])
+  // if the app ends right there, the next commit is no merge that brings nothing
+  assert.deepEqual(open, [false])
+
+  // the only file of the merge, with what the merge has made of it still in there
+  const one = await solo((top) => commit(top, 'work', { 'a.txt': 'theirs\n' }), (d) => commit(d, 'before', before), '')
+  const o = await one.look()
+  unsigned(one.d)
+  staging(one.d, { 'a.txt': 'theirs\nmine\n' })
+  assert.match(await one.merge(o), /^Not merged, and git stopped while it was writing\. a\.txt is not as in the last commit: look at it, /)
+  assert.deepEqual(is(one.d), [{ ...files(one.d), 'a.txt': 'theirs\nmine\n' }, 'M\ta.txt', false])
+
+  const same = await solo((top) => commit(top, 'work', { 'a.txt': 'same\n' }), (d) => commit(d, 'before', before), '')
+  commit(same.d, 'the same', { 'a.txt': 'same\n' })
+  const q = await same.look()
+  const now = files(same.d)
+  unsigned(same.d)
+  staging(same.d, mine)
+  assert.match(await same.merge(q), /^Not merged, and your checkout is as it was: /)
+  assert.deepEqual(is(same.d), [{ ...now, ...mine }, 'M\ta.txt\nM\tkeep.txt\nA\town.txt', false])
+
+  // one in a conflict is for git to take back, also where that is outside the folder of the project
+  const apart = await solo((top) => commit(top, 'work', { 'infra/new.tf': 'theirs\n' }))
+  const r = await apart.look()
+  watching = (args) => void (args.includes('--no-ff') && commit(apart.d, 'meanwhile', { 'infra/new.tf': 'mine\n' }))
+  assert.match(await apart.merge(r), /^Not merged, and your checkout is as it was: [\s\S]*CONFLICT/)
+  assert.deepEqual([g(apart.d, 'status', '--porcelain'), is(apart.d)[2]], ['', false])
+  watching = null
+
+  // git says nothing where it cannot end the merge. Then nothing is put back
+  const held = await solo((top) => commit(top, 'work', { 'a.txt': 'theirs\n' }), (d) => commit(d, 'before', before), '')
+  const sign = path.join(ALL, 'sign').replaceAll('\\', '/')
+  fs.writeFileSync(sign, `#!/bin/sh\nfor i in $(seq 300); do [ -f '${sign}.now' ] && exit 1; sleep 0.1; done\nexit 1\n`, { mode: 0o755 })
+  const s = await held.look()
+  unsigned(held.d)
+  g(held.d, 'config', 'gpg.program', sign)
+  const going = held.merge(s)
+  const head = path.join(held.d, '.git', 'MERGE_HEAD')
+  for (let n = 0; n < 400 && !fs.existsSync(head); n++) await new Promise((r) => setTimeout(r, 50))
+  const release = await hold(t, head)
+  fs.writeFileSync(`${sign}.now`, '')
+  const said = await going
+  await release()
+  assert.match(said, /^Not merged, and your checkout is still in the middle of the merge, which could not be undone \(.+\)\. Run "git merge --abort" there yourself\. The merge failed with: /)
+  assert.equal(g(held.d, 'status', '--porcelain'), 'M  a.txt')
+})
+
+test('a merge driver that is not done when the time is up is ended with git, and writes nothing after that', windows, async (t) => {
+  const later = setTimeout
+  const pause = (ms: number) => new Promise((r) => later(r, ms))
+  for (const [when, first] of [['in the look before the merge', ''], ['in the merge', '[ -f %P.seen ] || { : > %P.seen; cp %B %A; exit 0; }; ']] as const) {
+    const at = await solo((top) => commit(top, 'work', { [LOCK]: 'theirs\n' }), locked, '')
+    commit(at.d, 'mine', { [LOCK]: 'mine\n' })
+    put(at.d, { '.git/info/attributes': '*.lock merge=lock\n' })
+    g(at.d, 'config', 'merge.lock.driver', `${first}: > %P.started; sleep 3; echo late > %P; cp %P %A`)
+    const p = await at.look()
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const going = at.merge(p)
+    for (let n = 0; n < 400 && !fs.existsSync(path.join(at.d, `${LOCK}.started`)); n++) await pause(50)
+    t.mock.timers.tick(600_000)
+    const said = await going
+    t.mock.timers.reset()
+    assert.match(said, /git timed out/, when)
+    await pause(4000)
+    assert.equal(fs.readFileSync(path.join(at.d, LOCK), 'utf8'), 'mine\n', when)
+  }
 })
 
 test('a merge that fails while git writes says which new file it has left behind', async (t) => {
