@@ -37,7 +37,7 @@ import {
 } from './actions'
 import { setVoice, showReply, useThread, useVoice } from './thread'
 import { CLOSE, NUMBER, YES, askHelm, dismissHelm, mayRunIn, pickHelmOption, runHelmOption, showHelm, takesAnswer, useHelm, wordsOf } from './helm/helm'
-import { cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
+import { cardOf, cycleFront, openItem, runAction as runInboxAction } from '../fleet/inboxModel'
 import { brainstormTopic, startBrainstorm } from './helm/brainstorm'
 import { speak, stopSpeaking } from './tts'
 
@@ -808,9 +808,9 @@ export function forOracle(text: string): boolean {
   return (!!useVoice.getState().pending && (CONFIRM_RE.test(words) || ONLY_CANCEL.test(words))) || (!!useHelm.getState().tried && CLOSE.test(words))
 }
 
-/** Push-to-talk began: remember which Inbox card the user is looking at as they speak. */
+/** Push-to-talk began: remember which Inbox card, and which question on it, the user is looking at as they speak. */
 export function noteListening() {
-  setVoice({ heardFront: openItem()?.key ?? null })
+  setVoice({ heardFront: cardOf(openItem()) })
 }
 
 /** Entry point for the command bar, the chat drawer and push-to-talk. */
@@ -840,7 +840,7 @@ export async function runCommand(raw: string, source: Source) {
   const { pending } = useVoice.getState()
   // Transcribing takes a moment, and the front card can change meanwhile (a new charter takes the front, the
   // prompt is answered elsewhere): a "yes" said to one approval must not approve the next, nor run what is left
-  const moved = source === 'voice' && (openItem()?.key ?? null) !== useVoice.getState().heardFront
+  const moved = source === 'voice' && cardOf(openItem()) !== useVoice.getState().heardFront
   const sayMoved = () => showReply('The card in front changed while you spoke, so nothing was answered.', 3000)
   const answer = (i: number) => {
     const f = openItem()

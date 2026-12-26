@@ -482,6 +482,8 @@ export class App {
 
   /** Click the first element matching `selector` whose text contains `text`. */
   async click(selector: string, text?: string) {
+    // a card of the Inbox takes no click in its first moment
+    if (selector.includes('.it-')) await this.waitFor(() => this.eval(() => Date.now() - (window as any).__fleetboard.useInbox.getState().shownAt > 600), { label: 'the card is up for a moment' })
     const ok = await this.eval(
       ({ selector, text }) => {
         const el = [...document.querySelectorAll<HTMLElement>(selector)].find((e) => !text || e.textContent?.includes(text))

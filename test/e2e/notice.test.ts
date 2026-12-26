@@ -60,7 +60,7 @@ async function asks() {
   dot ||= await app.eval(() => (window as any).__fleetboard.spawnConsoles({ agentId: 'claude', names: ['Dot'] })[0] as string)
   await app.waitStatus(dot, 'idle', 40_000)
   await app.eval((id) => (window as any).__fleetboard.sendToConsole(id, 'list the files', true), dot)
-  await app.waitFor(() => app.eval(() => (window as any).__fleetboard.useInbox.getState().items[0]?.kind === 'approval'), { label: 'the question in the Inbox' })
+  await app.waitFor(() => app.eval(() => !!(window as any).__fleetboard.useInbox.getState().items[0]?.approval), { label: 'the question in the Inbox' })
   await new Promise((r) => setTimeout(r, 700))
 }
 const answers = () => app.fakeLog((e) => e.event === 'dialog-answer').length

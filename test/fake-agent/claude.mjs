@@ -254,9 +254,9 @@ function allowedWithoutAsking(toolName) {
   return opts.allowed.some((a) => a === toolName || toolName.startsWith(a))
 }
 
-async function permission(toolName, detail, title = toolName === 'Bash' ? 'Bash command' : 'Create file') {
+async function permission(toolName, detail, title = toolName === 'Bash' ? 'Bash command' : 'Create file', hooked = true) {
   if (allowedWithoutAsking(toolName)) return true
-  await hook('PermissionRequest', { tool_name: toolName, tool_input: { detail } })
+  if (hooked) await hook('PermissionRequest', { tool_name: toolName, tool_input: { detail } })
   log('dialog', { tool: toolName, detail })
   const choice = await new Promise((resolve) => {
     dialog = { title, detail: [detail], question: 'Do you want to proceed?', options: ['Yes', "Yes, and don't ask again for this command", 'No'], selected: 0, resolve }
@@ -400,6 +400,8 @@ async function soloFlow(prompt) {
   await sleep(rule?.workMs ?? 600)
   if (rule?.bash) {
     const ok = await permission('Bash', rule.bash)
+    // several calls at once: the next question is on the screen as soon as one is answered
+    for (const next of rule.thenBash ?? []) await permission('Bash', next, undefined, false)
     transcript(`● Bash(${rule.bash})${rule.holdMs ? '' : `\n  ⎿  ${ok ? 'Done' : 'User rejected'}`}`)
     // still running, the way a long command looks: its line drawn, the spinner going, no result yet
     if (rule.holdMs) {

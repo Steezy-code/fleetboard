@@ -109,7 +109,7 @@ interface VoiceState {
   /** cancels the running planner call */
   cancelThinking: (() => void) | null
   /**
-   * The Inbox card in front when push-to-talk began: a spoken "allow" is about that card, and only
+   * The Inbox card in front when push-to-talk began (cardOf): a spoken "allow" is about what that card asked, and only
    * answers it if it is still the one in front once the words are transcribed (planner runCommand)
    */
   heardFront: string | null

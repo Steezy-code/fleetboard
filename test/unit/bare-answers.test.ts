@@ -1,7 +1,7 @@
 // What a bare answer does with two things in front: an empty Enter, a number, a yes. Each may be meant for a plan that
 // waits, a card of Oracle's or the Inbox's card, and the table below says who gets it in every pair.
 import { ipc } from '../support/renderer-env'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 
 const { useApp } = await import('@/state/store')
@@ -9,7 +9,7 @@ const { useThread, useVoice } = await import('@/voice/thread')
 const { showHelm, useHelm } = await import('@/voice/helm/helm')
 const { useNotice } = await import('@/voice/helm/notice')
 const { noteListening, runCommand } = await import('@/voice/planner')
-const { useInbox } = await import('@/fleet/inboxModel')
+const { frontItem, press, readQuestions, useInbox } = await import('@/fleet/inboxModel')
 const { digit, enter } = await import('@/voice/bar')
 
 const log: string[] = []
@@ -53,7 +53,8 @@ async function put(plan: boolean, oracle: string, inbox: string) {
   useNotice.setState({ up: oracle === 'notice' ? { signal: { key: 'k', kind: 'stuck', consoleIds: ['a'], detail: 'd' }, routes: [], at: 0 } : null } as never)
   useInbox.setState({ items: INBOX[inbox] ? [{ key: 'k', who: 'Rowan', sub: '', since: 0, ...INBOX[inbox] }] : [], front: 'k', folded: false, shownAt: 0 } as never)
   const waits = { id: 'plan', actions: [{ type: 'openPanel', name: 'loops' }], steps: ['open loops'], prompt: 'Confirm?', projectId: 'p', workspaceId: 'w', at: Date.now() }
-  useVoice.setState({ phase: 'idle', reply: '', captionUntil: 0, cancelThinking: null, heardFront: INBOX[inbox] ? 'k' : null, pending: plan ? waits : null } as never)
+  useVoice.setState({ phase: 'idle', reply: '', captionUntil: 0, cancelThinking: null, pending: plan ? waits : null } as never)
+  noteListening()
 }
 
 /** Who got it, in a word or two. */
@@ -219,6 +220,99 @@ test('a spoken answer to a card that is gone by then does not go on to a route o
   // a card that was folded away all along was not what the user spoke to
   assert.equal(await got(false, 'routes', 'question', () => (useInbox.setState({ folded: true }), gone('yes')())), 'route 1')
 })
+
+// ---------------------------------------------------------------- one question of a console behind the other
+
+const YES_NO = [{ label: 'Yes, proceed (y)', selected: true }, { label: 'No (esc)', selected: false }]
+const menu = (question: string, rows: string[]) => ({ reason: 'test', kind: 'menu', question, lines: [question, ...rows, '1. Yes, proceed (y)', '2. No (esc)'], options: YES_NO })
+const runs = (...rows: string[]) => menu('Would you like to run the following command?', rows.map((r, i) => (i ? r : `$ ${r}`)))
+const edits = (...rows: string[]) => menu('Would you like to make the following edits?', rows)
+let clock = Date.now() + 1e6
+/** Maya's console asks, and nothing else is in front. `next`: what is on her screen and her card from then on; `answered`: how many answers went to her */
+async function maya(run: (next: (prompt: object | null, afterMs: number) => Promise<void>, answered: () => number) => Promise<void>) {
+  await put(false, '', 'nothing')
+  mock.timers.enable({ apis: ['Date'], now: (clock += 60_000) })
+  const settle = () => new Promise((r) => setTimeout(r, 3))
+  try {
+    ipc.handle('pty:answer', () => ({ ok: false, reason: 'changed' }))
+    ipc.handle('pty:askReason', () => null)
+    ipc.handle('pty:tail', () => '')
+    useApp.setState({ statuses: { a: 'needs-you' }, toast: () => {} } as never)
+    await run(async (prompt, afterMs) => {
+      mock.timers.setTime((clock += afterMs))
+      ipc.handle('pty:prompt', () => prompt)
+      await readQuestions(['a'])
+      await settle()
+    }, () => ipc.callsTo('pty:answer').length)
+  } finally {
+    // (a refresh with nobody asking forgets her question)
+    useApp.setState({ statuses: { a: 'idle' }, toast } as never)
+    await readQuestions([])
+    await settle()
+    mock.timers.reset()
+  }
+}
+const { toast } = useApp.getState()
+const wait = (ms: number) => mock.timers.setTime((clock += ms))
+const PRESSES: Record<string, () => unknown> = { Enter: () => enter(''), 1: () => digit(1), 'a click': () => press(frontItem()!, 0) }
+
+/** the second is another question, however alike they look */
+const PAIRS: [string, object | null, object][] = [
+  ['another command', runs('ls -la'), runs('rm -rf build')],
+  ['a longer one', runs('npm test'), runs('npm test -- --watch')],
+  ['a shorter one', runs('rm -rf build/cache'), runs('rm -rf build')],
+  ['one with a space more', runs('rm -rf ab'), runs('rm -rf a b')],
+  ['a command after an edit', edits('a.ts', '+ one'), runs('ls')],
+  ['another edit', edits('a.ts', '+ one'), edits('a.ts', '+ two')],
+  ['an edit that says what it is about only now', edits(), edits('a.ts', '+ one')],
+  ['one that could not be read before', null, runs('rm -rf build')]
+]
+for (const [name, first, second] of PAIRS) {
+  for (const [how, act] of Object.entries(PRESSES))
+    test(`${how} for one question of a console does not answer the next in its place: ${name}`, () => maya(async (next, answered) => {
+      await next(first, 0)
+      await next(second, 1500)
+      act()
+      wait(600)
+      act()
+      assert.equal(answered(), 0)
+      wait(1)
+      act()
+      assert.equal(answered(), 1, 'and does once it has been there for a moment')
+    }))
+  test(`a spoken yes to one question of a console does not allow the next in its place: ${name}`, () => maya(async (next, answered) => {
+    await next(first, 0)
+    noteListening()
+    await next(second, 5000)
+    wait(5000)
+    await said('yes')()
+    assert.deepEqual([answered(), useVoice.getState().reply], [0, CHANGED])
+    noteListening()
+    await said('yes')()
+    assert.equal(answered(), 1)
+  }))
+}
+
+test('a question that is drawn again, or shows more of its text, is the same one: it keeps its time and takes an answer at once', () => maya(async (next, answered) => {
+  for (const drawn of [
+    [runs('npm run build --if-present'), runs('npm run build', '--if-present'), null, runs('npm run build --if-present')],
+    [edits('a.ts', '+ one'), edits('a.ts', '+ one', '+ two'), edits('a.ts', '+ one', '+ two', '+ three'), edits('+ one'), edits('a.ts', '+ one', '+ two')]
+  ]) {
+    await next(drawn[0]!, 1500)
+    const { since } = frontItem()!
+    noteListening()
+    // (as often as it is read, for longer than anybody looks at it)
+    for (const again of [...drawn, ...drawn, ...drawn]) {
+      await next(again, 700)
+      assert.deepEqual([frontItem()!.since, useInbox.getState().shownAt], [since, since])
+      const before = answered()
+      if (!again) continue
+      for (const act of Object.values(PRESSES)) act()
+      await said('yes')()
+      assert.equal(answered(), before + 4)
+    }
+  }
+}))
 
 test('with a dialog open no key and no short word goes to what is behind it', async () => {
   const open = (act: () => unknown) => () => (useApp.setState({ confirms: [{ id: 'c', title: 'Send this to Maya?', resolve: () => log.push('dialog') }] } as never), act())

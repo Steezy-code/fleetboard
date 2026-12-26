@@ -8,7 +8,7 @@ const { useApp } = await import('@/state/store')
 const { useThread, useVoice } = await import('@/voice/thread')
 const { dismissHelm, pickHelmOption, primaryIndex, runHelmOption, showHelm, useHelm } = await import('@/voice/helm/helm')
 const { sendStep } = await import('@/voice/helm/notice')
-const { runCommand } = await import('@/voice/planner')
+const { noteListening, runCommand } = await import('@/voice/planner')
 const { useInbox } = await import('@/fleet/inboxModel')
 const { summarise } = await import('@/voice/helm/tried')
 
@@ -120,7 +120,8 @@ test('the words that close a card of Oracle’s close it, also with a question i
       useApp.setState({ selection: ['a'] })
       useInbox.setState({ items, front: items[0]?.key ?? null } as never)
       let cancelled = 0
-      useVoice.setState({ heardFront: 'q', reply: '', cancelThinking: () => void cancelled++ })
+      useVoice.setState({ reply: '', cancelThinking: () => void cancelled++ })
+      noteListening()
       await runCommand(word, 'voice')
       // what Oracle is working on beside it, a question or a charter, ends by the words for that only
       assert.deepEqual([useHelm.getState().tried, useVoice.getState().pending, useVoice.getState().reply, cancelled], [null, null, 'Okay.', /^(cancel|never mind)$/.test(word) ? 1 : 0], word)
@@ -194,7 +195,8 @@ test('while its button is in view a spoken pick answers nothing in the Inbox, wh
   const item = (key: string) => ({ key, kind: 'approval', actions: [{ label: 'Allow', primary: true, run: () => void allowed++ }] })
   const asks = () => {
     useInbox.setState({ items: [item('q'), item('r')], front: 'q' } as never)
-    useVoice.setState({ heardFront: 'q', reply: '' })
+    useVoice.setState({ reply: '' })
+    noteListening()
   }
   for (const word of ['yes', 'allow', 'option one']) {
     asks()

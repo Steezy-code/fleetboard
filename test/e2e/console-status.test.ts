@@ -11,7 +11,7 @@ before(async () => {
   repo = makeRepo(sb)
   app = await App.launch({
     sandbox: sb,
-    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }] }
+    scenario: { solo: [{ match: 'deploy', bash: 'rm -rf build', reply: 'deployed' }, { match: 'run the tests', bash: 'npm test', reply: 'tested' }, { match: 'slow', workMs: 3000, reply: 'slow done' }, { match: 'clean up', bash: 'ls -la', thenBash: ['rm -rf dist'] }] }
   })
   await app.openProject(repo)
 })
@@ -54,6 +54,44 @@ test('a permission dialog: needs-you, an Inbox card with the right buttons, answ
   assert.equal(app.fakeLog((e) => e.event === 'dialog-answer').at(-1).choice, 2, 'the Deny option was chosen with the arrow keys')
   await app.waitStatus(id, 'idle')
   assert.equal((await app.texts('.it-card[data-kind="approval"]')).length, 0, 'the card is gone')
+})
+
+test('one question right behind the other: what was pressed for the first does not answer the second, which is in its place', async () => {
+  const answers = () => app.fakeLog((e) => e.event === 'dialog-answer').length
+  for (const how of ['Enter', 'click']) {
+    const id = await spawnClaude()
+    await app.waitStatus(id, 'idle')
+    const before = answers()
+    await send(id, 'clean up')
+    const asks = (command: string) => app.waitFor(() => app.eval((command) => { const [i] = (window as any).__fleetboard.useInbox.getState().items; return i?.approval?.command === command }, command), { label: `the card for ${command}` })
+    await asks('ls -la')
+    await new Promise((r) => setTimeout(r, 700))
+    // pressed as soon as the second is drawn
+    await app.eval((how) => {
+      const press = () => {
+        const [button] = document.querySelectorAll<HTMLElement>('.it-card .it-actions button')
+        if (how === 'click') button!.click()
+        else document.querySelector('.command-bar .command-input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      }
+      const seen = new MutationObserver(() => {
+        if (!document.querySelector('.it-cmd')?.textContent?.includes('rm -rf dist')) return
+        seen.disconnect()
+        ;(window as any).pressed = true
+        press()
+      })
+      seen.observe(document.body, { subtree: true, childList: true, characterData: true })
+      Object.assign(window, { press, pressed: false })
+    }, how)
+    // the first is answered elsewhere
+    assert.deepEqual(await app.invoke('pty:answer', id, { option: 'Yes' }), { ok: true })
+    await app.waitFor(() => app.eval(() => (window as any).pressed as boolean), { label: 'the second question' })
+    await new Promise((r) => setTimeout(r, 800))
+    assert.deepEqual([answers(), await app.status(id)], [before + 1, 'needs-you'], `${how}: only the first was answered`)
+    await app.eval(() => (window as any).press())
+    await app.waitFor(() => answers() === before + 2, { label: `${how} answers it now` })
+    await app.waitStatus(id, 'idle')
+  }
+  assert.deepEqual(app.rendererErrors, [])
 })
 
 test('a stale answer is refused and types nothing', async () => {

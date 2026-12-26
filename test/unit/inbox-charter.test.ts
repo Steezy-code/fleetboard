@@ -11,7 +11,7 @@ import { coerceCharter, type Charter } from '@shared/charter'
 const { useApp } = await import('@/state/store')
 const { clearGate, openGate, useCharter } = await import('@/fleet/charter')
 const { useFleet } = await import('@/engine/fleet')
-const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, seen, useInbox } = await import('@/fleet/inboxModel')
+const { charterHead, discardTeam, fullCard, refreshInbox, runAction, sayAnswered, useInbox } = await import('@/fleet/inboxModel')
 
 const project = { schema: 1, id: 'p', name: 'p', path: '/tmp/p', activeWorkspaceId: 'w', lastOpened: 0, extras: {}, workspaces: [{ id: 'w', name: 'W', nodes: [], groups: [], wires: [], ink: [], camera: { x: 0, y: 0, zoom: 1 }, extras: {} }] }
 
@@ -62,15 +62,7 @@ test('a question waits since it was asked, not since the first one that its cons
     assert.equal(await is('needs-you', 8), 0, 'the same one goes on waiting')
     await is('working', 9)
     assert.equal(await is('needs-you', 10), 10 * 60_000)
-
-    // one right behind the other, with nothing in between
-    mock.timers.setTime(1000)
-    assert.equal(seen('approval:b'), 1000)
-    mock.timers.setTime(2000)
-    assert.equal(seen('approval:b', 'npm test'), 1000, 'the question is read a moment after it is asked')
-    mock.timers.setTime(3000)
-    assert.deepEqual([seen('approval:b'), seen('approval:b', 'npm test')], [1000, 1000])
-    assert.equal(seen('approval:b', 'npm run build'), 3000)
+    // (one right behind the other, with nothing in between: bare-answers.test.ts)
   } finally {
     mock.timers.reset()
   }

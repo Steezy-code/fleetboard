@@ -77,15 +77,30 @@ interface InboxUi {
 
 export const useInbox = create<InboxUi>(() => ({ items: [], front: null, open: false, folded: false, shownAt: 0 }))
 
-const firstSeen = new Map<string, { at: number; asks?: string }>()
+const firstSeen = new Map<string, { at: number; asks?: Approval | null }>()
 const dismissed = new Set<string>()
-/** Since when it waits. All that a console asks has one key, so its time goes with the question, once that is read. */
-export const seen = (key: string, asks?: string | null) => {
+/** Since when it waits. All that a console asks has one key, so there it is since when it asks this, as far as that could be read. */
+const seen = (key: string, asks?: Approval | null) => {
   let was = firstSeen.get(key)
-  if (!was || (asks && was.asks && asks !== was.asks)) firstSeen.set(key, (was = { at: Date.now() }))
-  was.asks = asks || was.asks
+  if (!was || (asks && !(was.asks && sameQuestion(was.asks, asks)))) firstSeen.set(key, (was = { at: Date.now(), asks }))
   return was.at
 }
+
+/**
+ * Whether it is one question, drawn again: its lines break elsewhere in a console of another width, and more or less
+ * of a long text can be in view. Not so for a command, which is read whole or not at all: a longer one is another one.
+ *
+ * ponytail: two in a row that read the same are one here, and to main (seenOf). Compare what the console printed
+ * before them as well, if a "Continue?" that comes twice is ever answered by a key for the first.
+ */
+function sameQuestion(a: Approval, b: Approval): boolean {
+  const flat = (s = '') => s.replace(/\s+/g, ' ').trim()
+  const [x, y] = [a, b].map((q) => flat(q.command ?? q.detail)) as [string, string]
+  return flat(a.title) === flat(b.title) && (x === y || (!a.command && !b.command && !!x && !!y && (x.includes(y) || y.includes(x))))
+}
+
+/** Which card this is, and which question on it: what a key, a click or a spoken word is compared with. */
+export const cardOf = (i: InboxItem | null | undefined) => (i ? `${i.key} ${i.since}` : null)
 
 export function frontItem(): InboxItem | null {
   const { items, front } = useInbox.getState()
@@ -120,6 +135,9 @@ export const toggleFolded = () => useInbox.setState((s) => (s.folded ? { folded:
 
 /** A key or Enter can answer the front card, or Oracle's, only once it has been on screen a moment. */
 export const settled = (since = useInbox.getState().shownAt) => Date.now() - since > 600
+
+/** One of its buttons is pressed, by a key or a click. In its first moment that was meant for what was there before. */
+export const press = (item: InboxItem, i: number) => void (settled() && runAction(item, i))
 
 /**
  * Run one of an item's actions. Agents' items leave the tray when their state changes (the prompt is
@@ -463,8 +481,7 @@ function build() {
       key,
       who: (c?.data.name as string) ?? 'Agent',
       sub: agentLabel(c?.data.agentId ?? ''),
-      // (a console that gets wider or narrower breaks its lines elsewhere)
-      since: seen(key, approval && `${approval.title}${approval.detail ?? ''}`.replace(/\s+/g, '')),
+      since: seen(key, approval),
       consoleId: id,
       approval: approval ?? null,
       context: ap?.context ?? [],
@@ -597,10 +614,12 @@ function build() {
   // already there: it is what you came back to, and it is only ever there right as you do
   const welcome = !arrived && away && !dismissed.has(away.key) && !before.some((i) => i.key === away.key) ? away.key : null
   const keepFront = !arrived && !welcome && list.some((i) => i.key === front)
+  // the next question of a console comes up in the place of the one before
+  const [was, is] = [before, list].map((l) => cardOf(l.find((i) => i.key === front)))
   useInbox.setState({
     items: list,
     front: arrived?.key ?? welcome ?? (keepFront ? front : (list[0]?.key ?? null)),
-    ...(keepFront ? {} : { shownAt: Date.now() }),
+    ...(keepFront && is === was ? {} : { shownAt: Date.now() }),
     ...(arrived ? { folded: false } : {})
   })
 }
@@ -679,6 +698,23 @@ function reviewNotice(key: string, pr: PrFeedback, n: number): InboxItem {
   }
 }
 
+/** Reads what these consoles ask now, and the output before it: their cards go by that from here on, unless it is not `wanted` any more. */
+export async function readQuestions(ids: string[], wanted = () => true) {
+  const entries = await Promise.all(
+    ids.map(async (id) => {
+      const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
+      const approval = approvalFor(p)
+      const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
+      return [id, { approval, context: contextBefore(tail, p), why }] as const
+    })
+  )
+  if (!wanted()) return null
+  approvals = Object.fromEntries(entries)
+  for (const [id, a] of entries) void answerByRule(id, a.approval)
+  refreshInbox()
+  return entries
+}
+
 /** Mounted once: keeps the list current, and reads each blocked console's question and recent output. */
 export function useInboxWatcher() {
   const projectId = useApp((s) => s.project?.id)
@@ -711,18 +747,8 @@ export function useInboxWatcher() {
     const since = Date.now()
     let t = 0
     const read = async () => {
-      const entries = await Promise.all(
-        blocked.map(async (id) => {
-          const [p, tail] = await Promise.all([request('pty:prompt', id).catch(() => null), consoleTail(id, 2500).catch(() => '')])
-          const approval = approvalFor(p)
-          const why = approval?.command ? await request('pty:askReason', id, approval.command).catch(() => null) : null
-          return [id, { approval, context: contextBefore(tail, p), why }] as const
-        })
-      )
-      if (!live) return
-      approvals = Object.fromEntries(entries)
-      for (const [id, a] of entries) void answerByRule(id, a.approval)
-      refreshInbox()
+      const entries = await readQuestions(blocked, () => live)
+      if (!entries) return
       // a CLI's hook can say it is asking a moment before it draws the question: look again soon
       const pending = entries.some(([, a]) => !a.approval) && Date.now() - since < 5000
       t = window.setTimeout(read, pending ? 250 : 1500)

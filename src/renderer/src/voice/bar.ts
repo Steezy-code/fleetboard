@@ -5,7 +5,7 @@ import { isLive, isShell, spawnConsoles, typeInto } from '../engine/consoles'
 import { primaryIndex, runHelmOption, useHelm } from './helm/helm'
 import { useThread, useVoice } from './thread'
 import { nameOf, runAction, selectedConsoles } from './actions'
-import { frontItem, openItem, runAction as runInboxAction, sayAnswered, settled } from '../fleet/inboxModel'
+import { frontItem, openItem, press, sayAnswered, settled } from '../fleet/inboxModel'
 import { forOracle, held, onlyStopAll, runCommand, saysStopAll } from './planner'
 import { parseSlash } from './slash'
 
@@ -66,7 +66,7 @@ export function startOne(prompt?: string, keys = false, agentId = useApp.getStat
 export function digit(n: number): boolean {
   const f = openItem()
   if (!f?.actions[n - 1]) return false
-  if (!held() && settled()) void runInboxAction(f, n - 1)
+  if (!held()) press(f, n - 1)
   return true
 }
 
@@ -82,7 +82,7 @@ export function enter(t: string) {
     }
     const item = openItem()
     const p = item?.actions.findIndex((a) => a.primary) ?? -1
-    if (item && p >= 0 && settled()) void runInboxAction(item, p)
+    if (item && p >= 0) press(item, p)
     return
   }
   const { card } = useHelm.getState()
